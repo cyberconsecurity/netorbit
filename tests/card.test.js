@@ -308,7 +308,7 @@ test("scan text shows the phase, the found count and the progress", () => {
   assert.strictEqual(s.pct, 50);
   assert.strictEqual(netorbitScanText({ scan_phase: "ping", found: 1 }).line, "Scanning your network... found 1 device");
   assert.strictEqual(netorbitScanText({ scan_phase: "arp" }).phase, "Reading the router's address table");
-  assert.strictEqual(netorbitScanText({ scan_phase: "snmp" }).phase, "Asking switches what is plugged in where");
+  assert.strictEqual(netorbitScanText({ scan_phase: "snmp" }).phase, "Reading switch forwarding tables");
   assert.strictEqual(netorbitScanText({ scan_phase: "layout" }).phase, "Working out the layout");
   assert.strictEqual(netorbitScanText({ scan_phase: "starting" }).phase, "Getting ready");
   assert.strictEqual(netorbitScanText({ scan_phase: null, scan_progress: 140, found: -3 }).pct, 100);
@@ -930,6 +930,49 @@ test("port view: states, what each port lights up, and the uplink", () => {
   assert.ok(NO.netorbitHasPorts({ kind: "hub", hub_type: "switch" }), "a switch with no readable ports still opens the port view, to say so");
   assert.ok(!NO.netorbitHasPorts({ kind: "hub", hub_type: "access_point" }));
   assert.ok(!NO.netorbitHasPorts({ kind: "device", ports: [{ port: 1 }] }));
+});
+
+test("port popup describes evidence and still highlights legacy associations", () => {
+  const card = new NO.NetOrbitCard();
+  const sw = { key: "hub:sw", label: "Switch", hub_type: "switch", entity: "sensor.sw", status: "online",
+    ports: [{ port: 1, up: true, nodes: ["nas"], macs: 1 }] };
+  const attributes = {
+    topology_collections: { snmp_fdb: { status: "failed" } },
+    relationship_evidence: [
+      { local_port: 1, relationship_type: "protocol_adjacency", classification: "confirmed",
+        source: "fortigate_lldp", remote_device: "peer", remote_interface: null },
+      { local_port: 1, relationship_type: "mac_reachability", classification: "inferred", source: "snmp_fdb",
+        remote_device: "nas", freshness: "stale", context: { fdb_id: 7, vlan_indices: [100, 200] } },
+    ],
+  };
+  card._hass = { states: { "sensor.sw": { attributes } } };
+  const nas = { label: "NAS <lab>", kind: "device", status: "online" };
+  const info = { innerHTML: "", querySelectorAll: () => [] };
+  let click, markup, highlighted;
+  const button = { dataset: { p: "1" }, classList: { add() {} }, addEventListener: (_type, handler) => { click = handler; } };
+  card._openPop = (html) => {
+    markup = html;
+    return {
+      classList: { add() {} },
+      querySelector: (s) => s === ".pinfo" ? info : { addEventListener() {} },
+      querySelectorAll: (s) => s === "button.pt" ? [button] : [],
+    };
+  };
+  card._fitPop = card._dockPop = () => {};
+  card._highlight = (...args) => { highlighted = args; return { missing: [] }; };
+  card._portsPopup(sw, {}, {}, {}, {}, { nas }, () => "#fff");
+  assert.match(markup, /Last read failed · SNMP FDB/);
+  click();
+  assert.deepStrictEqual(highlighted, ["hub:sw", ["nas"], ["nas"]]);
+  assert.match(info.innerHTML, /Confirmed protocol adjacency.*remote interface unknown/);
+  assert.match(info.innerHTML, /MAC reachability.*NAS &lt;lab&gt;/);
+  assert.match(info.innerHTML, /FDB 7 · VLAN 100 · VLAN 200 · Stale/);
+  assert.doesNotMatch(info.innerHTML, /plugged into/);
+
+  delete attributes.relationship_evidence;
+  click();
+  assert.match(info.innerHTML, /Associated map nodes/);
+  assert.match(info.innerHTML, /Connectivity unknown/);
 });
 
 test("the separation pass keeps a moved device's label angle in step with where it went", () => {

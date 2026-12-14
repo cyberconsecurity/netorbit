@@ -11,6 +11,7 @@ import pytest
 
 from homeassistant.core import HomeAssistant
 
+from custom_components.netorbit.actions import export_config, import_config
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.fortinet import (
     DEVICES_PATH,
@@ -114,7 +115,10 @@ def test_parse_fortigate_ports_keeps_physical_ports_and_matches_lldp() -> None:
     by = {p["name"]: (n, p) for n, p in ports.items()}
     assert by["internal2"][1] == {"name": "internal2", "label": "int2", "alias": None, "speed": 100, "up": True}
     assert by["wan2"][1]["up"] is False and by["wan2"][1]["speed"] is None and by["wan2"][1]["alias"] == "Management_Use"
-    assert [(nb["port_name"], nb["system_name"]) for nb in nbs] == [("b", CORE), ("internal2", "core-switch")]
+    assert [(nb["port_name"], nb["system_name"]) for nb in nbs] == [
+        ("b", CORE), ("internal2", "core-switch"), ("nonexistent", "x"),
+    ]
+    assert nbs[0]["remote_interface"] == "port24" and nbs[2]["port"] is None
     assert nbs[0]["ip"] == "192.0.2.240" and nbs[0]["port"] == by["b"][0]
     assert port_label("internal3") == "int3" and port_label("wan1") == "wan1" and port_label("b") == "b"
     assert parse_fortigate_ports(None, None) == ({}, [])
@@ -185,6 +189,12 @@ async def test_fortiswitches_become_hubs_with_devices_and_ports(hass: HomeAssist
     assert ports[24]["uplink"] is True
     assert ports[23]["nodes"] == [f"hub:{hubs[EDGE]['id']}"] and ports[23]["speed"] == 1000
     assert ports[2]["up"] is False
+    evidence = core["relationship_evidence"]
+    isl = next(r for r in evidence if r["context"].get("protocol") == "isl")
+    assert (isl["local_interface"], isl["remote_interface"], isl["classification"]) == ("port23", "port8", "confirmed")
+    assert isl["remote_device"] == f"hub:{hubs[EDGE]['id']}"
+    transit = next(r for r in evidence if r["source"] == "fortiswitch_detected_device" and r["local_port"] == 23)
+    assert transit["classification"] == "inferred" and transit["context"]["vlan_id"] == 1
     # The rest of the network is untouched.
     assert nodes["nas"].attributes["link"] == "hub:core_switch"
 
@@ -194,11 +204,18 @@ async def test_a_failed_read_keeps_the_last_good_one(hass: HomeAssistant, fake_n
     entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN)
     with _fortigate():
         await _run(hass, entry)
+    before = _node_states(hass)["Router"].attributes
     with _fortigate(fail=True):
         entry.runtime_data.request_sweep()
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
     assert _node_states(hass)["lab-host"].attributes["placement"] == "fortigate"
+    after = _node_states(hass)["Router"].attributes
+    assert after["ports"] == before["ports"]
+    assert after["topology_collections"]["fortigate_lldp"]["status"] == "failed"
+    assert [r for r in after["relationship_evidence"] if r["source"] == "fortigate_lldp"] == [
+        {**r, "freshness": "stale"} for r in before["relationship_evidence"] if r["source"] == "fortigate_lldp"
+    ]
 
 
 async def test_a_removed_fortiswitch_stays_removed(hass: HomeAssistant, fake_net) -> None:
@@ -319,5 +336,70 @@ async def test_a_router_on_a_routed_fortigate_port_gets_its_devices(hass: HomeAs
     assert ports["internal3"]["nodes"] == ["hub:wifi_router"]
     wifi = next(n.attributes for n in nodes.values() if n.attributes.get("node_key") == "hub:wifi_router")
     assert wifi["port_name"] == "internal3"
+    arp_rows = [r for r in router["relationship_evidence"] if r["local_interface"] == "internal3"]
+    assert {r["context"]["mac"] for r in arp_rows} == {PHONE_MAC, WIFI_ROUTER_MAC}
+    assert all(r["relationship_type"] == "ip_reachability" and r["classification"] == "inferred" for r in arp_rows)
+    assert all(r["remote_interface"] is None for r in arp_rows)
     # ARP on Home Assistant's own subnet still wins over the FortiGate's table.
     assert nodes["nas"].attributes["mac"].lower() == "00:00:5e:00:53:12"
+
+
+async def test_lldp_conflict_manual_cabling_and_source_specific_freshness(hass: HomeAssistant, fake_net) -> None:
+    _lab(fake_net)
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN)
+    lldp = [
+        *LLDP["results"], {"port_name": "b", "chassis_id": "synthetic-peer"},
+        {"port_name": "a", "chassis_id": "synthetic-third-peer"},
+    ]
+    arp = [{**ARP["results"][0]}, {**ARP["results"][0], "mac": PHONE_MAC}]
+    payloads = {
+        INTERFACES_PATH: INTERFACES, LLDP_PATH: {"results": lldp}, ARP_PATH: {"results": arp},
+        STATUS_PATH: STATUS, DEVICES_PATH: DEVICES,
+    }
+
+    async def get(_self, path):
+        return payloads[path]
+
+    def router():
+        return _node_states(hass)["Router"].attributes
+
+    with patch("custom_components.netorbit.coordinator.NetOrbitCoordinator._fortigate_get", autospec=True, side_effect=get):
+        await _run(hass, entry)
+        rows = router()["relationship_evidence"]
+        on_b = [r for r in rows if r["local_interface"] == "b"]
+        assert len(on_b) == 2 and all(r["classification"] == "conflicting" for r in on_b)
+        assert {r["remote_interface"] for r in on_b} == {"port24", None}
+        on_a = next(r for r in rows if r["local_interface"] == "a")
+        assert on_a["classification"] == "confirmed" and on_a["remote_interface"] is None
+        assert len([r for r in rows if r["source"] == "fortigate_arp" and r["classification"] == "conflicting"]) == 2
+
+        coord = entry.runtime_data
+        backup = export_config(coord)
+        cable = {
+            "local_interface": "internal1", "remote_device": "hub:core_switch",
+            "remote_interface": "port1", "observed_at": "2026-01-01T00:00:00+00:00",
+        }
+        backup["hubs"][0]["verified_cabling"] = [cable]
+        await import_config(hass, entry, coord, backup)
+        assert export_config(coord)["hubs"][0]["verified_cabling"] == [cable]
+        manual = next(r for r in router()["relationship_evidence"] if r["source"] == "manual_cabling")
+        assert manual["local_port"] is not None and manual["relationship_type"] == "physical_cabling"
+        assert manual["classification"] == "confirmed" and manual["observed_at"] == cable["observed_at"]
+
+        payloads[LLDP_PATH] = {"status": "error", "results": []}
+        payloads[ARP_PATH] = {"results": []}
+        coord.request_sweep()
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        attrs = router()
+        assert attrs["topology_collections"]["fortigate_arp"]["status"] == "success"
+        assert attrs["topology_collections"]["fortigate_lldp"]["status"] == "failed"
+        assert all(r["source"] != "fortigate_arp" for r in attrs["relationship_evidence"])
+        assert next(r for r in attrs["relationship_evidence"] if r["local_interface"] == "a") == {**on_a, "freshness": "stale"}
+
+        payloads[LLDP_PATH] = {"results": []}
+        coord.request_sweep()
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert router()["topology_collections"]["fortigate_lldp"]["status"] == "success"
+        assert all(r["source"] != "fortigate_lldp" for r in router()["relationship_evidence"])

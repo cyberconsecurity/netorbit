@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import re
 from typing import Any
@@ -14,7 +14,8 @@ OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
 OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 OID_SYS_OBJECT_ID = "1.3.6.1.2.1.1.2.0"
 OID_BRIDGE_PORTS = "1.3.6.1.2.1.17.1.2.0"  # dot1dBaseNumPorts
-OID_Q_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"  # dot1qTpFdbPort.<vlan>.<mac>
+OID_Q_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"  # dot1qTpFdbPort.<fdb id>.<mac>
+OID_VLAN_FDB_ID = "1.3.6.1.2.1.17.7.1.4.2.1.3"  # dot1qVlanFdbId.<time mark>.<VLAN index>, RFC 4363
 OID_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"  # dot1dTpFdbPort.<mac>
 # Per-port details, so the card can draw a switch's ports. All read-only.
 OID_BASE_PORT_IFINDEX = "1.3.6.1.2.1.17.1.4.1.2"  # dot1dBasePortIfIndex.<bridge port> = ifIndex
@@ -56,6 +57,25 @@ class PortInfo:
     alias: str | None = None
     speed: int | None = None  # Mb/s, only while the link is up
     up: bool | None = None
+    if_index: int | None = None  # only when dot1dBasePortIfIndex supplies the mapping
+
+
+@dataclass(frozen=True)
+class FdbObservation:
+    mac: str
+    port: int
+    fdb_id: int | None = None
+
+
+@dataclass
+class ForwardingTable:
+    observations: list[FdbObservation]
+    qbridge: bool = False
+    vlan_indices: dict[int, list[int]] = field(default_factory=dict)  # FDB ID -> VLAN indices
+
+    def legacy_table(self) -> dict[str, int]:
+        """Keep the same last-row selection for the layout."""
+        return {row.mac: row.port for row in self.observations}
 
 
 def build_port_info(
@@ -93,6 +113,7 @@ def build_port_info(
             alias=str(alias).strip()[:64] or None if alias else None,
             speed=speed if up is not False and speed else None,
             up=up,
+            if_index=ifx if to_if else None,
         )
     return out
 
@@ -204,12 +225,43 @@ class SnmpClient:
 
     async def mac_table(self, host: str, community: str) -> dict[str, int] | None:
         """{mac: port} from the switch's forwarding table, or None when unreadable."""
+        table = await self.forwarding_table(host, community)
+        return table.legacy_table() if table is not None else None
+
+    async def forwarding_table(
+        self, host: str, community: str, previous_qbridge: bool | None = None,
+    ) -> ForwardingTable | None:
+        """Keep the legacy MIB preference and retain all rows from the selected table."""
         if not await self._ensure():
             return None
-        table = await self._walk_fdb(host, community, OID_Q_FDB_PORT, vlan=True)
-        if not table:
-            table = await self._walk_fdb(host, community, OID_FDB_PORT, vlan=False)
-        return table
+        try:
+            async with asyncio.timeout(WALK_DEADLINE):
+                rows = await self._walk_fdb(host, community, OID_Q_FDB_PORT)
+        except TimeoutError:
+            rows = None
+        if rows:
+            vlan_indices: dict[int, list[int]] = {}
+            try:
+                async with asyncio.timeout(WALK_DEADLINE):
+                    mapping = await self._walk_column(host, community, OID_VLAN_FDB_ID, index_size=2)
+            except TimeoutError:
+                mapping = {}
+            for index, fdb_id in sorted(mapping.items()):
+                if isinstance(fdb_id, int):
+                    vlan_indices.setdefault(fdb_id, []).append(index)
+            return ForwardingTable(rows, qbridge=True, vlan_indices=vlan_indices)
+        if previous_qbridge and rows is None:
+            return None
+        try:
+            async with asyncio.timeout(WALK_DEADLINE):
+                fallback = await self._walk_fdb(host, community, OID_FDB_PORT)
+        except TimeoutError:
+            fallback = None
+        if fallback is not None:
+            return ForwardingTable(fallback)
+        if rows is not None and previous_qbridge is not False:
+            return ForwardingTable(rows, qbridge=True)
+        return None
 
     async def port_info(self, host: str, community: str) -> dict[int, PortInfo] | None:
         """{bridge port: PortInfo} with each port's name, speed and link state, or None when unreadable.
@@ -233,7 +285,7 @@ class SnmpClient:
             return None
         return build_port_info(to_if, names, aliases, high, low, oper)
 
-    async def _walk_column(self, host: str, community: str, base: str) -> dict[int, Any]:
+    async def _walk_column(self, host: str, community: str, base: str, index_size: int = 1) -> dict[int, Any]:
         """{last index number: value} for one table column. Empty when the switch doesn't have it."""
         m = self._mod
         base_t = tuple(int(x) for x in base.split("."))
@@ -248,7 +300,7 @@ class SnmpClient:
                     return out
                 for name, val in binds:
                     oid = tuple(name)
-                    if oid[: len(base_t)] != base_t or len(oid) != len(base_t) + 1:
+                    if oid[: len(base_t)] != base_t or len(oid) != len(base_t) + index_size:
                         continue
                     value = _value(val)
                     if value is not None:
@@ -312,10 +364,11 @@ class SnmpClient:
             return out or None
         return out
 
-    async def _walk_fdb(self, host: str, community: str, base: str, vlan: bool) -> dict[str, int] | None:
+    async def _walk_fdb(self, host: str, community: str, base: str) -> list[FdbObservation] | None:
         m = self._mod
         base_t = tuple(int(x) for x in base.split("."))
-        out: dict[str, int] = {}
+        qbridge = base == OID_Q_FDB_PORT
+        out: list[FdbObservation] = []
         try:
             target = await self._target(host, WALK_TIMEOUT)
             async for err_ind, err_stat, _idx, binds in m.bulk_walk_cmd(
@@ -323,24 +376,26 @@ class SnmpClient:
                 0, 40, m.ObjectType(m.ObjectIdentity(base)), lexicographicMode=False,
             ):
                 if err_ind or err_stat:
-                    return out or None
+                    return None
                 for name, val in binds:
                     oid = tuple(name)
                     if oid[: len(base_t)] != base_t:
                         continue
+                    if val.__class__.__name__ in ("NoSuchObject", "NoSuchInstance"):
+                        return None
                     tail = oid[len(base_t) :]
                     mac_part = tail[-6:]
-                    if len(mac_part) != 6 or (vlan and len(tail) < 7):
+                    if len(tail) != (7 if qbridge else 6) or not all(0 <= b <= 255 for b in mac_part):
                         continue
                     port = _value(val)
                     if not isinstance(port, int) or port <= 0:
                         continue
-                    out[":".join(f"{b:02x}" for b in mac_part)] = port
+                    out.append(FdbObservation(":".join(f"{b:02x}" for b in mac_part), port, tail[0] if qbridge else None))
                     if len(out) >= MAX_TABLE:
                         return out
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("SNMP walk of %s %s failed: %s", host, base, err)
-            return out or None
+            return None
         return out
 
 

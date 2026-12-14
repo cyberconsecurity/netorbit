@@ -2,16 +2,45 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from homeassistant.core import HomeAssistant
 
-from custom_components.netorbit.snmp import PortInfo, build_port_info
+from custom_components.netorbit.snmp import (
+    OID_FDB_PORT, OID_Q_FDB_PORT, OID_VLAN_FDB_ID, FdbObservation, ForwardingTable, PortInfo, build_port_info,
+)
 from custom_components.netorbit.topology import switch_ports
 
 from .test_auto_and_tools import AP_MAC, GW_MAC, NAS_MAC, SW_MAC, TV_MAC, _network
+from .test_grandstream import _client, _mac_tuple, _tuple
 from .test_integration import _entry, _node_states, _setup
 
 PC_MAC = "00:00:5e:00:53:40"
 PHONE_MAC = "00:00:5e:00:53:41"
+
+
+async def test_fdb_walk_uses_the_vlan_mapping_and_rejects_partial_walks() -> None:
+    host, community = "192.0.2.2", "public"
+    q_base, mac = _tuple(OID_Q_FDB_PORT), _mac_tuple(NAS_MAC)
+    vlan_base = _tuple(OID_VLAN_FDB_ID)
+    client = _client({
+        OID_Q_FDB_PORT: [(q_base + (7,) + mac, 2), (q_base + (8,) + mac, 3)],
+        OID_VLAN_FDB_ID: [(vlan_base + (0, 100), 7), (vlan_base + (0, 200), 7)],
+    })
+    assert await client.forwarding_table(host, community) == ForwardingTable(
+        [FdbObservation(NAS_MAC, 2, 7), FdbObservation(NAS_MAC, 3, 8)], True, {7: [100, 200]},
+    )
+    assert await client.mac_table(host, community) == {NAS_MAC: 3}
+
+    async def interrupted(*args, **kwargs):
+        yield None, 0, 0, [(q_base + (7,) + mac, 2)]
+        yield "timeout", 0, 0, []
+
+    with patch.object(client._mod, "bulk_walk_cmd", interrupted):
+        assert await client.forwarding_table(host, community, previous_qbridge=True) is None
+    assert await _client({}).forwarding_table(host, community) == ForwardingTable([])
+    bridge = _client({OID_FDB_PORT: [(_tuple(OID_FDB_PORT) + mac, 3)]})
+    assert await bridge.forwarding_table(host, community) == ForwardingTable([FdbObservation(NAS_MAC, 3)])
 
 
 def test_build_port_info_maps_bridge_ports_to_interfaces() -> None:
@@ -25,7 +54,7 @@ def test_build_port_info_maps_bridge_ports_to_interfaces() -> None:
         oper={101: 1, 102: 1, 103: 2, 200: 1},
     )
     assert set(info) == {1, 2, 3}
-    assert info[1] == PortInfo(name="Gi1/0/1", alias=None, speed=1000, up=True)
+    assert info[1] == PortInfo(name="Gi1/0/1", alias=None, speed=1000, up=True, if_index=101)
     assert info[2].alias == "Office desk" and info[2].speed == 2500
     # A port that is down has no speed, whatever the interface's nominal speed is.
     assert info[3].up is False and info[3].speed is None
@@ -89,6 +118,11 @@ async def test_ports_reach_the_sensors(hass: HomeAssistant, fake_net) -> None:
     assert nodes["u6-lite-hall"].attributes["port_speed"] == 2500
     assert nodes["living-room-tv"].attributes["port"] is None
     assert nodes["Router"].attributes["ports"] is None
+    rows = sw["relationship_evidence"]
+    tv = next(r for r in rows if r["remote_device"] == TV_MAC)
+    assert tv["relationship_type"] == "mac_reachability" and tv["classification"] == "inferred"
+    assert tv["local_port"] == 6 and tv["remote_interface"] is None
+    assert any(r["local_port"] == 8 and r["classification"] == "unknown" for r in rows)
 
 
 async def test_switch_without_port_details_still_lists_ports(hass: HomeAssistant, fake_net) -> None:
@@ -118,3 +152,49 @@ async def test_a_newly_found_device_shows_on_its_port(hass: HomeAssistant, fake_
     await hass.async_block_till_done()
     by_port = {p["port"]: p for p in _node_states(hass)["core-switch"].attributes["ports"]}
     assert by_port[5]["nodes"] == [PC_MAC]
+
+
+async def test_multiple_fdb_rows_and_failed_then_empty_collection(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    host = "192.0.2.2"
+    base = [FdbObservation(mac, port, 7) for mac, port in fake_net.tables[host].items()]
+    fake_net.forwarding[host] = ForwardingTable(
+        [FdbObservation(NAS_MAC, 2, 7), FdbObservation(NAS_MAC, 9, 8), *base],
+        qbridge=True, vlan_indices={7: [100, 200]},
+    )
+    fake_net.ports[host] = {3: PortInfo(name="Gi1/0/3", speed=1000, up=True, if_index=103)}
+    entry = _entry("auto")
+    await _setup(hass, entry)
+
+    def attrs():
+        return _node_states(hass)["core-switch"].attributes
+
+    before = attrs()
+    rows = [r for r in before["relationship_evidence"] if r["remote_device"] == NAS_MAC]
+    assert [(r["local_port"], r["context"]["fdb_id"], r["classification"]) for r in rows] == [
+        (2, 7, "conflicting"), (9, 8, "inferred"), (3, 7, "conflicting"),
+    ]
+    assert rows[2]["context"]["vlan_indices"] == [100, 200] and rows[2]["local_interface"] == "Gi1/0/3"
+    assert rows[1]["context"]["vlan_indices"] == []
+    assert _node_states(hass)["nas"].attributes["port"] == 3
+
+    async def sweep():
+        entry.runtime_data.request_sweep(probe=True)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    fake_net.forwarding[host] = None
+    await sweep()
+    failed = attrs()
+    source = failed["topology_collections"]["snmp_fdb"]
+    assert source["status"] == "failed" and source["last_success_at"] == rows[0]["observed_at"]
+    assert failed["ports"] == before["ports"]
+    stale = [r for r in failed["relationship_evidence"] if r["remote_device"] == NAS_MAC]
+    assert stale == [{**r, "freshness": "stale"} for r in rows]
+
+    fake_net.forwarding[host] = ForwardingTable([], qbridge=True)
+    await sweep()
+    empty = attrs()
+    assert empty["topology_collections"]["snmp_fdb"]["status"] == "success"
+    assert [r["classification"] for r in empty["relationship_evidence"]] == ["unknown"]
+    assert empty["ports"][0]["macs"] == 0 and empty["ports"][0]["nodes"] == []

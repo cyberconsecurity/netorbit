@@ -93,7 +93,7 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .snmp import SnmpClient, is_grandstream
+from .snmp import ForwardingTable, PortInfo, SnmpClient, is_grandstream
 from .mdns import mdns_label, mdns_name
 from .sources import (
     client_access_points,
@@ -111,11 +111,16 @@ from .fortinet import (
     INTERFACES_PATH,
     LLDP_PATH,
     STATUS_PATH,
-    parse_fortigate_arp,
+    fortigate_arp_rows,
+    fortiswitch_mac_rows,
     parse_fortigate_ports,
     parse_fortiswitches,
+    valid_monitor_response,
 )
-from .topology import Topology, infer, macs_close, switch_ports
+from .topology import (
+    CollectionStatus, ObservationSnapshot, RelationshipEvidence, Topology,
+    classify_conflicts, infer, macs_close, switch_ports, verified_cabling,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,6 +169,8 @@ class Node:
     port: int | None = None  # the port on the switch above it that it is plugged into, when known
     port_name: str | None = None  # that port's name as the switch calls it ("Gi1/0/7")
     port_speed: int | None = None  # that port's link speed in Mb/s, when the switch reports it
+    relationship_evidence: list[dict[str, Any]] | None = None
+    topology_collections: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -244,6 +251,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._snmp = SnmpClient(hass)
         self._tables: dict[str, dict[str, int]] = {}
         self._port_info: dict[str, dict[int, Any]] = {}  # switch hub id -> {bridge port: PortInfo}
+        self._snmp_fdb: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
+        self._snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
+        self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
         self._forti_warned = False
@@ -298,11 +308,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def apply_options(self, entry: ConfigEntry) -> None:
         """Use new options without reloading the entry."""
         old_comm = self.opts.get(CONF_SNMP_COMMUNITY)
+        old_fgt_host = self.opts.get(CONF_FGT_HOST)
         self.opts = options_with_defaults(entry)
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
             self._force_probe = True
             self._force_sweep = True
+        if old_fgt_host != self.opts[CONF_FGT_HOST] or not self.opts[CONF_FGT_TOKEN]:
+            self._clear_fortigate()
 
     def request_sweep(self, probe: bool = False) -> None:
         """Run a discovery sweep (and optionally an SNMP probe) on the next update."""
@@ -503,7 +516,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if self._community_asked != before:
                     await self._detect_hubs()
             # Read tables after detection so switches found in this sweep count straight away.
-            self._tables = await self._read_tables() if self.opts[CONF_SNMP_ENABLED] else {}
+            self._tables = await self._read_tables()
             await self._read_fortigate()
             self._ap_clients = await self._read_ap_clients() if self.opts[CONF_SNMP_ENABLED] else {}
             self.set_scan(phase="layout")
@@ -639,49 +652,58 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             resp.raise_for_status()
             return await resp.json(content_type=None)
 
-    async def _read_fortigate(self) -> None:
-        """Read the FortiGate's FortiSwitches, add them as hubs and keep their MAC tables and ports for the layout.
+    def _clear_fortigate(self) -> None:
+        for hub_id in self._forti_hubs.values():
+            self._tables.pop(hub_id, None)
+            self._port_info.pop(hub_id, None)
+        self._forti, self._forti_hubs = {}, {}
+        self._fgt_ports, self._fgt_neighbors, self._fgt_arp = {}, [], {}
+        self._forti_reads.clear()
+        self._fgt_arp_path = None
 
-        A failed read keeps what the last good one found, so a FortiGate reboot doesn't empty the map. The token is
-        never logged."""
-        if not self.opts.get(CONF_FGT_HOST) or not self.opts.get(CONF_FGT_TOKEN):
-            self._forti, self._forti_hubs = {}, {}
-            self._fgt_ports, self._fgt_neighbors, self._fgt_arp = {}, [], {}
-            return
-        # The FortiGate's own ports and what LLDP hears on them. These need "Network: Read" on the token's profile;
-        # without it they are skipped and the FortiSwitches still work.
+    async def _read_fortigate_endpoint(self, path: str, result_type: type) -> Any:
         try:
-            interfaces = await self._fortigate_get(INTERFACES_PATH)
-            lldp = await self._fortigate_get(LLDP_PATH)
-        except Exception:  # noqa: BLE001
-            pass
-        else:
-            self._fgt_ports, self._fgt_neighbors = parse_fortigate_ports(interfaces, lldp)
-        for path in (self._fgt_arp_path,) if self._fgt_arp_path else ARP_PATHS:
-            try:
-                self._fgt_arp = parse_fortigate_arp(await self._fortigate_get(path))
-            except Exception as err:  # noqa: BLE001  # missing on this FortiOS, or no read permission
-                last_err = err
-                continue
-            self._fgt_arp_path = path
-            break
-        else:
-            self._fgt_arp_path = None
-            if not self._fgt_arp_warned:
-                _LOGGER.warning("NetOrbit: couldn't read the FortiGate's ARP table: %s", type(last_err).__name__)
-                self._fgt_arp_warned = True
-        try:
-            status = await self._fortigate_get(STATUS_PATH)
-            devices = await self._fortigate_get(DEVICES_PATH)
+            data = await self._fortigate_get(path)
         except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("NetOrbit: FortiGate endpoint %s failed: %s", path, type(err).__name__)
+            return None
+        return data if valid_monitor_response(data, result_type) else None
+
+    async def _read_fortigate(self) -> None:
+        """Refresh independent FortiGate snapshots. Each failed read keeps its last complete result."""
+        host, token = self.opts[CONF_FGT_HOST], self.opts[CONF_FGT_TOKEN]
+        if not host or not token:
+            return
+        endpoints = {INTERFACES_PATH: dict, LLDP_PATH: list, STATUS_PATH: list, DEVICES_PATH: list}
+        results = await asyncio.gather(*(self._read_fortigate_endpoint(p, t) for p, t in endpoints.items()))
+        reads = dict(zip(endpoints, results, strict=True))
+        arp = None
+        arp_paths = dict.fromkeys((self._fgt_arp_path, *ARP_PATHS)) if self._fgt_arp_path else ARP_PATHS
+        for path in arp_paths:
+            arp = await self._read_fortigate_endpoint(path, list)
+            if arp is not None:
+                break
+        if (host, token) != (self.opts[CONF_FGT_HOST], self.opts[CONF_FGT_TOKEN]):
+            return
+        self._fgt_arp_path = path if arp is not None else None
+        if arp is None and not self._fgt_arp_warned:
+            _LOGGER.warning("NetOrbit: couldn't read the FortiGate's ARP table")
+            self._fgt_arp_warned = True
+        now = dt_util.utcnow().isoformat()
+        payloads = {}
+        for endpoint, data in {**reads, ARP_PATHS[0]: arp}.items():
+            snapshot = self._forti_reads.setdefault(endpoint, ObservationSnapshot())
+            snapshot.update(data, now)
+            payloads[endpoint] = snapshot.data
+        if reads[STATUS_PATH] is None or reads[DEVICES_PATH] is None:
             if not self._forti_warned:
-                _LOGGER.warning("NetOrbit: couldn't read FortiSwitches from the FortiGate: %s", type(err).__name__)
+                _LOGGER.warning("NetOrbit: couldn't read FortiSwitches from the FortiGate")
                 self._forti_warned = True
         else:
             self._forti_warned = False
-            self._forti = parse_fortiswitches(status, devices)
-        if not self._forti:
-            return
+        self._fgt_ports, self._fgt_neighbors = parse_fortigate_ports(payloads[INTERFACES_PATH], payloads[LLDP_PATH])
+        self._fgt_arp = {ip: (mac, interface) for ip, mac, interface in fortigate_arp_rows(payloads[ARP_PATHS[0]])}
+        self._forti = parse_fortiswitches(payloads[STATUS_PATH], payloads[DEVICES_PATH])
         self._sync_forti_hubs()
         for serial, hub_id in self._forti_hubs.items():
             sw = self._forti.get(serial)
@@ -867,30 +889,43 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                                 rec["snmp"] = {"descr": res.descr, "name": res.name, "bridge": res.bridge, "object_id": res.object_id, "community": "custom" if (comm != SNMP_DEFAULT_COMMUNITY) else "default"}
                             return
                     for key in {by_ip.get(ip), hub_hosts.get(ip)} - {None}:
+                        if key.startswith("hub:") and (key[4:], ip) in self._snmp_fdb:
+                            continue  # retry the known bridge with its last working community
                         self._seen.get(key, {}).pop("snmp", None)
 
             await asyncio.gather(*(probe(ip) for ip in targets))
             self._community_asked |= {ip for ip in targets if ip in trusted}
 
     async def _read_tables(self) -> dict[str, dict[str, int]]:
-        """Read MAC tables from every hub that is a bridge."""
+        """Keep the last forwarding snapshot for each configured bridge on a failed read."""
         tables: dict[str, dict[str, int]] = {}
-        for hub in self.opts[CONF_HUBS]:
+        snapshots: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
+        port_info: dict[str, dict[int, Any]] = {}
+        snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
+        for hub in self.opts[CONF_HUBS] if self.opts[CONF_SNMP_ENABLED] else ():
             host = hub.get("host")
             info = self._snmp_info(hub)
-            if not host or not info or not info.get("bridge"):
+            key = (hub["id"], host)
+            snapshot = self._snmp_fdb.get(key)
+            if not host or (info and not info.get("bridge")) or (not info and snapshot is None):
                 continue
-            comm = self._communities()[0] if info.get("community") == "custom" else SNMP_DEFAULT_COMMUNITY
-            table = await self._snmp.mac_table(host, comm)
-            if table:
-                tables[hub["id"]] = table
-                # Names, speeds and link state of the ports, for the card's port view. A switch that
-                # won't say keeps what it said last time, so one slow answer doesn't blank the view.
+            snapshot = ObservationSnapshot(snapshot.data, snapshot.status) if snapshot else ObservationSnapshot()
+            snapshots[key] = snapshot
+            previous = snapshot.data.qbridge if snapshot.data is not None else None
+            custom = (info or {}).get("community") == "custom"
+            comm = self._communities()[0] if custom else SNMP_DEFAULT_COMMUNITY
+            table = await self._snmp.forwarding_table(host, comm, previous)
+            snapshot.update(table, dt_util.utcnow().isoformat())
+            ports = None
+            if table is not None:
                 ports = await self._snmp.port_info(host, comm)
-                if ports:
-                    self._port_info[hub["id"]] = ports
-        for gone in set(self._port_info) - set(tables):
-            self._port_info.pop(gone, None)
+            snmp_ports[key] = ports or self._snmp_ports.get(key, {})
+            if snapshot.data is not None:
+                legacy = snapshot.data.legacy_table()
+                if legacy:
+                    tables[hub["id"]] = legacy
+                port_info[hub["id"]] = snmp_ports[key]
+        self._snmp_fdb, self._snmp_ports, self._port_info = snapshots, snmp_ports, port_info
         return tables
 
     async def _read_ap_clients(self) -> dict[str, str]:
@@ -1299,6 +1334,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._rollup_hubs(nodes, addressless)
 
         self._attach_ports(nodes)
+        self._attach_relationship_evidence(nodes)
 
         if self.opts[CONF_CHECK_INTERNET]:
             # Above the router. Red (stale) only when the router answers and the internet doesn't;
@@ -1342,24 +1378,28 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         )
 
     def _attach_ports(self, nodes: dict[str, Node]) -> None:
-        """Give every switch with a MAC table its list of ports, and every node right under one the port
-        (and speed) it is plugged into. Uses the map as built, so a device placed by hand counts too."""
+        """Keep the port view and the layout's legacy node-to-port associations."""
         try:
             self._attach_fortigate_ports(nodes)
         except Exception as err:  # noqa: BLE001  # an extra: never let it cost the map
             _LOGGER.debug("NetOrbit couldn't attach the FortiGate's ports: %s", err)
-        if not self._tables:
+        if not self._tables and not self._port_info:
             return
         hub_macs = {k: v.lower() for k, v in self._hub_macs().items() if v}
         children: dict[str, dict[str, tuple[str | None, str]]] = {}
         for node in nodes.values():
             if node.link and node.kind in ("hub", "device"):
                 children.setdefault(node.link, {})[node.key] = (node.mac.lower() if node.mac else None, node.kind)
-        for hub_id, table in self._tables.items():
+        for hub_id in dict.fromkeys((*self._tables, *self._port_info)):
+            table = self._tables.get(hub_id, {})
             node = nodes.get(f"hub:{hub_id}")
             if node is None:
                 continue
             info = {int(p): _port_dict(i) for p, i in (self._port_info.get(hub_id) or {}).items()}
+            snapshot = self._snmp_fdb.get((hub_id, node.ip)) if self.opts[CONF_SNMP_ENABLED] else None
+            if snapshot and snapshot.data:
+                for row in snapshot.data.observations:
+                    info.setdefault(row.port, {})
             # A FortiSwitch's uplink and the ports to the switches below it come from the FortiGate, not its table.
             serial = next((s for s, h in self._forti_hubs.items() if h == hub_id), None)
             sw = self._forti.get(serial) if serial else None
@@ -1369,12 +1409,113 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 hub_macs.get(ROOT_HUB_ID), children.get(hub_id, {}), info,
                 uplink=sw.uplink if sw else None, pinned=pinned,
             )
-            node.ports = ports
+            node.ports = ports or None
             for entry in ports:
                 for key in entry["nodes"]:
                     child = nodes.get(key)
                     if child is not None:
                         child.port, child.port_name, child.port_speed = entry["port"], entry["name"], entry["speed"]
+
+    def _attach_relationship_evidence(self, nodes: dict[str, Node]) -> None:
+        """Expose the observations independently of which neighbors the map draws."""
+        by_mac = {n.mac.lower(): n.key for n in nodes.values() if n.mac}
+        serials = {h["id"]: h["forti_serial"] for h in self.opts[CONF_HUBS] if h.get("forti_serial")}
+        by_serial = {serial.casefold(): f"hub:{key}" for key, serial in serials.items()}
+        orphaned = {}
+        if self._forti_reads and set(serials.values()) - self._forti.keys():
+            orphaned = fortiswitch_mac_rows(self._forti_reads[DEVICES_PATH].data)
+        for hub in self.opts[CONF_HUBS]:
+            hub_id = hub["id"]
+            node = nodes[f"hub:{hub_id}"]
+            ports = {p["port"]: p for p in node.ports or []}
+            by_name = {p["name"]: n for n, p in ports.items() if p["name"]}
+            rows: list[RelationshipEvidence] = []
+            collections: dict[str, CollectionStatus] = {}
+
+            def record(source, kind, interface, port, peer=None, remote_interface=None, *, classification, **context):
+                status = collections[source]
+                rows.append(RelationshipEvidence(
+                    node.key, interface, port, kind, source, status.last_success_at,
+                    "stale" if status.status == "failed" else "current", classification,
+                    peer, remote_interface, context,
+                ))
+
+            key = (hub_id, node.ip)
+            fdb = self._snmp_fdb.get(key) if self.opts[CONF_SNMP_ENABLED] else None
+            serial = serials.get(hub_id)
+            if fdb and fdb.status:
+                collections["snmp_fdb"] = fdb.status
+                if fdb.data is not None:
+                    for row in fdb.data.observations:
+                        info = _port_dict(self._snmp_ports.get(key, {}).get(row.port))
+                        if_index = info.get("if_index")
+                        name = info.get("name") if if_index is not None else None
+                        record(
+                            "snmp_fdb", "mac_reachability", name or row.port,
+                            row.port if not serial and not (hub_id == ROOT_HUB_ID and self._fgt_ports) else None,
+                            by_mac.get(row.mac, row.mac), classification="inferred", mac=row.mac,
+                            bridge_port=row.port, if_index=if_index, fdb_id=row.fdb_id,
+                            vlan_indices=fdb.data.vlan_indices.get(row.fdb_id, []),
+                        )
+
+            if hub_id == ROOT_HUB_ID and self._forti_reads:
+                for source, path in (
+                    ("fortigate_interfaces", INTERFACES_PATH), ("fortigate_lldp", LLDP_PATH),
+                    ("fortigate_arp", ARP_PATHS[0]),
+                ):
+                    collections[source] = self._forti_reads[path].status
+                for nb in self._fgt_neighbors:
+                    matched = self._hub_for_neighbor(nodes, nb, serials, exact_only=True)
+                    peer = matched.key if matched else by_mac.get(nb["chassis"] or nb["mac"])
+                    peer = peer or nb["chassis"] or nb["chassis_id"] or nb["mac"] or nb["ip"] or nb["system_name"]
+                    record(
+                        "fortigate_lldp", "protocol_adjacency", nb["port_name"], by_name.get(nb["port_name"]),
+                        peer, nb["remote_interface"], classification="confirmed" if peer else "unknown",
+                        protocol="lldp", mac=nb["mac"], chassis_id=nb["chassis_id"],
+                        system_name=nb["system_name"], management_ip=nb["ip"], node_key=peer if peer in nodes else None,
+                    )
+                for ip, mac, interface in fortigate_arp_rows(self._forti_reads[ARP_PATHS[0]].data):
+                    record(
+                        "fortigate_arp", "ip_reachability", interface, by_name.get(interface),
+                        by_mac.get(mac, mac), classification="inferred", mac=mac, ip=ip,
+                    )
+
+            if serial and self._forti_reads:
+                collections["fortiswitch_status"] = self._forti_reads[STATUS_PATH].status
+                collections["fortiswitch_detected_device"] = self._forti_reads[DEVICES_PATH].status
+                sw = self._forti.get(serial)
+                for adj in sw.adjacencies if sw else ():
+                    peer = adj["peer"]
+                    record(
+                        "fortiswitch_status", "protocol_adjacency", adj["port_name"], by_name.get(adj["port_name"]),
+                        by_serial.get(peer.casefold(), peer) if peer else None, adj["remote_interface"],
+                        classification="confirmed" if peer else "unknown", protocol=adj["protocol"], reported_peer=peer,
+                    )
+                for row in sw.learned if sw else orphaned.get(serial, ()):
+                    port, name, mac = row["port"], row["port_name"], row["mac"]
+                    record(
+                        "fortiswitch_detected_device", "mac_reachability", name or port,
+                        by_name.get(name) if name else port if port in ports else None,
+                        by_mac.get(mac, mac), classification="inferred", mac=mac,
+                        port_id=port, vlan_id=row["vlan_id"], reported_age=row["reported_age"],
+                    )
+
+            for record_data in verified_cabling(hub.get("verified_cabling")):
+                interface = record_data["local_interface"]
+                port = by_name.get(interface) if isinstance(interface, str) else interface if interface in ports else None
+                peer = record_data["remote_device"]
+                rows.append(RelationshipEvidence(
+                    node.key, interface, port, "physical_cabling", "manual_cabling", record_data["observed_at"],
+                    "current", "confirmed", peer, record_data["remote_interface"],
+                    {"node_key": peer} if peer in nodes else {},
+                ))
+            observed_ports = {row.local_port for row in rows}
+            rows.extend(
+                RelationshipEvidence(node.key, p["name"] or n, n, "unknown")
+                for n, p in ports.items() if n not in observed_ports
+            )
+            node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
+            node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
 
     def _fgt_port_of(self, ip: str | None) -> str | None:
         """The FortiGate physical port an address sits behind, when it is on a port with a subnet of its own."""
@@ -1414,6 +1555,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         serials = {h["id"]: h.get("forti_serial") for h in self.opts[CONF_HUBS] if h.get("forti_serial")}
         on_port: dict[int, list[str]] = {}
         for nb in self._fgt_neighbors:
+            if nb["port"] is None:
+                continue
             hub = self._hub_for_neighbor(nodes, nb, serials)
             if hub is not None and hub.key not in on_port.get(nb["port"], []):
                 on_port.setdefault(nb["port"], []).append(hub.key)
@@ -1439,7 +1582,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 child.port, child.port_name, child.port_speed = n, info["name"], info["speed"]
         root.ports = ports
 
-    def _hub_for_neighbor(self, nodes: dict[str, Node], nb: dict[str, Any], serials: dict[str, str]) -> Node | None:
+    def _hub_for_neighbor(
+        self, nodes: dict[str, Node], nb: dict[str, Any], serials: dict[str, str], *, exact_only: bool = False,
+    ) -> Node | None:
         """The hub an LLDP neighbour is, strongest evidence first: a FortiSwitch's serial, then an exact MAC, the
         management IP, the name, and only then a MAC close to the neighbour's (when just one hub has one)."""
         name = (nb.get("system_name") or "").lower()
@@ -1451,10 +1596,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             lambda n: bool(nb.get("ip")) and n.ip == nb["ip"],
             lambda n: bool(name) and n.name.lower() == name,
         )
-        for test in tests:
+        for test in tests[:3] if exact_only else tests:
             hit = [n for n in hubs if test(n)]
             if len(hit) == 1:
                 return hit[0]
+        if exact_only:
+            return None
         near = [n for n in hubs if n.mac and any(macs_close(n.mac.lower(), m) for m in macs)]
         return near[0] if len(near) == 1 else None
 
@@ -1646,7 +1793,7 @@ def _port_dict(info: Any) -> dict[str, Any]:
     """A PortInfo (or a plain dict, as tests pass) as a dict."""
     if isinstance(info, dict):
         return info
-    return {"name": getattr(info, "name", None), "alias": getattr(info, "alias", None), "speed": getattr(info, "speed", None), "up": getattr(info, "up", None)}
+    return {key: getattr(info, key, None) for key in ("name", "alias", "speed", "up", "if_index")}
 
 
 def _forti_depth(switches: dict[str, Any], serial: str) -> int:

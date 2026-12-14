@@ -13,7 +13,128 @@ other switch with a table sits between S and m on the same port.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Generic, TypeVar
+
+_T = TypeVar("_T")
+
+
+@dataclass(frozen=True)
+class CollectionStatus:
+    """The latest attempt and the timestamp of the snapshot still in use."""
+
+    status: str
+    last_attempt_at: str
+    last_success_at: str | None
+
+
+@dataclass
+class ObservationSnapshot(Generic[_T]):
+    """Keep the last complete result of a read, including successful empty results."""
+
+    data: _T | None = None
+    status: CollectionStatus | None = None
+
+    def update(self, data: _T | None, now: str) -> None:
+        if data is not None:
+            self.data = data
+            self.status = CollectionStatus("success", now, now)
+        else:
+            self.status = CollectionStatus("failed", now, self.status.last_success_at if self.status else None)
+
+
+@dataclass(frozen=True)
+class RelationshipEvidence:
+    """One observation. local_port joins to the legacy port view when that port is known."""
+
+    local_device: str
+    local_interface: str | int | None
+    local_port: int | None
+    relationship_type: str
+    source: str | None = None
+    observed_at: str | None = None
+    freshness: str = "unknown"
+    classification: str = "unknown"
+    remote_device: str | None = None
+    remote_interface: str | int | None = None
+    context: dict = field(default_factory=dict)
+
+
+def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvidence]:
+    """Flag competing observations within a comparable scope and retain every row."""
+    peers: dict[tuple, list[int]] = {}
+    interfaces: dict[tuple, list[int]] = {}
+    for i, row in enumerate(rows):
+        if row.classification == "confirmed" and row.remote_device is not None:
+            # Compare protocol peers within a source. Compare manual and protocol records where
+            # both identify a map node and are associated with the same port.
+            local = row.local_port if row.local_port is not None else row.local_interface
+            if local is None:
+                continue
+            key = (row.local_device, local, row.freshness)
+            peers.setdefault((*key, row.source), []).append(i)
+            if row.remote_device.startswith("hub:") or row.context.get("node_key") == row.remote_device:
+                peers.setdefault((*key, "map_node"), []).append(i)
+        elif row.relationship_type == "mac_reachability":
+            key = (
+                row.local_device, row.source, row.freshness, row.context["mac"],
+                row.context.get("fdb_id"), row.context.get("vlan_id"),
+            )
+            interfaces.setdefault(key, []).append(i)
+        elif row.relationship_type == "ip_reachability" and row.local_interface is not None:
+            key = (row.local_device, row.source, row.freshness, row.local_interface, row.context["ip"])
+            peers.setdefault(key, []).append(i)
+    conflicts: set[int] = set()
+    for group in peers.values():
+        devices = {
+            rows[i].context["mac"] if rows[i].relationship_type == "ip_reachability" else rows[i].remote_device
+            for i in group
+        }
+        # Interface identifiers from different sources can use different namespaces.
+        endpoints: dict[tuple, set[str | int]] = {}
+        for i in group:
+            row = rows[i]
+            if row.remote_interface is not None:
+                endpoints.setdefault((row.source, row.remote_device), set()).add(row.remote_interface)
+        if len(devices) > 1 or any(len(ports) > 1 for ports in endpoints.values()):
+            conflicts.update(group)
+    for group in interfaces.values():
+        if len({rows[i].context.get("bridge_port", rows[i].local_interface) for i in group} - {None}) > 1:
+            conflicts.update(group)
+    return [replace(row, classification="conflicting") if i in conflicts else row for i, row in enumerate(rows)]
+
+
+def verified_cabling(records: object) -> list[dict]:
+    """Read explicit, timestamped cable checks from the local configuration."""
+    out = []
+    if not isinstance(records, list):
+        return out
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        local, remote = record.get("local_interface"), record.get("remote_interface")
+        device, stamp = record.get("remote_device"), record.get("observed_at")
+        if not _interface_id(local) or (remote is not None and not _interface_id(remote)):
+            continue
+        if not isinstance(device, str) or not device.strip() or not isinstance(stamp, str):
+            continue
+        try:
+            observed = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if observed.tzinfo is not None:
+            out.append({
+                "local_interface": local.strip() if isinstance(local, str) else local,
+                "remote_device": device.strip(),
+                "remote_interface": remote.strip() if isinstance(remote, str) else remote,
+                "observed_at": observed.isoformat(),
+            })
+    return out
+
+
+def _interface_id(value: object) -> bool:
+    return (isinstance(value, str) and bool(value.strip())) or (type(value) is int and value > 0)
 
 
 @dataclass

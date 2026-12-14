@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
+from custom_components.netorbit.snmp import FdbObservation, ForwardingTable
+
 pytest_plugins = "pytest_homeassistant_custom_component"
 
 SUBNET = "192.0.2.0/24"
@@ -37,6 +39,7 @@ class FakeNet:
         # SNMP: ip -> (community, ProbeResult) and ip -> {mac: port}
         self.snmp: dict[str, tuple[str, object]] = {}
         self.tables: dict[str, dict[str, int]] = {}
+        self.forwarding: dict[str, ForwardingTable | None] = {}
         self.ports: dict[str, dict] = {}  # ip -> {bridge port: PortInfo} a switch reports (missing: unreadable)
         self.wifi: dict[str, object] = {}  # ip -> set of Wi-Fi client MACs a Grandstream AP lists (or None: unreadable)
         self.dns: dict[str, str] = {}
@@ -51,10 +54,12 @@ class FakeNet:
             return entry[1]
         return None
 
-    async def snmp_table(self, _client, ip, community):
+    async def snmp_table(self, _client, ip, community, _previous_qbridge=None):
         entry = self.snmp.get(ip)
         if entry and entry[0] == community:
-            return dict(self.tables.get(ip, {}))
+            if ip in self.forwarding:
+                return self.forwarding[ip]
+            return ForwardingTable([FdbObservation(mac, port) for mac, port in self.tables.get(ip, {}).items()])
         return None
 
     async def snmp_ports(self, _client, ip, community):
@@ -95,7 +100,7 @@ def fake_net():
         patch("aiooui.is_loaded", return_value=True),
         patch("aiooui.get_vendor", side_effect=lambda prefix: net.vendors.get(prefix)),
         patch("custom_components.netorbit.snmp.SnmpClient.probe", autospec=True, side_effect=net.snmp_probe),
-        patch("custom_components.netorbit.snmp.SnmpClient.mac_table", autospec=True, side_effect=net.snmp_table),
+        patch("custom_components.netorbit.snmp.SnmpClient.forwarding_table", autospec=True, side_effect=net.snmp_table),
         patch("custom_components.netorbit.snmp.SnmpClient.port_info", autospec=True, side_effect=net.snmp_ports),
         patch("custom_components.netorbit.snmp.SnmpClient.wireless_clients", autospec=True, side_effect=net.snmp_wifi),
     ):

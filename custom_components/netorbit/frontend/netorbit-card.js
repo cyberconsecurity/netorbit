@@ -762,7 +762,7 @@ function noPortTitle(port, name) {
   return /\d+$/.test(nm) && nm.replace(/^.*?(\d+)$/, "$1") === String(port) ? `${port} (${nm})` : nm;
 }
 
-/** "7 (Gi1/0/7) · 1 Gb/s" for a node plugged into a switch port. */
+/** "7 (Gi1/0/7) · 1 Gb/s" for a node with an associated switch port. */
 function noPortText(n) {
   if (!n || !n.port) return "";
   return `${noPortTitle(n.port, n.port_name)}${n.port_speed ? ` · ${noSpeedText(n.port_speed)}` : ""}`;
@@ -787,11 +787,45 @@ function netorbitPortView(sw, all, hubs) {
   });
 }
 
+const NO_TOPOLOGY_SOURCE = {
+  snmp_fdb: "SNMP FDB", fortigate_interfaces: "FortiGate interfaces", fortigate_lldp: "FortiGate LLDP",
+  fortigate_arp: "FortiGate ARP", fortiswitch_status: "FortiSwitch status",
+  fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
+};
+
+function noPortEvidence(rows, all, showLocal = false) {
+  const labels = {
+    protocol_adjacency: "Protocol adjacency", physical_cabling: "Manually verified cabling",
+    mac_reachability: "MAC reachability", ip_reachability: "IP reachability",
+  };
+  return rows.map((r) => {
+    let label = labels[r.relationship_type] || "Connectivity unknown";
+    if (r.classification === "confirmed" && r.relationship_type === "protocol_adjacency") label = "Confirmed protocol adjacency";
+    if (r.classification === "conflicting") label = `Conflicting evidence · ${label}`;
+    if (r.classification === "unknown" && r.relationship_type !== "unknown") label += " · peer unknown";
+    const c = r.context || {};
+    const remote = r.remote_device && all[r.remote_device];
+    const peer = remote ? remote.label : (c.system_name || r.remote_device);
+    const endpoint = r.remote_interface == null
+      ? (r.relationship_type === "protocol_adjacency" || r.relationship_type === "physical_cabling" ? "remote interface unknown" : "")
+      : `remote interface ${r.remote_interface}`;
+    const context = [];
+    if (c.fdb_id != null) context.push(`FDB ${c.fdb_id}`);
+    if (c.vlan_id != null) context.push(`VLAN ${c.vlan_id}`);
+    for (const index of c.vlan_indices || []) context.push(index > 4094 ? `VLAN index ${index}` : `VLAN ${index}`);
+    if (r.freshness === "stale") context.push("Stale · last known");
+    if (r.observed_at) context.push(new Date(r.observed_at).toLocaleString());
+    const local = showLocal && r.local_interface != null ? `Interface ${r.local_interface} · ` : "";
+    return `<div><b>${noEsc(local + label)}</b>${peer ? ` · ${noEsc(peer)}` : ""}${endpoint ? ` · ${noEsc(endpoint)}` : ""}` +
+      `<div class="muted">${noEsc([NO_TOPOLOGY_SOURCE[r.source], ...context].filter(Boolean).join(" · "))}</div></div>`;
+  }).join("");
+}
+
 const NO_PLACEMENT = {
   manual: "You placed it",
   controller: "Reported by your Wi-Fi system",
   snmp: "Seen in a switch's MAC table",
-  fortigate: "Seen on a FortiSwitch port",
+  fortigate: "Reported by FortiGate",
   none: "Not known yet",
 };
 
@@ -1057,7 +1091,7 @@ const NO_SCAN_PHASE = {
   ping: "Pinging every address",
   arp: "Reading the router's address table",
   names: "Asking devices their names",
-  snmp: "Asking switches what is plugged in where",
+  snmp: "Reading switch forwarding tables",
   layout: "Working out the layout",
 };
 
@@ -1795,8 +1829,7 @@ class NetOrbitCard extends HTMLElement {
         else { n.link = n.parent = opt.link; n.placement = "manual"; n.pending = true; }
       }
       // Free text is only shown in the details popup, but it is part of the signature so a saved edit redraws.
-      // Ports go in by what the card draws from them (link state, speed, what is plugged in), not by how many
-      // addresses each has learned, which drifts all the time.
+      // Port link state, speed and map associations affect the rendered map.
       const portSig = n.ports ? n.ports.map((q) => [q.port, q.up, q.speed, q.uplink ? 1 : 0, (q.nodes || []).join(",")].join(":")).join(";") : "";
       sig.push([n.key, n.status, n.link, n.label, n.mac, icon, n.sleepy ? 1 : 0, n.placement, n.pending ? 1 : 0, n.fqdn || "", n.managed_by || "", JSON.stringify(n.fields), n.port || "", n.port_speed || "", portSig].join("~"));
       if (a.kind === "hub") {
@@ -3201,13 +3234,16 @@ class NetOrbitCard extends HTMLElement {
       noEsc(n.managed_by);
     const fields = Object.entries(n.fields || {}).map(([k, v]) => row(k, noEsc(v))).join("");
     const what = n.kind === "hub" ? (NO_HUB_TYPE[n.hub_type] || "Hub") : "Device";
+    const topology = this._hass?.states?.[n.entity]?.attributes;
+    const hasPorts = netorbitHasPorts(n);
+    const portButton = hasPorts || topology?.relationship_evidence || topology?.topology_collections;
     const html =
       `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(what)} · <span style="color:${col(n.status)}">${(NO_STATUS[n.status] || NO_STATUS.unknown).label}</span>${n.sleepy ? " · allowed to sleep" : ""}</div>` +
       `<div class="kv">${row("DNS name", dns && dns !== n.label ? noEsc(dns) : "")}${row("IP", noEsc(n.ip))}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
-      `<div class="sec">Connection</div><div class="kv">${row("Via", noEsc(via))}${n.port ? row("Port", noEsc(noPortText(n))) : ""}${n.kind === "device" ? row("Placed", noEsc(NO_PLACEMENT[n.placement] || n.placement || "")) : ""}</div>` +
+      `<div class="sec">Connection</div><div class="kv">${row("Via", noEsc(via))}${n.port ? row("Reported port", noEsc(noPortText(n))) : ""}${n.kind === "device" ? row("Placed", noEsc(NO_PLACEMENT[n.placement] || n.placement || "")) : ""}</div>` +
       (managed || fields ? `<div class="sec">Fields</div><div class="kv">${row("Managed by", managed)}${fields}</div>` : "") +
       `<div class="sec">History</div><div class="kv">${row("First seen", n.first_seen ? noEsc(noRel(n.first_seen)) : "")}${row("Last seen", n.status === "online" ? "now" : noEsc(noRel(n.last_seen)))}${n.ip_changes ? row("IP changes", String(n.ip_changes)) : ""}</div>` +
-      `<div class="row">${admin ? `<button class="go ed">Edit</button>` : ""}${netorbitHasPorts(n) ? `<button class="pv">Ports</button>` : ""}${n.entity ? `<button class="info">More info</button>` : ""}<button class="x">Close</button></div>`;
+      `<div class="row">${admin ? `<button class="go ed">Edit</button>` : ""}${portButton ? `<button class="pv">${hasPorts ? "Ports" : "Port evidence"}</button>` : ""}${n.entity ? `<button class="info">More info</button>` : ""}<button class="x">Close</button></div>`;
     const pop = this._openPop(html, ev, wrap, place, 320, 360);
     pop.classList.add("det");
     this._liveDetails = { key: n.key, ev };
@@ -3237,11 +3273,20 @@ class NetOrbitCard extends HTMLElement {
   // ------------------------------------------------------------------ switch ports
 
   // A switch's ports, drawn like its front panel: odd ports on top, even below, as most switches number them.
-  // Each port is colored by what it knows: its link speed when something is plugged in, a green outline for a
-  // live port with nothing NetOrbit tracks, dark for a port that is down. Tapping a port lights up what is plugged
-  // into it on the map, with the line to it, and lists it below.
+  // Tapping a port highlights the existing map associations and shows the source observations.
   _portsPopup(n, ev, wrap, place, hubs, all, col) {
     const ports = netorbitPortView(n, all, hubs);
+    // Read the current sensor attributes even when the layout signature hasn't changed.
+    const topology = () => this._hass?.states?.[n.entity]?.attributes || {};
+    const observations = () => topology().relationship_evidence || [];
+    const failure = () => {
+      const failed = Object.entries(topology().topology_collections || {}).filter(([, v]) => v.status === "failed");
+      return failed.length ? `<div class="muted">Last read failed · ${noEsc(failed.map(([s]) => NO_TOPOLOGY_SOURCE[s] || s).join(", "))}</div>` : "";
+    };
+    const other = observations().filter((r) => r.local_port == null);
+    const otherEvidence = other.length
+      ? `<details class="pinfo"><summary>Evidence without a port button (${other.length})</summary>${noPortEvidence(other, all, true)}</details>`
+      : "";
     const many = ports.length > 8;
     const cell = (q) => {
       const b = q.node && noSpeed(q.speed);
@@ -3257,10 +3302,12 @@ class NetOrbitCard extends HTMLElement {
       `<span><i style="background:#111827;border:1px solid #334155"></i>Down</span><span><b style="color:#fbbf24">▲</b> Uplink</span></div>`;
     const body = ports.length
       ? `<div class="face"><div class="grid" style="--rows:${many ? 2 : 1}">${ports.map(cell).join("")}</div>${keys}</div>` +
-        `<div class="pinfo">Tap a port to see what is plugged into it.</div>`
-      : `<div class="muted" style="margin-top:8px">NetOrbit can't read this switch's ports. Turn on SNMP on the switch (read only) and in NetOrbit's settings, and they show here after the next scan.</div>`;
-    const html = `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(NO_HUB_TYPE[n.hub_type] || "Switch")} · ${ports.length} port${ports.length === 1 ? "" : "s"}` +
-      ` · <span style="color:${col(n.status)}">${noEsc(noStatusLabel(n.status, this._model_ && this._model_.labels))}</span></div>${body}` +
+        `<div class="pinfo">Tap a port to see its topology evidence.</div>`
+      : `<div class="muted" style="margin-top:8px">${n.hub_type === "switch" && !topology().topology_collections
+        ? "NetOrbit can't read this switch's ports. Turn on SNMP on the switch (read only) and in NetOrbit's settings, and they show here after the next scan."
+        : "No port inventory available."}</div>`;
+    const html = `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(NO_HUB_TYPE[n.hub_type] || "Hub")} · ${ports.length} port${ports.length === 1 ? "" : "s"}` +
+      ` · <span style="color:${col(n.status)}">${noEsc(noStatusLabel(n.status, this._model_ && this._model_.labels))}</span></div>${failure()}${body}${otherEvidence}` +
       `<div class="row"><button class="det">Details</button><button class="x">Close</button></div>`;
     const pop = this._openPop(html, ev, wrap, place, many ? 440 : 300, 300);
     pop.classList.add("ports");
@@ -3287,11 +3334,11 @@ class NetOrbitCard extends HTMLElement {
       const head = `<div class="t">Port ${noEsc(noPortTitle(port.port, port.name))}</div>` +
         `<div class="muted">${[port.state === "down" ? "Link down" : port.up === true ? "Link up" : "", port.speed ? noSpeedText(port.speed) : "", port.alias ? `"${noEsc(port.alias)}"` : ""].filter(Boolean).join(" · ")}</div>`;
       let what;
-      if (port.uplink) what = `<div style="margin-top:4px">Uplink${port.targets.length ? ` to:` : "."}</div>${port.targets.map(row).join("")}`;
-      else if (port.targets.length) what = port.targets.map(row).join("");
-      else if (port.macs) what = `<div style="margin-top:4px">${port.macs} address${port.macs === 1 ? "" : "es"} seen here that NetOrbit doesn't track (an unmanaged switch or new devices?).</div>`;
-      else what = `<div style="margin-top:4px;color:#94a3b8">Nothing plugged in that NetOrbit knows of.</div>`;
-      info.innerHTML = head + what;
+      const rows = observations().filter((r) => r.local_port === port.port);
+      if (port.targets.length) what = `<div class="muted">${port.uplink ? "Uplink in map layout" : "Associated map nodes"}</div>${port.targets.map(row).join("")}`;
+      else if (port.macs && !rows.length) what = `<div class="muted">${port.macs} learned MAC address${port.macs === 1 ? "" : "es"}</div>`;
+      else what = "";
+      info.innerHTML = head + what + (noPortEvidence(rows, all) || `<div class="muted">Connectivity unknown</div>`);
       info.querySelectorAll(".mrow[data-k]").forEach((r) => r.addEventListener("click", () => {
         const t = all[r.dataset.k];
         if (!t) return;

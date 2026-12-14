@@ -38,6 +38,8 @@ class FortiSwitch:
     down: dict[int, str] = field(default_factory=dict)  # port -> serial of a switch below it on that port
     ports: dict[int, dict[str, Any]] = field(default_factory=dict)  # port -> {"name", "speed", "up"}
     table: dict[str, int] = field(default_factory=dict)  # mac -> edge port
+    adjacencies: list[dict[str, Any]] = field(default_factory=list)
+    learned: list[dict[str, Any]] = field(default_factory=list)
 
 
 def port_number(name: Any) -> int | None:
@@ -50,6 +52,19 @@ def _results(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, dict):
         payload = payload.get("results")
     return [r for r in payload or [] if isinstance(r, dict)] if isinstance(payload, list) else []
+
+
+def valid_monitor_response(payload: Any, result_type: type) -> bool:
+    """FortiOS can return an API failure inside an HTTP response."""
+    if isinstance(payload, dict):
+        if payload.get("status", "success") != "success" or payload.get("http_status", 200) != 200:
+            return False
+        payload = payload.get("results")
+    return isinstance(payload, result_type)
+
+
+def _text(value: Any) -> str | None:
+    return str(value).strip() or None if isinstance(value, (str, int)) and not isinstance(value, bool) else None
 
 
 def switch_name(serial: str, switch_id: str | None, model: str | None) -> str:
@@ -71,7 +86,7 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             continue
         version = str(sw.get("os_version") or "")
         model = version.split("-", 1)[0] or None if version else None
-        fs = FortiSwitch(
+        fs = switches.get(serial) or FortiSwitch(
             serial=serial,
             name=switch_name(serial, sw.get("switch-id"), model),
             model=model,
@@ -82,7 +97,18 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
         for port in sw.get("ports") or []:
             if not isinstance(port, dict):
                 continue
-            n = port_number(port.get("interface"))
+            local = _text(port.get("interface"))
+            n = port_number(local)
+            for prefix, reported in (
+                ("isl", port.get("isl_peer_device_name") or port.get("isl_peer_port_name")),
+                ("fgt", port.get("fortilink_port") or port.get("fgt_peer_device_name") or port.get("fgt_peer_port_name")),
+            ):
+                if reported:
+                    fs.adjacencies.append({
+                        "port_name": local, "port": n, "protocol": "isl" if prefix == "isl" else "fortilink",
+                        "peer": _text(port.get(f"{prefix}_peer_device_name")),
+                        "remote_interface": _text(port.get(f"{prefix}_peer_port_name")),
+                    })
             if n is None:
                 continue
             up = str(port.get("status") or "").lower() == "up"
@@ -115,17 +141,31 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
                 nxt.append(peer)
         queue = nxt
 
-    # MAC tables, edge ports only: what is learned over FortiLink or ISL belongs to the switch at the far end.
-    for row in _results(devices):
-        fs = switches.get(str(row.get("switch_id") or ""))
-        mac = normalize_mac(row.get("mac"))
-        if fs is None or not mac:
-            continue
-        port = row.get("port_id") if isinstance(row.get("port_id"), int) else port_number(row.get("port_name"))
-        if not port or port == fs.uplink or port in fs.down or port == fortilink.get(fs.serial):
-            continue
-        fs.table[mac] = port
+    # The legacy layout uses edge ports. Keep the observations on transit links as evidence too.
+    learned = fortiswitch_mac_rows(devices)
+    for serial, fs in switches.items():
+        fs.learned = learned.get(serial, [])
+        for row in fs.learned:
+            port = row["port"]
+            if port and port != fs.uplink and port not in fs.down and port != fortilink.get(serial):
+                fs.table[row["mac"]] = port
     return switches
+
+
+def fortiswitch_mac_rows(payload: Any) -> dict[str, list[dict[str, Any]]]:
+    """All detected-device rows grouped by the reporting FortiSwitch serial."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in _results(payload):
+        serial = _text(row.get("switch_id"))
+        mac = normalize_mac(row.get("mac"))
+        if serial and mac:
+            port = row.get("port_id") if type(row.get("port_id")) is int else port_number(row.get("port_name"))
+            out.setdefault(serial, []).append({
+                "mac": mac, "port": port, "port_name": _text(row.get("port_name")),
+                "vlan_id": row.get("vlan_id") if type(row.get("vlan_id")) is int else _text(row.get("vlan_id")),
+                "reported_age": row.get("last_seen") if type(row.get("last_seen")) is int else _text(row.get("last_seen")),
+            })
+    return out
 
 
 INTERFACES_PATH = "/api/v2/monitor/system/interface"
@@ -146,9 +186,8 @@ def port_label(name: str) -> str:
 def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]]]:
     """The FortiGate's own physical ports and the LLDP neighbours heard on them.
 
-    Returns ({n: {"name", "label", "alias", "speed", "up"}}, [{"port": n, "port_name", "system_name", "mac",
-    "chassis", "ip"}]). Ports are numbered 1.. in the order the FortiGate lists them, and only physical ones are kept:
-    VLANs, tunnels and the modem report an all-zero MAC.
+    The legacy port list includes physical interfaces only. Retain the local name of LLDP
+    observations even when the interface has no port button.
     """
     rows = interfaces.get("results") if isinstance(interfaces, dict) else None
     ports: dict[int, dict[str, Any]] = {}
@@ -169,12 +208,14 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
             by_name[str(name)] = n
     neighbors: list[dict[str, Any]] = []
     for row in _results(lldp):
-        n = by_name.get(str(row.get("port_name") or ""))
-        if n is None:
-            continue
+        local = _text(row.get("port_name"))
         ip = next((a.get("address") for a in row.get("addresses") or [] if isinstance(a, dict) and a.get("type") == "ipv4"), None)
-        neighbors.append({"port": n, "port_name": ports[n]["name"], "system_name": str(row.get("system_name") or "").strip() or None,
-                          "mac": normalize_mac(row.get("mac")), "chassis": normalize_mac(row.get("chassis_id")), "ip": ip})
+        chassis = _text(row.get("chassis_id"))
+        neighbors.append({
+            "port": by_name.get(local), "port_name": local, "system_name": _text(row.get("system_name")),
+            "mac": normalize_mac(row.get("mac")), "chassis": normalize_mac(chassis), "chassis_id": chassis,
+            "ip": ip, "remote_interface": _text(row.get("port_id")),
+        })
     return ports, neighbors
 
 
@@ -187,11 +228,16 @@ def parse_fortigate_arp(payload: Any) -> dict[str, tuple[str, str | None]]:
     """{IP: (MAC, interface)} from the FortiGate's ARP table: every device it talks to, and the interface it heard it
     on. Fills in MACs for subnets Home Assistant only reaches through the FortiGate, and says which FortiGate port a
     device on a routed port is behind."""
-    out: dict[str, tuple[str, str | None]] = {}
+    return {ip: (mac, interface) for ip, mac, interface in fortigate_arp_rows(payload)}
+
+
+def fortigate_arp_rows(payload: Any) -> list[tuple[str, str, str | None]]:
+    """Keep every IP/MAC/interface observation, including repeated IPs."""
+    out = []
     for row in _results(payload):
         ip = str(row.get("ip") or "").strip()
         mac = normalize_mac(row.get("mac"))
         if not ip or not mac or mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
             continue
-        out[ip] = (mac, str(row.get("interface") or row.get("intf") or "").strip() or None)
+        out.append((ip, mac, _text(row.get("interface") or row.get("intf"))))
     return out

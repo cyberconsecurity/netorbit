@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from . import manage
 from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, HUB_AP, INTERNET_KEY, ROOT_HUB_ID
 from .logic import extract_addresses, normalize_mac
+from .topology import verified_cabling
 
 if TYPE_CHECKING:
     from .coordinator import NetOrbitCoordinator
@@ -275,7 +276,10 @@ def export_config(coord: NetOrbitCoordinator) -> dict[str, Any]:
     """Everything a person has set up, keyed by MAC, so it can be backed up or moved."""
     opts = coord.opts
     keep = ("name", "icon", "hub", "sleepy", "tracked", "host", "placed_at", "managed_by", "fields")
-    hub_keep = ("id", "name", "type", "parent", "parent_locked", "host", "mac", "source", "name_auto", "managed_by", "fields", "forti_serial")
+    hub_keep = (
+        "id", "name", "type", "parent", "parent_locked", "host", "mac", "source", "name_auto",
+        "managed_by", "fields", "forti_serial", "verified_cabling",
+    )
     return {
         "netorbit_export": EXPORT_VERSION,
         "hubs": [
@@ -330,8 +334,16 @@ async def import_config(hass, entry, coord, data: dict[str, Any], replace: bool 
     for h in data.get("hubs", []):
         if not isinstance(h, dict) or not h.get("id"):
             continue
-        merged = {**hubs.get(h["id"], {}), **{k: v for k, v in h.items() if k not in TEXT_KEYS}}
+        merged = {**hubs.get(h["id"], {}), **{k: v for k, v in h.items() if k not in (*TEXT_KEYS, "verified_cabling")}}
         skipped += _import_text(merged, h)
+        if "verified_cabling" in h:
+            records = h["verified_cabling"]
+            if isinstance(records, list):
+                valid = verified_cabling(records)
+                merged["verified_cabling"] = valid
+                skipped += len(records) - len(valid)
+            else:
+                skipped += 1
         hubs[h["id"]] = merged
     if ROOT_HUB_ID not in hubs:
         hubs[ROOT_HUB_ID] = next(x for x in opts[CONF_HUBS] if x["id"] == ROOT_HUB_ID)
@@ -358,7 +370,7 @@ async def import_config(hass, entry, coord, data: dict[str, Any], replace: bool 
     await _save(hass, entry, coord, opts)
     result = {"hubs": len(opts[CONF_HUBS]), "devices": len(devices)}
     if skipped:
-        _LOGGER.warning("NetOrbit: the import left out %d Managed by or field values that were not valid", skipped)
+        _LOGGER.warning("NetOrbit: the import left out %d invalid values", skipped)
         result["skipped"] = skipped
     return result
 
