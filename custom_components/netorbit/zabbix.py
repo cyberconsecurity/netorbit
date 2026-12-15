@@ -9,12 +9,14 @@ from datetime import UTC, datetime
 from ipaddress import ip_address
 import math
 import re
+import ssl
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 
 from .collector_http import bounded_json
+from .collector_tls import certificate_path, request_ssl
 from .logic import normalize_mac
 from .topology import ObservationSnapshot, RelationshipEvidence
 
@@ -34,9 +36,11 @@ class ZabbixConnection:
     url: str
     token: str = field(repr=False)
     interval: int = DEFAULT_POLL_SECONDS
+    ca_file: str | None = field(default=None, repr=False)
+    ssl_context: ssl.SSLContext | None = field(default=None, repr=False, compare=False)
 
 
-def zabbix_connection(url: Any, token: Any, interval: Any) -> ZabbixConnection:
+def zabbix_connection(url: Any, token: Any, interval: Any, ca_file: Any = None) -> ZabbixConnection:
     if not isinstance(url, str) or not isinstance(token, str):
         raise ValueError("invalid_zabbix_url")
     base = url.strip().rstrip("/")
@@ -52,7 +56,7 @@ def zabbix_connection(url: Any, token: Any, interval: Any) -> ZabbixConnection:
         raise ValueError("invalid_zabbix_token")
     if type(interval) is not int or not MIN_POLL_SECONDS <= interval <= MAX_POLL_SECONDS:
         raise ValueError("invalid_zabbix_interval")
-    return ZabbixConnection(base, token, interval)
+    return ZabbixConnection(base, token, interval, certificate_path(ca_file))
 
 
 async def zabbix_get(session: aiohttp.ClientSession, config: ZabbixConnection, method: str, params: dict) -> Any:
@@ -62,7 +66,7 @@ async def zabbix_get(session: aiohttp.ClientSession, config: ZabbixConnection, m
         f"{config.url}/api_jsonrpc.php",
         headers={"Authorization": f"Bearer {config.token}", "Content-Type": "application/json-rpc"},
         json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
-        allow_redirects=False, ssl=True, timeout=aiohttp.ClientTimeout(total=6),
+        allow_redirects=False, ssl=request_ssl(config.ca_file, config.ssl_context), timeout=aiohttp.ClientTimeout(total=6),
     ) as response:
         if response.status != 200:
             return None

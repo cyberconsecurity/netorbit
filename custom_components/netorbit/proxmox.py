@@ -5,17 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
-from ipaddress import ip_interface
-from pathlib import Path
+from ipaddress import ip_address, ip_interface
 import re
 import ssl
-import stat
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import aiohttp
 
 from .collector_http import bounded_json
+from .collector_tls import certificate_path, request_ssl
 from .logic import normalize_mac
 from .topology import CollectionStatus, ObservationSnapshot, RelationshipEvidence
 
@@ -40,42 +39,6 @@ class ProxmoxConnection:
     ssl_context: ssl.SSLContext | None = field(default=None, repr=False, compare=False)
 
 
-class ProxmoxCAError(ValueError):
-    """A custom CA could not be loaded safely."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def load_proxmox_ca(ca_file: str, config_dir: str) -> ssl.SSLContext:
-    """Load a private PEM trust store from the Home Assistant config directory."""
-    config = Path(config_dir)
-    directory = config / "netorbit" / "certs"
-    path = Path(ca_file)
-    outside = "Use an absolute path to a CA file under the Home Assistant config directory's netorbit/certs folder."
-    invalid = "Use a PEM file containing at least one CA certificate."
-    if not path.is_absolute() or not path.is_relative_to(directory) or ".." in path.parts:
-        raise ProxmoxCAError("proxmox_ca_path", outside)
-    try:
-        resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(config.resolve() / "netorbit" / "certs"):
-            raise ProxmoxCAError("proxmox_ca_path", outside)
-        if not stat.S_ISREG(resolved.stat().st_mode):
-            raise ProxmoxCAError("proxmox_ca_invalid", invalid)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cafile=resolved)
-        if not context.get_ca_certs():
-            raise ProxmoxCAError("proxmox_ca_invalid", invalid)
-    except ssl.SSLError as err:
-        raise ProxmoxCAError("proxmox_ca_invalid", invalid) from err
-    except FileNotFoundError as err:
-        raise ProxmoxCAError("proxmox_ca_missing", "Copy the CA file to netorbit/certs and check its filename.") from err
-    except (OSError, RuntimeError) as err:
-        raise ProxmoxCAError("proxmox_ca_unreadable", "Check that Home Assistant can read the CA file and access its directory.") from err
-    return context
-
-
 def proxmox_connection(url: str, token_id: str, token_secret: str, ca_file: str | None = None) -> ProxmoxConnection:
     base = url.strip().rstrip("/")
     origin = urlsplit(base)
@@ -93,11 +56,7 @@ def proxmox_connection(url: str, token_id: str, token_secret: str, ca_file: str 
         or any(char.isspace() or char == "=" for char in token_secret)
     ):
         raise ValueError("invalid_proxmox_token")
-    if ca_file is not None:
-        if not isinstance(ca_file, str) or (ca_file and not ca_file.isprintable()):
-            raise ProxmoxCAError("proxmox_ca_path", "Enter the path to the CA file under netorbit/certs.")
-        ca_file = ca_file.strip() or None
-    return ProxmoxConnection(base, token_id, token_secret, ca_file)
+    return ProxmoxConnection(base, token_id, token_secret, certificate_path(ca_file))
 
 
 def valid_cluster_key(name: str) -> bool:
@@ -122,9 +81,7 @@ def proxmox_connections(value: Any) -> dict[str, ProxmoxConnection]:
 
 
 async def proxmox_get(session: aiohttp.ClientSession, connection: ProxmoxConnection, path: str) -> Any:
-    tls = connection.ssl_context if connection.ca_file else True
-    if tls is None:
-        raise ProxmoxCAError("proxmox_ca_unreadable", "Load the configured Proxmox CA before polling.")
+    tls = request_ssl(connection.ca_file, connection.ssl_context)
     headers = {"Authorization": f"PVEAPIToken={connection.token_id}={connection.token_secret}"}
     async with session.get(
         f"{connection.url}/api2/json{path}", headers=headers, allow_redirects=False,
@@ -144,6 +101,7 @@ class ProxmoxGuest:
     name: str | None
     status: str | None
     template: bool
+    uptime: int | None = None
     previous_host: str | None = None
     placement_changed_at: str | None = None
 
@@ -160,6 +118,7 @@ class ProxmoxSnapshot:
     guests: ObservationSnapshot[dict[int, ProxmoxGuest]] = field(default_factory=ObservationSnapshot)
     host_networks: dict[str, ObservationSnapshot[list[dict[str, Any]]]] = field(default_factory=dict)
     guest_networks: dict[int, ObservationSnapshot[ProxmoxGuestNetwork]] = field(default_factory=dict)
+    host_addresses: dict[str, str] = field(default_factory=dict)
 
 
 def _rows(data: Any, maximum: int) -> bool:
@@ -182,7 +141,7 @@ def _addresses(*values: Any) -> list[str]:
                 out.append(str(ip_interface(value)))
             except ValueError:
                 continue
-    return out
+    return list(dict.fromkeys(out))
 
 
 def parse_hosts(data: Any) -> dict[str, str | None] | None:
@@ -207,7 +166,7 @@ def parse_guests(data: Any, previous: dict[int, ProxmoxGuest], now: str) -> dict
             return None
         if not isinstance(host, str) or not valid_cluster_key(host):
             return None
-        guest = ProxmoxGuest(vmid, kind, host, _string(row.get("name")), _string(row.get("status")), row.get("template") == 1)
+        guest = ProxmoxGuest(vmid, kind, host, _string(row.get("name")), _string(row.get("status")), row.get("template") == 1, uptime=_nonnegative_int(row.get("uptime")))
         old = previous.get(vmid)
         if old and old.kind == kind:
             if old.host != guest.host:
@@ -218,26 +177,48 @@ def parse_guests(data: Any, previous: dict[int, ProxmoxGuest], now: str) -> dict
     return guests
 
 
+def _nonnegative_int(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
+def _host_addresses(rows: list[dict]) -> dict[str, str]:
+    addresses = {}
+    for row in rows:
+        try:
+            addresses[row["node"]] = str(ip_address(row.get("ip")))
+        except ValueError:
+            continue
+    return addresses
+
+
 def parse_host_network(data: Any) -> list[dict[str, Any]] | None:
     if not _rows(data, MAX_INTERFACES):
         return None
     interfaces = []
+    seen = set()
     for row in data:
         name = row.get("iface")
-        if not isinstance(name, str) or not valid_cluster_key(name):
+        if not isinstance(name, str) or not valid_cluster_key(name) or name in seen:
             return None
+        seen.add(name)
         active = row.get("active")
         interfaces.append({
             "name": name, "interface_type": _string(row.get("type")),
-            "active": bool(active) if type(active) in (int, bool) and active in (0, 1) else None,
-            "mac": normalize_mac(row.get("hwaddress") or row.get("mac")),
-            "addresses": _addresses(row.get("cidr"), row.get("cidr6")),
+            "active": str(active) in ("1", "True") if str(active) in ("0", "1", "True", "False") else None,
+            "up": {"up": True, "down": False}.get(str(row.get("link_state")).lower()),
+            "speed_mbps": _nonnegative_int(row.get("speed")) or None,
+            "mac": normalize_mac(row.get("hwaddress") or row.get("mac") or row.get("hardware-address")),
+            "altnames": [alt for alt in row.get("altnames", [])[:32] if isinstance(alt, str) and valid_cluster_key(alt)]
+            if isinstance(row.get("altnames"), list) else [],
+            "addresses": _addresses(row.get("cidr"), row.get("cidr6"),
+                                    *(f"{row.get(a)}/{row.get(m)}" for a, m in (("address", "netmask"), ("address6", "netmask6")))),
             "bridge_ports": _names(row.get("bridge_ports") or row.get("ovs_ports")),
             "bond_members": _names(row.get("slaves") or row.get("bond_slaves") or row.get("ovs_bonds")),
             "bond_mode": _string(row.get("bond_mode")),
             "vlan_aware": row.get("bridge_vlan_aware") in (1, "1", True),
-            "bridge_vids": _string(row.get("bridge_vids")), "parent_interface": _string(row.get("vlan_raw_device")),
-            "vlan_id": _vlan(row.get("vlan_id")),
+            "bridge_vids": _string(row.get("bridge_vids")),
+            "parent_interface": _string(row.get("vlan-raw-device") or row.get("vlan_raw_device")),
+            "vlan_id": _vlan(row.get("vlan-id") or row.get("vlan_id") or row.get("bridge-access") or row.get("ovs_tag")),
         })
     return sorted(interfaces, key=lambda row: row["name"])
 
@@ -287,7 +268,9 @@ async def collect_proxmox(
                 return None
 
     hosts_raw, guests_raw = await asyncio.gather(read("/nodes"), read("/cluster/resources?type=vm"))
-    hosts = previous.hosts.with_result(parse_hosts(hosts_raw), now)
+    parsed_hosts = parse_hosts(hosts_raw)
+    hosts = previous.hosts.with_result(parsed_hosts, now)
+    addresses = _host_addresses(hosts_raw) if parsed_hosts is not None else previous.host_addresses
     guests = previous.guests.with_result(parse_guests(guests_raw, previous.guests.data or {}, now), now)
     old_hosts, old_guests = previous.host_networks, previous.guest_networks
     host_networks = {name: old_hosts.get(name, ObservationSnapshot()) for name in hosts.data or ()}
@@ -334,7 +317,7 @@ async def collect_proxmox(
             state = guest_networks[guest.vmid]
             if not state.status or state.status.last_attempt_at != now:
                 guest_networks[guest.vmid] = state.with_result(None, now)
-    return ProxmoxSnapshot(hosts, guests, host_networks, guest_networks)
+    return ProxmoxSnapshot(hosts, guests, host_networks, guest_networks, addresses)
 
 
 def proxmox_evidence(
@@ -360,7 +343,7 @@ def proxmox_evidence(
     if snapshot.hosts.status:
         sources[host_source] = asdict(snapshot.hosts.status)
         for name, state in sorted((snapshot.hosts.data or {}).items()):
-            record(host_source, snapshot.hosts.status, f"{cluster_id}:node:{name}", "virtual_host", name=name, status_value=state)
+            record(host_source, snapshot.hosts.status, f"{cluster_id}:node:{name}", "virtual_host", name=name, status_value=state, ip=snapshot.host_addresses.get(name))
     if snapshot.guests.status:
         sources[guest_source] = asdict(snapshot.guests.status)
         for vmid, guest in sorted((snapshot.guests.data or {}).items()):
@@ -377,7 +360,7 @@ def proxmox_evidence(
         sources[source] = asdict(networks.status)
         for info in networks.data or ():
             record(
-                source, networks.status, host_id, "virtual_host_interface", interface=info["name"],
+                source, networks.status, host_id, "virtual_host_interface", interface=info["name"], host=host,
                 physical_reachability=reachability.get(info["mac"], []), **info,
             )
     for vmid, networks in sorted(snapshot.guest_networks.items()):

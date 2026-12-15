@@ -130,3 +130,57 @@ async def test_modular_chassis_identity_and_path_resolution(hass: HomeAssistant,
 
 def rc2_configuration() -> dict:
     return json.loads((Path(__file__).parent / "fixtures" / "atlas_rc2.json").read_text())
+
+
+async def test_tap_reconciles_management_and_virtual_endpoints_independently(hass: HomeAssistant, fake_net) -> None:
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    from custom_components.netorbit.coordinator import NetOrbitCoordinator
+    from custom_components.netorbit.snmp import ProbeResult
+
+    _lab(fake_net)
+    fake_net.alive.add("192.0.2.3")
+    fake_net.arp["192.0.2.3"] = "00:00:5e:00:53:c3"
+    fake_net.snmp["192.0.2.3"] = ("public", ProbeResult(descr="Synthetic TAP", name="rc2-chassis", bridge=False))
+    proxmox = json.loads((Path(__file__).parent / "fixtures" / "atlas_rc4_proxmox.json").read_text())
+    tap = deepcopy(rc2_configuration())
+    tap["management_device"] = "RC2-CHASSIS"
+    tap["cables"][2].update(remote_device="synthetic-lab/pve-lab", remote_interface="eno1")
+    tap["cables"][4].update(remote_device="pve-lab", remote_interface="eno2")
+    creds = {"url": "https://192.0.2.200:8006", "token_id": "atlas@pve!test", "token_secret": TOKEN}
+    entry = _entry("manual", garland_taps=[tap], proxmox_clusters={"synthetic-lab": creds})
+
+    async def read(_session, connection, path):
+        return proxmox.get(path)
+
+    with patch("custom_components.netorbit.coordinator.proxmox_get", side_effect=read):
+        await _setup(hass, entry)
+    coordinator: NetOrbitCoordinator = entry.runtime_data
+    rows = _node_states(hass)["Router"].attributes["relationship_evidence"]
+    ports = [row for row in rows if row["relationship_type"] == "tap_port"]
+    assert {row["context"]["management_node_key"] for row in ports} == {"00:00:5e:00:53:c3"}
+    assert {row["context"]["management_resolution"] for row in ports} == {"resolved"}
+    host = "proxmox:synthetic-lab:node:pve-lab"
+    cable = next(row for row in rows if row["relationship_type"] == "physical_cabling" and row["remote_device"] == host)
+    assert cable["remote_interface"] == "eno1" and cable["context"]["remote_reference"] == "synthetic-lab/pve-lab"
+    capture = next(row for row in rows if row["relationship_type"] == "monitor_cabling" and row["remote_device"] == host)
+    assert capture["classification"] == "confirmed"
+    assert capture["context"]["capture_link"] == "down"
+    assert capture["context"]["capture_delivery"] == "unverified"
+    assert capture["context"]["remote_device_resolution"] == "resolved"
+    assert next(row for row in ports if row["local_interface"] == "pair-b/spare")["context"]["output_usage"] == "unused"
+    assert any(r["relationship_type"] == "virtual_host_interface" and r["context"]["bridge_ports"] == ["eno1"] for r in rows)
+
+    # Two Proxmox clusters can report the same short name. A qualified reference remains usable.
+    nodes = coordinator.data.nodes
+    root = nodes["hub:gateway"]
+    root.relationship_evidence.append({
+        **next(row for row in rows if row["relationship_type"] == "virtual_host"),
+        "local_device": "proxmox:other:node:pve-lab",
+        "context": {"cluster": "other", "name": "pve-lab"},
+    })
+    entries, redirects = coordinator._physical_entries(nodes, root)
+    index = PhysicalEndpoints(entries, redirects)
+    assert index.device("pve-lab") == ("pve-lab", "ambiguous")
+    assert index.device("synthetic-lab/pve-lab") == (host, "resolved")

@@ -338,6 +338,20 @@ def port_label(name: str) -> str:
     return name[:5]
 
 
+def fortigate_interface_name(name: str) -> str:
+    """Compare FortiGate port names and display labels with optional spacing."""
+    return re.sub(r"^(internal|wan|port|lan|dmz|mgmt)\s+(?=[0-9]+$)", r"\1", name.strip().casefold())
+
+
+def fortigate_port_index(ports: dict[int, dict[str, Any]], name: str | None) -> int | None:
+    if not name:
+        return None
+    exact = [port for port, info in ports.items() if info["name"] == name]
+    matches = exact or [port for port, info in ports.items()
+                        if fortigate_interface_name(info["name"]) == fortigate_interface_name(name)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]]]:
     """The FortiGate's own physical ports and the LLDP neighbours heard on them.
 
@@ -346,7 +360,6 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
     """
     rows = interfaces.get("results") if isinstance(interfaces, dict) else None
     ports: dict[int, dict[str, Any]] = {}
-    by_name: dict[str, int] = {}
     if isinstance(rows, dict):
         for name, row in rows.items():
             if not isinstance(row, dict):
@@ -360,14 +373,15 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
             alias = str(row.get("alias") or "").strip().strip("()") or None
             ports[n] = {"name": str(name), "label": port_label(str(name)), "alias": alias,
                         "speed": int(speed) if up and type(speed) in (int, float) and 0 < speed <= 2**31 else None, "up": up}
-            by_name[str(name)] = n
+
     neighbors: list[dict[str, Any]] = []
     for row in _results(lldp):
         local = _text(row.get("port_name"))
         ip = next((a.get("address") for a in _results(row.get("addresses")) if a.get("type") == "ipv4"), None)
         chassis = _text(row.get("chassis_id"))
+        port = fortigate_port_index(ports, local)
         neighbors.append({
-            "port": by_name.get(local), "port_name": local, "system_name": _text(row.get("system_name")),
+            "port": port, "port_name": ports[port]["name"] if port is not None else local, "reported_interface": local, "system_name": _text(row.get("system_name")),
             "mac": normalize_mac(row.get("mac")), "chassis": normalize_mac(chassis), "chassis_id": chassis,
             "ip": ip, "remote_interface": _text(row.get("port_id")),
         })

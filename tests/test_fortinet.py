@@ -496,3 +496,16 @@ async def test_fortigate_on_another_address_does_not_reclassify_the_gateway(hass
     interfaces = [row for row in gateway["relationship_evidence"] if row["relationship_type"] == "interface_inventory"]
     assert {row["local_device"] for row in interfaces} == {"fortigate:configured"}
     assert any(row["local_interface"] == "wan1" and row["context"]["device_role"] == "firewall" for row in interfaces)
+
+
+def test_fortigate_normalizes_display_port_names_without_guessing() -> None:
+    from custom_components.netorbit.fortinet import fortigate_interface_name, fortigate_port_index
+    from custom_components.netorbit.physical import PhysicalEndpoints
+
+    port = {"name": "internal5", "up": True}
+    assert fortigate_port_index({5: port}, "Internal 5") == 5
+    assert fortigate_port_index({5: port, 8: {"name": "Internal  5"}}, "Internal 5") is None
+    inventory = PhysicalEndpoints({"fgt": {"interfaces": [port], "normalize_interface": fortigate_interface_name}})
+    assert inventory.interface("fgt", "Internal 5") == ("internal5", "resolved")
+    inventory.entries["fgt"]["interfaces"].append({"name": "internal6", "alias": "Internal 5"})
+    assert inventory.interface("fgt", "Internal 5") == ("Internal 5", "ambiguous")

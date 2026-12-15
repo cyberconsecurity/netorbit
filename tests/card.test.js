@@ -1171,3 +1171,37 @@ test("modular TAP graph separates cable, forwarding and capture evidence in ever
     }
   }
 });
+
+test("virtual graph shows configured bridge memberships, guests, and only verified physical uplinks", () => {
+  const fixture = require("./fixtures/atlas_rc4_proxmox.json");
+  const host = "proxmox:synthetic-lab:node:pve-lab";
+  const row = (relationship_type, local_device, local_interface, remote_device, remote_interface, context, freshness = "current") => ({
+    relationship_type, local_device, local_interface, remote_device, remote_interface, context: { layer: "virtual", cluster: "synthetic-lab", ...context },
+    classification: "confirmed", freshness, source: "proxmox:synthetic-lab:hosts",
+  });
+  const vm = "proxmox:synthetic-lab:guest:qemu:101";
+  const lxc = "proxmox:synthetic-lab:guest:lxc:102";
+  const rows = [
+    row("virtual_host", host, null, null, null, { name: "pve-lab", status_value: "online" }),
+    ...fixture["/nodes/pve-lab/network"].map((i) => row("virtual_host_interface", host, i.iface, null, null,
+      { host: "pve-lab", interface_type: i.type, bridge_ports: i.bridge_ports?.split(" ") || [], mac: i.hwaddress, speed_mbps: i.speed })),
+    row("guest_placement", vm, null, host, null, { name: "Example VM", kind: "qemu", status: "running", vmid: 101 }),
+    row("guest_placement", lxc, null, host, null, { name: "Example LXC", kind: "lxc", status: "stopped", vmid: 102 }),
+    row("virtual_interface", vm, "net0", host, "vmbr0", { bridge: "vmbr0", vlan_id: 40 }, "stale"),
+    row("virtual_interface", lxc, "net0", host, "vmbr0", { bridge: "vmbr0", vlan_id: 17, guest_name: "eth0", addresses: ["198.51.100.42/24"] }),
+    row("physical_cabling", "tap:synthetic", "A", host, "eno1", { layer: "physical" }),
+    row("mac_reachability", host, "eno2", "example-switch", "eth0", { layer: "physical" }),
+  ];
+  const entities = [{ entity_id: "sensor.synthetic", attributes: { node_key: "hub:gateway", relationship_evidence: rows } }];
+  const graph = NO.netorbitVirtualGraph(entities);
+  assert.equal(graph.edges.filter((edge) => edge.kind === "bridge_membership").length, 1);
+  assert.equal(graph.edges.filter((edge) => edge.kind === "guest_network").length, 2);
+  assert.equal(graph.edges.filter((edge) => edge.kind === "physical_cabling").length, 1);
+  assert.equal(graph.nodes.find((node) => node.label === "eno1").jump.view, "physical");
+  assert.equal(graph.nodes.find((node) => node.label === "net0").stale, true);
+  assert.equal(NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host])).edges.length, 1);
+  assert.equal(NO.netorbitVirtualGraph(entities, {}, undefined, new Set([vm])).edges.filter((edge) => edge.kind === "guest_network").length, 1);
+  const match = NO.netorbitVirtualGraph(entities, { query: "198.51.100.42", vlan: "17" });
+  assert.equal(match.edges.filter((edge) => edge.kind === "guest_network").length, 1);
+  assert.match(NO.netorbitEvidenceSvg(graph, "tree", "virtual"), /data-kind="bridge_membership".*data-classification="confirmed"/s);
+});

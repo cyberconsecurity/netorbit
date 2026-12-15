@@ -1,0 +1,14 @@
+{
+  "/nodes": [{"node":"pve-lab","status":"online","ip":"192.0.2.200"}],
+  "/cluster/resources?type=vm": [
+    {"vmid":101,"type":"qemu","name":"Example VM","node":"pve-lab","status":"running","uptime":7200},
+    {"vmid":102,"type":"lxc","name":"Example LXC","node":"pve-lab","status":"stopped"}
+  ],
+  "/nodes/pve-lab/network": [
+    {"iface":"eno1","type":"eth","hwaddress":"00:00:5e:00:53:e1","active":1,"link_state":"up","speed":1000},
+    {"iface":"eno2","type":"eth","hwaddress":"00:00:5e:00:53:e2","active":1,"link_state":"down"},
+    {"iface":"vmbr0","type":"bridge","bridge_ports":"eno1","bridge_vlan_aware":1,"cidr":"192.0.2.200/24","active":1}
+  ],
+  "/nodes/pve-lab/qemu/101/config?current=1": {"net0":"virtio=00:00:5e:00:53:a1,bridge=vmbr0,tag=40"},
+  "/nodes/pve-lab/lxc/102/config?current=1": {"net0":"name=eth0,hwaddr=00:00:5e:00:53:a2,bridge=vmbr0,tag=17,ip=198.51.100.42/24"}
+}

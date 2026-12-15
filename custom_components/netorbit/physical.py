@@ -18,17 +18,18 @@ def identity(value: str) -> str:
 class PhysicalEndpoints:
     """Canonical device keys and interface names, including reported index namespaces."""
 
-    def __init__(self, entries: dict[str, dict[str, Any]]) -> None:
+    def __init__(self, entries: dict[str, dict[str, Any]], redirects: dict[str, str] | None = None) -> None:
         self.entries = entries
+        self.redirects = redirects or {}
         self.aliases: dict[str, set[str]] = defaultdict(set)
         for key, entry in entries.items():
             for name in entry.get("aliases", ()):
                 if name:
-                    self.aliases[identity(name)].add(key)
+                    self.aliases[identity(name)].add(self.redirects.get(key, key))
 
     def device(self, reference: str) -> tuple[str, str]:
         if reference in self.entries:
-            return reference, "resolved"
+            return self.redirects.get(reference, reference), "resolved"
         candidates = self.aliases.get(identity(reference), ())
         if len(candidates) == 1:
             return next(iter(candidates)), "resolved"
@@ -45,7 +46,7 @@ class PhysicalEndpoints:
             return self._select(inventory, exact, reference)
         matches = []
         for row in inventory:
-            candidates = [row.get("id")]
+            candidates = [row.get("id"), *(row.get("altnames") or ()), row.get("mac")]
             if row.get("if_index") is not None:
                 candidates.append(f"if-index:{row['if_index']}")
             for port in row.get("bridge_ports") or ():
@@ -57,8 +58,32 @@ class PhysicalEndpoints:
             if ref in {str(item).casefold() for item in candidates if item is not None}:
                 matches.append(row)
         if not matches:
-            matches = [row for row in inventory if row.get("alias") and row["alias"].casefold() == ref]
+            normalize = self.entries.get(key, {}).get("normalize_interface")
+            normalized = normalize(str(reference)) if normalize else None
+            matches = [
+                row for row in inventory if
+                (row.get("alias") and row["alias"].casefold() == ref)
+                or (normalize and row.get("name") and normalize(row["name"]) == normalized)
+            ]
         return self._select(inventory, matches, reference)
+
+    def interface_details(self, key: str, port: str | int | None) -> dict:
+        if port is None:
+            return {}
+        inventory = self.entries.get(key, {}).get("interfaces", ())
+        matches = [row for row in inventory if row.get("name") == port or
+                   (row.get("if_index") is not None and f"if-index:{row['if_index']}" == port)]
+        return matches[0] if len(matches) == 1 else {}
+
+    def link_status(self, key: str, port: str | int | None) -> str:
+        row = self.interface_details(key, port)
+        if row.get("freshness") == "stale":
+            return "stale"
+        if row.get("oper_status") in (1, 2, 7):
+            return "up" if row["oper_status"] == 1 else "down"
+        if type(row.get("up")) is bool:
+            return "up" if row["up"] else "down"
+        return "unknown"
 
     @staticmethod
     def _select(inventory, matches, reference):

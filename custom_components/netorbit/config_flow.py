@@ -55,7 +55,8 @@ from .const import (
 )
 from .fortinet import parse_vdoms
 from .history import DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS
-from .proxmox import MAX_CLUSTERS, ProxmoxCAError, load_proxmox_ca, proxmox_connection, valid_cluster_key
+from .collector_tls import CollectorCertificateError, load_certificate
+from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
 from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
 from . import manage
@@ -274,8 +275,8 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 try:
                     connection = proxmox_connection(url, token_id, token_secret, ca_file)
                     if connection.ca_file:
-                        await self.hass.async_add_executor_job(load_proxmox_ca, connection.ca_file, self.hass.config.config_dir)
-                except ProxmoxCAError as err:
+                        await self.hass.async_add_executor_job(load_certificate, connection.ca_file, self.hass.config.config_dir)
+                except CollectorCertificateError as err:
                     errors["ca_file"] = err.code
                 except ValueError as err:
                     errors["base"] = "invalid_proxmox_token" if str(err) == "invalid_proxmox_token" else "invalid_proxmox_url"
@@ -326,17 +327,28 @@ class NetOrbitOptionsFlow(OptionsFlow):
             token = (user_input.get("token") or "").strip()
             if not token and url == old.get("url"):
                 token = old.get("token", "")
+            ca_file = None if user_input.get("use_system_ca") else (
+                (user_input.get("ca_file") or "").strip() or old.get("ca_file")
+            )
             interval = int(user_input["interval"])
             try:
-                connection = zabbix_connection(url, token, interval)
+                connection = zabbix_connection(url, token, interval, ca_file)
+                if connection.ca_file:
+                    await self.hass.async_add_executor_job(load_certificate, connection.ca_file, self.hass.config.config_dir)
+            except CollectorCertificateError as err:
+                errors["ca_file"] = err.code
             except ValueError as err:
                 errors["base"] = str(err) if str(err) in {"invalid_zabbix_token", "invalid_zabbix_interval"} else "invalid_zabbix_url"
             else:
                 self.opts[CONF_ZABBIX] = {"url": connection.url, "token": connection.token, "interval": connection.interval}
+                if connection.ca_file:
+                    self.opts[CONF_ZABBIX]["ca_file"] = connection.ca_file
                 return self._save()
         schema = vol.Schema({
             vol.Optional("url", description={"suggested_value": (user_input or {}).get("url") or old.get("url")}): str,
             vol.Optional("token"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
+            vol.Optional("ca_file", description={"suggested_value": (user_input or {}).get("ca_file")}): str,
+            vol.Optional("use_system_ca", default=False): bool,
             vol.Required("interval", default=old.get("interval", DEFAULT_POLL_SECONDS)): _int_box(MIN_POLL_SECONDS, MAX_POLL_SECONDS, "s"),
         })
         return self.async_show_form(step_id="zabbix", data_schema=schema, errors=errors)

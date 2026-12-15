@@ -44,6 +44,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: NetOrbi
                     "has_port_speed": node.port_speed is not None,
                 }
             )
+    fortigate_host = entry.options.get("fortigate_host") or ""
+    fortigate_configured = bool(fortigate_host and entry.options.get("fortigate_token"))
     return {
         "settings": {
             **{k: v for k, v in opts.items() if k not in (CONF_HUBS, CONF_DEVICES, CONF_IGNORED, CONF_DISMISSED_HUBS, CONF_SNMP_COMMUNITY) and not _private(k)},
@@ -54,8 +56,11 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: NetOrbi
         "suggested_hubs": len(data.suggested_hubs) if data else 0,
         "subnet_prefix": entry.data.get("subnet", "").split("/")[-1],
         # Whether a FortiGate is set up and how many FortiSwitches it gave; never its address or token.
-        "fortigate": {"configured": bool(entry.options.get("fortigate_host") and entry.options.get("fortigate_token")),
+        "fortigate": {"configured": fortigate_configured,
                       "verify_ssl": bool(entry.options.get("fortigate_verify_ssl")),
+                      "legacy_http": fortigate_configured and fortigate_host.startswith("http://"),
+                      "legacy_unverified_https": fortigate_configured and not fortigate_host.startswith("http://")
+                      and not entry.options.get("fortigate_verify_ssl"),
                       "switches": len(getattr(entry.runtime_data, "_forti", {}) or {}) if getattr(entry, "runtime_data", None) else 0},
         # How many other subnets are swept and their sizes; never the addresses.
         "extra_subnet_prefixes": [str(n).split("/")[-1] for n in (entry.options.get("extra_subnets") or [])],

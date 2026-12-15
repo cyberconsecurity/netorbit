@@ -373,7 +373,7 @@ async def add_sample_devices(ha: HA) -> None:
     fail("Sample devices missing", f"After add_hub and track_device, these never got a sensor: {sorted(want - labels)}")
 
 
-async def add_atlas_fixture(ha: HA) -> None:
+async def add_atlas_fixture(ha: HA, virtual_uplink: bool = False) -> None:
     """Load the synthetic chassis through the real Home Assistant options flow."""
     fixture = json.loads((ROOT / "tests" / "fixtures" / "atlas_rc2.json").read_text())
     for name, host in [("TAP management", fixture["management_device"]),
@@ -386,6 +386,8 @@ async def add_atlas_fixture(ha: HA) -> None:
     await ha.post("/api/services/netorbit/assign_device", {
         "device": [SAMPLE_DEVICES[0]["mac"]], "hub": "CI access point",
     })
+    if virtual_uplink:
+        fixture["cables"][2].update(remote_device="synthetic-lab/pve-lab", remote_interface="eno1")
     entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
     options = "/api/config/config_entries/options/flow"
     flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
@@ -465,10 +467,76 @@ async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
     svg = graph.locator("svg")
     assert (await svg.bounding_box())["width"] > box["width"]
     await graph.get_by_role("button", name="Fit diagram").click()
-    assert (await svg.bounding_box())["width"] <= box["width"]
+    # Measure both in the same layout pass as Home Assistant settles the mobile viewport.
+    assert await svg.evaluate("""element =>
+        element.getBoundingClientRect().width <= element.parentElement.getBoundingClientRect().width + 1
+    """)
     await graph.get_by_role("button", name="Actual size").click()
     await selector.select_option("overview")
     summary.append(f"{engine}: Atlas layouts, directional graphics, search, editing and saved placement")
+
+
+async def add_proxmox_fixture(ha: HA) -> None:
+    """Use the isolated HTTPS fixture and private certificate provisioned by the test runner."""
+    entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
+    options = "/api/config/config_entries/options/flow"
+    flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
+    path = f"{options}/{flow['flow_id']}"
+    await ha.post(path, {"next_step_id": "proxmox"})
+    result = await ha.post(path, {
+        "cluster": "synthetic-lab", "url": "https://192.0.2.200:8443", "token_id": "atlas@pve!test",
+        "token_secret": "synthetic-token", "ca_file": "/config/netorbit/certs/synthetic-proxmox.pem",
+    })
+    assert result["type"] == "create_entry", result.get("errors")
+    for _ in range(40):
+        states = await ha.get("/api/states")
+        root = next((s["attributes"] for s in states if s["attributes"].get("node_key") == "hub:gateway"), {})
+        if any(r["relationship_type"] == "virtual_interface" for r in root.get("relationship_evidence") or ()):
+            summary.append("Proxmox virtual evidence collected from an isolated HTTPS endpoint with private trust")
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("The isolated Proxmox fixture produced no virtual interface evidence")
+
+
+async def check_virtual_graph(page, card, engine: str, out: pathlib.Path) -> None:
+    selector = card.locator(".atlas-view")
+    query = card.get_by_role("searchbox", name="Search devices and interfaces")
+    await selector.select_option("virtual")
+    graph = card.locator(".atlas-graph")
+    await graph.locator("svg").wait_for(state="visible", timeout=10000)
+    for label in ("synthetic-lab", "pve-lab", "eno1", "vmbr0", "Example VM", "Example LXC"):
+        assert await graph.locator(".atlas-node-label text:first-of-type").get_by_text(label, exact=True).count() == 1, label
+    assert await graph.locator("[data-kind='bridge_membership']").count() == 1
+    assert await graph.locator("[data-kind='guest_network']").count() == 2
+    assert await graph.locator("[data-kind='physical_cabling']").count() == 1
+    await graph.get_by_role("button", name="Collapse Example VM", exact=True).click()
+    assert await graph.locator("[data-kind='guest_network']").count() == 1
+    await graph.get_by_role("button", name="Collapse pve-lab", exact=True).click()
+    assert await graph.locator("[data-kind='guest_network']").count() == 0
+    await graph.get_by_role("button", name="Expand pve-lab", exact=True).click()
+    await graph.get_by_role("button", name="Expand Example VM", exact=True).click()
+    await query.fill("198.51.100.42")
+    assert await graph.locator("[data-kind='guest_network']").count() == 1
+    details = graph.locator(".atlas-graph-detail")
+    await graph.get_by_role("button", name="eth0 · Guest NIC · VLAN 17", exact=True).focus()
+    await page.keyboard.press("Enter")
+    assert "198.51.100.42/24" in await details.inner_text()
+    await query.fill("")
+    await graph.get_by_role("button", name="eno1 · Physical NIC · Link up", exact=True).focus()
+    await page.keyboard.press("Enter")
+    assert "1 Gb/s" in await details.inner_text()
+    await graph.get_by_role("button", name="Open Physical", exact=True).click()
+    assert await selector.input_value() == "physical"
+    await graph.get_by_role("button", name="pve-lab · Proxmox hypervisor", exact=True).focus()
+    await page.keyboard.press("Enter")
+    await graph.get_by_role("button", name="Open Virtual", exact=True).click()
+    assert await selector.input_value() == "virtual"
+    await query.fill("")
+    await graph.get_by_role("button", name="Fit diagram", exact=True).click()
+    await page.screenshot(path=str(out / f"{engine}-virtual.png"))
+    await graph.get_by_role("button", name="Actual size", exact=True).click()
+    await selector.select_option("overview")
+    summary.append(f"{engine}: Virtual bridge and TAP uplink graph, expansion, search, evidence and cross-layer navigation")
 
 
 async def make_dashboard(ha: HA) -> None:
@@ -584,7 +652,7 @@ async def check_share(ha: HA, card, title: str, engine: str) -> None:
         summary.append(f"{engine}: Share opens with names hidden, no addresses or names in the image")
 
 
-async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool) -> None:
+async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False) -> None:
     title = f"{engine}:"
     browser = await getattr(pw, engine).launch()
     try:
@@ -630,7 +698,9 @@ async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path
         await page.screenshot(path=str(out / f"{engine}.png"))
         if attached and state.get("map"):
             await check_share(ha, card, title, engine)
-            if atlas_rc2:
+            if atlas_rc4:
+                await check_virtual_graph(page, card, engine, out)
+            if atlas_rc2 or atlas_rc4:
                 await check_atlas_graph(page, card, engine, out)
 
         banners = [text for _, text in console if "NETORBIT" in text]
@@ -783,8 +853,10 @@ async def run(args) -> int:
             finally:
                 await watch.stop()
             await add_sample_devices(ha)
-            if args.atlas_rc2:
-                await add_atlas_fixture(ha)
+            if args.atlas_rc4:
+                await add_proxmox_fixture(ha)
+            if args.atlas_rc2 or args.atlas_rc4:
+                await add_atlas_fixture(ha, virtual_uplink=args.atlas_rc4)
             await make_dashboard(ha)
         except Exception as err:  # noqa: BLE001
             fail("Home Assistant setup failed", f"{type(err).__name__}: {err}")
@@ -793,7 +865,7 @@ async def run(args) -> int:
         async with async_playwright() as pw:
             for engine in args.browsers.split(","):
                 try:
-                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2)
+                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4)
                 except Exception as err:  # noqa: BLE001
                     fail(f"{engine}: browser check crashed", f"{type(err).__name__}: {err}")
             if "chromium" in args.browsers:
@@ -895,6 +967,8 @@ def main() -> int:
     r.add_argument("--subnet", help="network to watch (default: what the config flow suggests, narrowed to a /24)")
     r.add_argument("--gateway", help="gateway address (default: what the config flow suggests)")
     r.add_argument("--atlas-rc2", action="store_true", help="load and verify the synthetic modular TAP fixture")
+    r.add_argument("--atlas-rc4", action="store_true",
+                   help="check Virtual topology using the isolated HTTPS fixture and its local trust file")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
     args = parser.parse_args()

@@ -160,12 +160,25 @@ def tap_evidence(
             {"layer": layer, "tap_id": key, "model": tap.model, "reference": tap.reference, **data},
         ))
 
+    configured_outputs = {output for _origin, _destination, output in tap.copies}
+    cabled_ports = {cable["local_interface"] for cable in tap.cables}
     for layer, ports in (("physical", tap.network_ports), ("monitoring", tap.monitor_ports)):
         for port in ports:
             telemetry = reported_interfaces.get(port, [])
+            usage = None
+            if layer == "monitoring":
+                if port in configured_outputs:
+                    usage = "replication_configured"
+                elif port in cabled_ports:
+                    usage = "cabled_without_replication"
+                elif any(info.get("freshness") != "stale" and (info.get("oper_status") == 1 or info.get("up") is True)
+                         for info in telemetry):
+                    usage = "link_reported_without_configuration"
+                else:
+                    usage = "unused"
             record(
                 "tap_port", layer, port, port_role="network" if layer == "physical" else "monitor_output",
-                aggregation_configured=port in tap.aggregate_ports, reported_interfaces=telemetry,
+                aggregation_configured=port in tap.aggregate_ports, reported_interfaces=telemetry, output_usage=usage,
                 module=tap.modules.get(port), management_node_key=management_key,
                 management_resolution=management_status, management_reference=tap.management_device,
             )
@@ -181,6 +194,9 @@ def tap_evidence(
             binding = {"remote_reference": remote, "remote_interface_reference": remote_port,
                        "remote_device_resolution": state, "remote_interface_resolution": port_state}
             remote, remote_port = peer, canonical_port
+            if port in tap.monitor_ports:
+                binding["capture_link"] = endpoints.link_status(peer, canonical_port) if port_state == "resolved" else "unknown"
+                binding["capture_delivery"] = "unverified"
         is_monitor = port in tap.monitor_ports
         record(
             "monitor_cabling" if is_monitor else "physical_cabling", "monitoring" if is_monitor else "physical", port,
@@ -197,7 +213,7 @@ def tap_evidence(
     rows = classify_conflicts(rows)
     connected = {
         row.local_interface for row in rows
-        if row.relationship_type == "monitor_cabling" and row.classification == "confirmed"
+        if row.relationship_type == "monitor_cabling" and row.classification == "confirmed" and row.context.get("capture_link") != "down"
     }
     copied = {(origin, destination) for origin, destination, output in tap.copies if output in connected}
     explicit_gaps = {(row["from"], row["to"]) for row in tap.gaps}
@@ -206,7 +222,7 @@ def tap_evidence(
             record(
                 "visibility_gap", "monitoring", origin, classification="unknown",
                 observed_direction={"from": origin, "to": destination},
-                detail="No verified monitor output and capture connection for this direction.",
+                detail="This direction has no usable verified capture connection. Check the configured output and capture link.",
             )
     for row in tap.gaps:
         record(

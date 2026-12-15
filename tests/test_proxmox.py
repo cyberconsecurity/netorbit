@@ -18,10 +18,9 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.netorbit.collector_tls import CollectorCertificateError, load_certificate
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.proxmox import (
-    ProxmoxCAError,
-    load_proxmox_ca,
     parse_guest_network,
     proxmox_connection,
     proxmox_get,
@@ -40,7 +39,7 @@ def private_ca(tmp_path):
     directory.mkdir(parents=True)
     now = datetime.now(UTC)
 
-    def issue(name, *, issuer=None, ca=False):
+    def issue(name, *, issuer=None, ca=False, expired=False):
         key = ec.generate_private_key(ec.SECP256R1())
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
         builder = (
@@ -49,8 +48,8 @@ def private_ca(tmp_path):
             .issuer_name(issuer[0].subject if issuer else subject)
             .public_key(key.public_key())
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(days=1))
-            .not_valid_after(now + timedelta(days=1))
+            .not_valid_before(now - timedelta(days=2))
+            .not_valid_after(now - timedelta(days=1) if expired else now + timedelta(days=1))
             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
         )
         if not ca:
@@ -66,12 +65,27 @@ def private_ca(tmp_path):
     wrong = directory / "other-ca.pem"
     server_cert = tmp_path / "server.pem"
     server_key = tmp_path / "server.key"
+    pinned = directory / "self-signed.pem"
+    pinned_key = tmp_path / "self-signed.key"
+    expired = directory / "expired.pem"
+    expired_key = tmp_path / "expired.key"
+    for name, cert_path, key_path, is_expired in [
+        ("Synthetic pinned server", pinned, pinned_key, False),
+        ("Synthetic expired server", expired, expired_key, True),
+    ]:
+        certificate, key = issue(name, expired=is_expired)
+        cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+        ))
     for path, cert in ((trusted, ca[0]), (wrong, other), (server_cert, leaf)):
         path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     server_key.write_bytes(leaf_key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
     ))
-    return SimpleNamespace(directory=directory, trusted=trusted, wrong=wrong, server_cert=server_cert, server_key=server_key)
+    return SimpleNamespace(directory=directory, trusted=trusted, wrong=wrong, server_cert=server_cert,
+                           server_key=server_key, pinned=pinned, pinned_key=pinned_key,
+                           expired=expired, expired_key=expired_key)
 
 
 @pytest.mark.parametrize("url", [
@@ -105,14 +119,14 @@ async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> No
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_context.load_cert_chain(private_ca.server_cert, private_ca.server_key)
     config = proxmox_connection("https://127.0.0.1:8006", TOKEN_ID, TOKEN_SECRET, str(private_ca.trusted))
-    trusted = load_proxmox_ca(config.ca_file, str(tmp_path))
-    wrong = load_proxmox_ca(str(private_ca.wrong), str(tmp_path))
+    trusted = load_certificate(config.ca_file, str(tmp_path))
+    wrong = load_certificate(str(private_ca.wrong), str(tmp_path))
 
-    def handshake(context, hostname):
+    def handshake(context, hostname, server_ssl=server_context):
         # Run both ends of the OpenSSL handshake without opening a network socket.
         client_in, client_out, server_in, server_out = (ssl.MemoryBIO() for _ in range(4))
         client = context.wrap_bio(client_in, client_out, server_hostname=hostname)
-        server = server_context.wrap_bio(server_in, server_out, server_side=True)
+        server = server_ssl.wrap_bio(server_in, server_out, server_side=True)
         pairs = [(client, client_out, server_in), (server, server_out, client_in)]
         pending = {client, server}
         for _ in range(10):
@@ -138,6 +152,17 @@ async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> No
         handshake(trusted, "localhost")
     with pytest.raises(ssl.SSLCertVerificationError):
         handshake(ssl.create_default_context(), "127.0.0.1")
+    with pytest.raises(ssl.SSLCertVerificationError, match="IP address mismatch"):
+        handshake(trusted, "192.0.2.201")
+    pinned = load_certificate(str(private_ca.pinned), str(tmp_path))
+    server_context.load_cert_chain(private_ca.pinned, private_ca.pinned_key)
+    handshake(pinned, "127.0.0.1", server_context)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake(trusted, "127.0.0.1", server_context)
+    expired = load_certificate(str(private_ca.expired), str(tmp_path))
+    server_context.load_cert_chain(private_ca.expired, private_ca.expired_key)
+    with pytest.raises(ssl.SSLCertVerificationError, match="certificate has expired"):
+        handshake(expired, "127.0.0.1", server_context)
 
     with patch("custom_components.netorbit.proxmox.bounded_json", return_value={"data": []}):
         response = SimpleNamespace(status=200)
@@ -154,7 +179,7 @@ async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> No
             return Request()
 
         session = SimpleNamespace(get=get)
-        with pytest.raises(ProxmoxCAError, match="Load the configured"):
+        with pytest.raises(CollectorCertificateError, match="Load the configured"):
             await proxmox_get(session, config, "/nodes")
         assert await proxmox_get(session, replace(config, ssl_context=trusted), "/nodes") == []
 
@@ -177,11 +202,11 @@ async def test_options_persist_ca_and_validate_file(hass: HomeAssistant, private
     escape.symlink_to(private_ca.server_cert)
     flow = await form()
     for path, code in (
-        (private_ca.directory / "missing.pem", "proxmox_ca_missing"),
-        (invalid, "proxmox_ca_invalid"),
-        (leaf, "proxmox_ca_invalid"),
-        (escape, "proxmox_ca_path"),
-        (private_ca.server_cert, "proxmox_ca_path"),
+        (private_ca.directory / "missing.pem", "collector_ca_missing"),
+        (invalid, "collector_ca_invalid"),
+        (leaf, "collector_ca_invalid"),
+        (escape, "collector_ca_path"),
+        (private_ca.server_cert, "collector_ca_path"),
     ):
         flow = await hass.config_entries.options.async_configure(
             flow["flow_id"], {"cluster": "alpha", "ca_file": str(path)},
@@ -193,7 +218,7 @@ async def test_options_persist_ca_and_validate_file(hass: HomeAssistant, private
         flow = await hass.config_entries.options.async_configure(
             flow["flow_id"], {"cluster": "alpha", "ca_file": str(private_ca.trusted)},
         )
-    assert flow["errors"] == {"ca_file": "proxmox_ca_unreadable"}
+    assert flow["errors"] == {"ca_file": "collector_ca_unreadable"}
     result = await hass.config_entries.options.async_configure(
         flow["flow_id"], {"cluster": "alpha", "ca_file": str(private_ca.trusted)},
     )
@@ -231,7 +256,7 @@ async def test_collector_stops_polling_when_saved_ca_is_removed(hass: HomeAssist
         await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
         collector.assert_not_awaited()
-    assert "Copy the CA file to netorbit/certs" in caplog.text
+    assert "Copy the certificate file to netorbit/certs" in caplog.text
     attrs = _node_states(hass)["Router"].attributes
     assert attrs["topology_collections"]["proxmox:synthetic:hosts"]["status"] == "failed"
     assert next(row for row in attrs["relationship_evidence"] if row["relationship_type"] == "virtual_host")["freshness"] == "stale"
@@ -303,3 +328,29 @@ async def test_proxmox_migration_retains_scoped_network_evidence(hass: HomeAssis
         await sweep()
         assert relationship("virtual_interface")["remote_interface"] == "vmbr1"
         assert relationship("virtual_interface")["freshness"] == "current"
+
+
+async def test_zabbix_options_persist_and_clear_shared_trust(hass: HomeAssistant, private_ca, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    settings = {"url": "https://192.0.2.202", "token": TOKEN_SECRET, "interval": 60}
+    entry = _entry(zabbix=settings)
+    entry.add_to_hass(hass)
+
+    async def form():
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        return await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "zabbix"})
+
+    inputs = {"url": settings["url"], "interval": 60}
+    flow = await form()
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {**inputs, "ca_file": str(private_ca.directory / "missing.pem")},
+    )
+    assert flow["errors"] == {"ca_file": "collector_ca_missing"}
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {**inputs, "ca_file": str(private_ca.pinned)},
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options["zabbix"] == {**settings, "ca_file": str(private_ca.pinned)}
+    flow = await form()
+    await hass.config_entries.options.async_configure(flow["flow_id"], {**inputs, "use_system_ca": True})
+    assert entry.options["zabbix"] == settings

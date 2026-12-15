@@ -24,6 +24,7 @@ from homeassistant.util import dt as dt_util
 
 from . import manage
 from .collector_http import bounded_json
+from .collector_tls import CollectorTLS
 from .const import (
     CONF_ATLAS_RETENTION,
     CONF_AUTO_HUBS,
@@ -128,6 +129,8 @@ from .fortinet import (
     STATUS_PATH,
     fortigate_arp_rows,
     fortigate_interface_metrics,
+    fortigate_interface_name,
+    fortigate_port_index,
     fortiswitch_mac_rows,
     logical_read_path,
     parse_fortigate_logical,
@@ -137,10 +140,8 @@ from .fortinet import (
     valid_monitor_response,
 )
 from .proxmox import (
-    ProxmoxCAError,
     ProxmoxSnapshot,
     collect_proxmox,
-    load_proxmox_ca,
     proxmox_connections,
     proxmox_evidence,
     proxmox_get,
@@ -764,17 +765,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         now = dt_util.utcnow().isoformat()
 
         async def collect(name, connection):
-            ca_failed = False
-            if connection.ca_file:
-                try:
-                    context = await self.hass.async_add_executor_job(load_proxmox_ca, connection.ca_file, self.hass.config.config_dir)
-                    connection = replace(connection, ssl_context=context)
-                except ProxmoxCAError as err:
-                    _LOGGER.warning("NetOrbit skipped a Proxmox collection. %s", err)
-                    ca_failed = True
+            tls = CollectorTLS("Proxmox")
+            connection = replace(connection, ssl_context=await tls.prepare(self.hass, connection.ca_file))
 
             async def get(path):
-                return None if ca_failed else await proxmox_get(session, connection, path)
+                return await tls.read(proxmox_get, session, connection, path)
 
             return await collect_proxmox(get, self._proxmox.get(name, ProxmoxSnapshot()), now)
 
@@ -787,7 +782,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if not opts:
             return None
         try:
-            return zabbix_connection(opts.get("url"), opts.get("token"), opts.get("interval"))
+            return zabbix_connection(opts.get("url"), opts.get("token"), opts.get("interval"), opts.get("ca_file"))
         except ValueError:
             return None
 
@@ -802,9 +797,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
         session = async_get_clientsession(self.hass, verify_ssl=True)
         self._last_zabbix_poll = tick
+        tls = CollectorTLS("Zabbix")
+        connection = replace(connection, ssl_context=await tls.prepare(self.hass, connection.ca_file))
 
         async def get(method, params):
-            return await zabbix_get(session, connection, method, params)
+            return await tls.read(zabbix_get, session, connection, method, params)
 
         snapshot = await collect_zabbix(get, self._zabbix, dt_util.utcnow().isoformat())
         if connection == self._zabbix_connection():
@@ -882,7 +879,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         else:
             self._forti_warned = False
         self._fgt_ports, self._fgt_neighbors = parse_fortigate_ports(payloads[INTERFACES_PATH], payloads[LLDP_PATH])
-        self._fgt_arp = {ip: (mac, interface) for ip, mac, interface in fortigate_arp_rows(payloads[ARP_PATHS[0]])}
+        self._fgt_arp = {
+            ip: (mac, self._fgt_ports.get(fortigate_port_index(self._fgt_ports, interface), {}).get("name", interface))
+            for ip, mac, interface in fortigate_arp_rows(payloads[ARP_PATHS[0]])
+        }
         self._forti = parse_fortiswitches(payloads[STATUS_PATH], payloads[DEVICES_PATH])
         self._sync_forti_hubs()
         for serial, hub_id in self._forti_hubs.items():
@@ -1623,7 +1623,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         for name, connection in proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS]).items():
             scopes[f"proxmox:{name}"] = digest(connection.url, connection.ca_file) if connection.ca_file else digest(connection.url)
         if zabbix := self._zabbix_connection():
-            scopes["zabbix"] = digest(zabbix.url)
+            scopes["zabbix"] = digest(zabbix.url, zabbix.ca_file) if zabbix.ca_file else digest(zabbix.url)
         scopes.update({f"unifi_wireless:{entry_id}": "configured" for entry_id in self._unifi_wireless})
         current = {
             key: {
@@ -1821,13 +1821,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     record(
                         "fortigate_lldp", "protocol_adjacency", nb["port_name"], forti_ports.get(nb["port_name"]),
                         peer, nb["remote_interface"], classification="confirmed" if peer else "unknown",
-                        local_device=fortigate_key, protocol="lldp", mac=nb["mac"], chassis_id=nb["chassis_id"],
+                        local_device=fortigate_key, protocol="lldp", reported_interface=nb["reported_interface"], mac=nb["mac"], chassis_id=nb["chassis_id"],
                         system_name=nb["system_name"], management_ip=nb["ip"], node_key=peer if peer in nodes else None,
                     )
-                for ip, mac, interface in fortigate_arp_rows(self._forti_reads[ARP_PATHS[0]].data):
+                for ip, mac, reported in fortigate_arp_rows(self._forti_reads[ARP_PATHS[0]].data):
+                    interface = self._fgt_arp.get(ip, (None, reported))[1]
                     record(
                         "fortigate_arp", "ip_reachability", interface, forti_ports.get(interface),
-                        by_mac.get(mac, mac), classification="inferred", local_device=fortigate_key, mac=mac, ip=ip,
+                        by_mac.get(mac, mac), classification="inferred", local_device=fortigate_key, mac=mac, ip=ip, reported_interface=reported,
                     )
                 for name, counters in fortigate_interface_metrics(self._forti_reads[INTERFACES_PATH].data).items():
                     record(
@@ -1920,7 +1921,6 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
         self._attach_unifi_wireless(nodes)
-        self._attach_taps(nodes)
         self._attach_zabbix(nodes)
         if self._proxmox:
             root = nodes[f"hub:{ROOT_HUB_ID}"]
@@ -1938,6 +1938,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 rows, statuses = proxmox_evidence(name, snapshot, reachability)
                 root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
                 root.topology_collections = {**(root.topology_collections or {}), **statuses}
+
+        self._attach_taps(nodes)
 
     def _attach_zabbix(self, nodes: dict[str, Node]) -> None:
         connection = self._zabbix_connection()
@@ -1964,51 +1966,41 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         except ValueError:
             taps = []
         root = nodes[f"hub:{ROOT_HUB_ID}"]
-        entries = {}
-        for key, node in nodes.items():
-            interfaces = list(node.interfaces or ())
-            names = {row["name"] for row in interfaces}
-            interfaces.extend(row for row in node.ports or () if row["name"] not in names and row["name"])
-            entries[key] = {
-                "aliases": (
-                    node.name, node.ip, node.mac, node.hostname, node.fqdn, key.removeprefix("hub:"),
-                    node.fields.get("Management IP") if node.hub_source == "fortigate" else None,
-                ),
-                "interfaces": interfaces,
-            }
-        if self._forti_reads:
-            key = self._fortigate_node_key(nodes)
-            entry = entries.setdefault(key, {"aliases": (), "interfaces": []})
-            entry["aliases"] = (*entry["aliases"], self._fortigate_address())
-            names = {row["name"] for row in entry["interfaces"]}
-            entry["interfaces"].extend(row for row in self._fgt_ports.values() if row["name"] not in names)
+        entries, redirects = self._physical_entries(nodes, root)
+        management = PhysicalEndpoints(entries, redirects)
+        bindings = {tap.id: management.device(tap.management_device) for tap in taps if tap.management_device}
+        claims = Counter(key for key, state in bindings.values() if state == "resolved")
         for tap in taps:
             entries[f"tap:{tap.id}"] = {
                 "aliases": (tap.id,), "interfaces": [{"name": port} for port in (*tap.network_ports, *tap.monitor_ports)],
             }
-        endpoints = PhysicalEndpoints(entries)
-        bindings = {tap.id: endpoints.device(tap.management_device) for tap in taps if tap.management_device}
-        claims = Counter(key for key, state in bindings.values() if state == "resolved")
+        endpoints = PhysicalEndpoints(entries, redirects)
         for tap in taps:
             key, state = bindings.get(tap.id, (None, None))
             device = nodes.get(key) if state == "resolved" else None
             if state == "resolved" and (
-                not device or device.key == root.key or device.topology_role in ("router", "firewall", "isp")
-                or claims[key] > 1
+                key == root.key or (self._forti_reads and key == self._fortigate_node_key(nodes))
+                or (device and device.topology_role in ("router", "firewall", "isp"))
+                or claims[key] > 1 or entries[key].get("hypervisor")
             ):
-                state, device = "conflicting", None
-            interfaces = device.interfaces if device and device.interfaces else []
+                state = "conflicting"
+            management_key = key if state == "resolved" else None
             reported = {}
-            for interface in interfaces:
-                if not interface["name"]:
+            for port in (*tap.network_ports, *tap.monitor_ports):
+                if management_key is None:
+                    break
+                canonical, match = management.interface(management_key, port)
+                if match != "resolved":
                     continue
-                reported.setdefault(interface["name"], []).append({
-                    key: interface[key] for key in ("id", "name", "if_index", "admin_status", "oper_status",
-                                                    "speed_mbps", "source", "observed_at", "freshness")
-                })
+                interface = management.interface_details(management_key, canonical)
+                if interface:
+                    reported[port] = [{field: interface.get(field) for field in (
+                        "id", "name", "if_index", "admin_status", "oper_status", "up", "speed_mbps",
+                        "source", "observed_at", "freshness",
+                    )}]
             rows = tap_evidence(
-                tap, nodes.keys(), reported, endpoints=endpoints,
-                management_key=device.key if device else None, management_status=state,
+                tap, entries.keys(), reported, endpoints=endpoints,
+                management_key=management_key, management_status=state,
             )
             root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
             if root.topology_collections is None:
@@ -2016,14 +2008,93 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             root.topology_collections[f"tap:{tap.id}"] = asdict(CollectionStatus("success", tap.verified_at, tap.verified_at))
         self._reconcile_verified_cabling(nodes, endpoints)
 
+    def _physical_entries(self, nodes: dict[str, Node], root: Node) -> tuple[dict, dict]:
+        entries = {}
+        hubs = {f"hub:{hub['id']}": hub for hub in self.opts[CONF_HUBS]}
+        mac_claims = {}
+        for key, node in nodes.items():
+            interfaces = list(node.interfaces or ())
+            names = {row["name"] for row in interfaces}
+            interfaces.extend(row for row in node.ports or () if row["name"] not in names and row["name"])
+            hub = hubs.get(key, {})
+            record = self._hub_record(hub) if hub else self._seen.get(key, {})
+            identity_mac = parse_mac(node.mac)
+            if identity_mac:
+                mac_claims.setdefault(identity_mac, set()).add(key)
+            snmp = (self._snmp_info(hub) if hub else record.get("snmp")) or {}
+            entries[key] = {
+                "aliases": (
+                    node.name, node.ip, node.mac, node.hostname, node.fqdn, key.removeprefix("hub:"),
+                    hub.get("name"), snmp.get("name"),
+                    node.fields.get("Management IP") if node.hub_source == "fortigate" else None,
+                ),
+                "interfaces": interfaces,
+            }
+        for key, record in self._seen.items():
+            mac = parse_mac(record.get("mac"))
+            if key in entries or not record.get("discovered") or not mac:
+                continue
+            # A hub and its raw discovery record can describe the same management MAC.
+            owners = mac_claims.get(mac, set())
+            aliases = (mac, record.get("ip"), record.get("hostname"), record.get("fqdn"),
+                       (record.get("snmp") or {}).get("name"))
+            if len(owners) == 1:
+                entry = entries[next(iter(owners))]
+                entry["aliases"] = (*entry["aliases"], *aliases)
+            elif not owners:
+                entries[key] = {"aliases": aliases, "interfaces": []}
+        if self._forti_reads:
+            key = self._fortigate_node_key(nodes)
+            entry = entries.setdefault(key, {"aliases": (), "interfaces": []})
+            entry["aliases"] = (*entry["aliases"], self._fortigate_address())
+            entry["normalize_interface"] = fortigate_interface_name
+            names = {row["name"] for row in entry["interfaces"]}
+            freshness = "stale" if self._forti_reads[INTERFACES_PATH].status.status == "failed" else "current"
+            entry["interfaces"].extend({**row, "freshness": freshness} for row in self._fgt_ports.values()
+                                       if row["name"] not in names)
+        virtual_claims = {}
+        for row in root.relationship_evidence or ():
+            kind = row["relationship_type"]
+            if kind not in ("virtual_host", "virtual_host_interface"):
+                continue
+            key, context = row["local_device"], row["context"]
+            entry = entries.setdefault(key, {"aliases": (), "interfaces": [], "hypervisor": True})
+            host = context.get("host") or context.get("name")
+            aliases = (host, f"{context['cluster']}/{host}")
+            if kind == "virtual_host":
+                if row["freshness"] == "current":
+                    aliases = (*aliases, context.get("ip"))
+            else:
+                entry["interfaces"].append({**context, "freshness": row["freshness"]})
+                if row["freshness"] == "current":
+                    mac = context.get("mac")
+                    aliases = (*aliases, mac, *(value.split("/", 1)[0] for value in context["addresses"]))
+                    if mac:
+                        virtual_claims.setdefault(mac, set()).add(key)
+            entry["aliases"] = (*entry["aliases"], *aliases)
+        pairs = {}
+        for mac, virtual in virtual_claims.items():
+            physical = mac_claims.get(mac, set())
+            if len(virtual) == len(physical) == 1:
+                key = next(iter(physical))
+                if nodes[key].topology_role == "endpoint":
+                    pairs.setdefault(key, set()).update(virtual)
+        redirects = {key: next(iter(peers)) for key, peers in pairs.items() if len(peers) == 1}
+        return entries, redirects
+
     @staticmethod
     def _reconcile_verified_cabling(nodes: dict[str, Node], endpoints: PhysicalEndpoints) -> None:
         occupied = {}
         for node in nodes.values():
             for row in node.relationship_evidence or ():
+                context = row["context"]
+                if row["relationship_type"] == "protocol_adjacency" and row["remote_device"] in endpoints.entries:
+                    port, state = endpoints.interface(row["remote_device"], row["remote_interface"])
+                    if state == "resolved" and port != row["remote_interface"]:
+                        context["remote_interface_reference"] = row["remote_interface"]
+                        row["remote_interface"] = port
                 if row["relationship_type"] not in ("physical_cabling", "monitor_cabling"):
                     continue
-                context = row["context"]
                 if row["source"] == "manual_cabling":
                     original_device, original_port = row["remote_device"], row["remote_interface"]
                     remote, state = endpoints.device(original_device)

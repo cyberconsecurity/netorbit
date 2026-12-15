@@ -292,12 +292,13 @@ def trace_path(
             continue
         if len(path) >= MAX_HOPS or (path and at not in transit):
             continue
+        port_bound = at.startswith(("tap:", "proxmox:"))
         for hop in graph.get(at, ())[:MAX_VISITS]:
             outgoing, incoming = (str(value).casefold() if value is not None else None
                                   for value in (hop.source_interface, hop.destination_interface))
-            if arrival is not None and (not path or at.startswith("tap:") or at == hop.destination_device) and outgoing != arrival:
+            if arrival is not None and (not path or port_bound or at == hop.destination_device) and outgoing != arrival:
                 continue
-            if path and at.startswith("tap:") and arrival is None:
+            if path and port_bound and arrival is None:
                 continue
             state = (hop.destination_device, incoming)
             if state in visited or len(pending) >= MAX_VISITS:
