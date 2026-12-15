@@ -5,20 +5,23 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address
+from pathlib import Path
 import ssl
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import aiohttp
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.name import _ASN1Type
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import pytest
 
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
-from custom_components.netorbit.collector_tls import CollectorCertificateError, load_certificate
+from custom_components.netorbit.collector_tls import CollectorCertificateError, CollectorTLS, load_certificate
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.proxmox import (
     parse_guest_network,
@@ -115,6 +118,29 @@ async def test_proxmox_get_requires_verified_tls_and_rejects_redirects() -> None
     assert await proxmox_get(SimpleNamespace(get=get), config, "/nodes") is None
 
 
+def _handshake(context, hostname, server_ssl):
+    # Run both ends of the OpenSSL handshake without opening a network socket.
+    client_in, client_out, server_in, server_out = (ssl.MemoryBIO() for _ in range(4))
+    client = context.wrap_bio(client_in, client_out, server_hostname=hostname)
+    server = server_ssl.wrap_bio(server_in, server_out, server_side=True)
+    pairs = [(client, client_out, server_in), (server, server_out, client_in)]
+    pending = {client, server}
+    for _ in range(10):
+        for peer, outgoing, remote in pairs:
+            if peer in pending:
+                try:
+                    peer.do_handshake()
+                except ssl.SSLWantReadError:
+                    pass
+                else:
+                    pending.remove(peer)
+            if payload := outgoing.read():
+                remote.write(payload)
+        if not pending:
+            return
+    pytest.fail("Synthetic TLS handshake did not finish")
+
+
 async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> None:
     server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_context.load_cert_chain(private_ca.server_cert, private_ca.server_key)
@@ -122,47 +148,29 @@ async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> No
     trusted = load_certificate(config.ca_file, str(tmp_path))
     wrong = load_certificate(str(private_ca.wrong), str(tmp_path))
 
-    def handshake(context, hostname, server_ssl=server_context):
-        # Run both ends of the OpenSSL handshake without opening a network socket.
-        client_in, client_out, server_in, server_out = (ssl.MemoryBIO() for _ in range(4))
-        client = context.wrap_bio(client_in, client_out, server_hostname=hostname)
-        server = server_ssl.wrap_bio(server_in, server_out, server_side=True)
-        pairs = [(client, client_out, server_in), (server, server_out, client_in)]
-        pending = {client, server}
-        for _ in range(10):
-            for peer, outgoing, remote in pairs:
-                if peer in pending:
-                    try:
-                        peer.do_handshake()
-                    except ssl.SSLWantReadError:
-                        pass
-                    else:
-                        pending.remove(peer)
-                if payload := outgoing.read():
-                    remote.write(payload)
-            if not pending:
-                return
-        pytest.fail("Synthetic TLS handshake did not finish")
-
     assert trusted.check_hostname and trusted.verify_mode == ssl.CERT_REQUIRED
-    handshake(trusted, "127.0.0.1")
+    _handshake(trusted, "127.0.0.1", server_context)
     with pytest.raises(ssl.SSLCertVerificationError):
-        handshake(wrong, "127.0.0.1")
+        _handshake(wrong, "127.0.0.1", server_context)
     with pytest.raises(ssl.SSLCertVerificationError, match="Hostname mismatch"):
-        handshake(trusted, "localhost")
+        _handshake(trusted, "localhost", server_context)
     with pytest.raises(ssl.SSLCertVerificationError):
-        handshake(ssl.create_default_context(), "127.0.0.1")
+        _handshake(ssl.create_default_context(), "127.0.0.1", server_context)
     with pytest.raises(ssl.SSLCertVerificationError, match="IP address mismatch"):
-        handshake(trusted, "192.0.2.201")
+        _handshake(trusted, "192.0.2.201", server_context)
+    assert not trusted.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN
+    ca_issued_leaf = private_ca.directory / "explicit-leaf.pem"
+    ca_issued_leaf.write_bytes(private_ca.server_cert.read_bytes())
+    _handshake(load_certificate(str(ca_issued_leaf), str(tmp_path)), "127.0.0.1", server_context)
     pinned = load_certificate(str(private_ca.pinned), str(tmp_path))
     server_context.load_cert_chain(private_ca.pinned, private_ca.pinned_key)
-    handshake(pinned, "127.0.0.1", server_context)
+    _handshake(pinned, "127.0.0.1", server_context)
     with pytest.raises(ssl.SSLCertVerificationError):
-        handshake(trusted, "127.0.0.1", server_context)
+        _handshake(trusted, "127.0.0.1", server_context)
     expired = load_certificate(str(private_ca.expired), str(tmp_path))
     server_context.load_cert_chain(private_ca.expired, private_ca.expired_key)
     with pytest.raises(ssl.SSLCertVerificationError, match="certificate has expired"):
-        handshake(expired, "127.0.0.1", server_context)
+        _handshake(expired, "127.0.0.1", server_context)
 
     with patch("custom_components.netorbit.proxmox.bounded_json", return_value={"data": []}):
         response = SimpleNamespace(status=200)
@@ -184,6 +192,120 @@ async def test_private_ca_validates_chain_and_ip_san(private_ca, tmp_path) -> No
         assert await proxmox_get(session, replace(config, ssl_context=trusted), "/nodes") == []
 
 
+def test_def026_leaf_trust_is_exact_and_preserves_tls_checks(tmp_path) -> None:
+    directory = tmp_path / "netorbit" / "certs"
+    directory.mkdir(parents=True)
+    name = "Synthetic DEF-026 server"
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    encoded_issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name, _type=_ASN1Type.PrintableString)])
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    address = "192.0.2.88"
+    now = datetime.now(UTC)
+
+    def issue(
+        public_key, signing_key, *, leaf_name=subject, issuer=encoded_issuer, authority_id=b"\x01" * 20,
+        purpose=ExtendedKeyUsageOID.SERVER_AUTH, legacy_ca=False,
+    ):
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(leaf_name)
+            .issuer_name(issuer)
+            .public_key(public_key)
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(hours=1))
+            .not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.KeyUsage(True, False, True, False, False, legacy_ca, False, False, False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([purpose]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(IPv4Address(address))]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier(authority_id, None, None), critical=False)
+        )
+        if not legacy_ca:
+            builder = builder.add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        return builder.sign(signing_key, hashes.SHA256())
+
+    def serve(label, cert, private_key, chain=b""):
+        path = directory / f"{label}.pem"
+        path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_file = tmp_path / f"{label}.key"
+        key_file.write_bytes(private_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+        ))
+        served_chain = tmp_path / f"{label}-served.pem"
+        served_chain.write_bytes(path.read_bytes() + chain)
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(served_chain, key_file)
+        return path, server
+
+    cert = issue(key.public_key(), key)
+    assert cert.subject.rfc4514_string() == cert.issuer.rfc4514_string()
+    with pytest.raises(ValueError, match="Issuer certificate subject does not match"):
+        cert.verify_directly_issued_by(cert)
+    leaf, server = serve("observed-leaf", cert, key)
+    ordinary = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ordinary.load_verify_locations(cafile=leaf)
+    with pytest.raises(ssl.SSLCertVerificationError) as missing_issuer:
+        _handshake(ordinary, address, server)
+    assert missing_issuer.value.verify_code == 20
+
+    normalized = directory / "normalized.pem"
+    leaf.write_bytes(leaf.read_bytes().replace(b"\n", b"\r\n"))
+    original = x509.load_pem_x509_certificate(leaf.read_bytes())
+    normalized.write_bytes(original.public_bytes(serialization.Encoding.PEM))
+    assert original.fingerprint(hashes.SHA256()) == cert.fingerprint(hashes.SHA256())
+    trusted = load_certificate(str(leaf), str(tmp_path))
+    assert trusted.check_hostname and trusted.verify_mode == ssl.CERT_REQUIRED
+    assert trusted.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN
+    assert trusted.cert_store_stats()["x509_ca"] == 0
+    _handshake(trusted, address, server)
+    _handshake(load_certificate(str(normalized), str(tmp_path)), address, server)
+
+    with pytest.raises(ssl.SSLCertVerificationError, match="IP address mismatch"):
+        _handshake(trusted, "192.0.2.89", server)
+    with pytest.raises(ssl.SSLCertVerificationError, match="Hostname mismatch"):
+        _handshake(trusted, "other.example", server)
+    _, reissued = serve("reissued", issue(key.public_key(), key), key)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _handshake(trusted, address, reissued)
+    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    delegate_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic delegate")])
+    signer_id = x509.SubjectKeyIdentifier.from_public_key(key.public_key()).digest
+    issued_by_pin = issue(
+        other_key.public_key(), key, leaf_name=delegate_name, issuer=subject, authority_id=signer_id,
+    )
+    _, delegated = serve(
+        "delegated", issued_by_pin, other_key, chain=normalized.read_bytes(),
+    )
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _handshake(trusted, address, delegated)
+    client_only, client_server = serve(
+        "client-only", issue(key.public_key(), key, purpose=ExtendedKeyUsageOID.CLIENT_AUTH), key,
+    )
+    with pytest.raises(ssl.SSLCertVerificationError, match="unsuitable certificate purpose"):
+        _handshake(load_certificate(str(client_only), str(tmp_path)), address, client_server)
+    legacy_ca, _ = serve("legacy-ca", issue(key.public_key(), key, legacy_ca=True), key)
+    with pytest.raises(CollectorCertificateError, match="classifies this server certificate as a CA") as ambiguous_ca:
+        load_certificate(str(legacy_ca), str(tmp_path))
+    assert ambiguous_ca.value.code == "collector_ca_trust"
+
+
+@pytest.mark.parametrize(("verify_code", "message"), [
+    (7, "Certificate signature verification failed"),
+    (20, "Certificate trust verification failed"),
+])
+async def test_tls_diagnostics_report_signature_and_trust_without_credentials(verify_code, message, caplog) -> None:
+    async def request():
+        error = ssl.SSLCertVerificationError("synthetic-secret")
+        error.verify_code = verify_code
+        raise aiohttp.ClientConnectorCertificateError(None, error)
+
+    collector = CollectorTLS("Zabbix")
+    assert await collector.read(request) is None
+    assert await collector.read(request) is None
+    assert caplog.text.count(message) == 1
+    assert "synthetic-secret" not in caplog.text
+
+
 async def test_options_persist_ca_and_validate_file(hass: HomeAssistant, private_ca, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
     legacy = {"url": "https://192.0.2.200:8006", "token_id": TOKEN_ID, "token_secret": TOKEN_SECRET}
@@ -196,15 +318,15 @@ async def test_options_persist_ca_and_validate_file(hass: HomeAssistant, private
 
     invalid = private_ca.directory / "invalid.pem"
     invalid.write_text("Synthetic invalid CA data")
-    leaf = private_ca.directory / "server-only.pem"
-    leaf.write_bytes(private_ca.server_cert.read_bytes())
+    ambiguous = private_ca.directory / "two-leaves.pem"
+    ambiguous.write_bytes(private_ca.server_cert.read_bytes() + private_ca.pinned.read_bytes())
     escape = private_ca.directory / "outside.pem"
     escape.symlink_to(private_ca.server_cert)
     flow = await form()
     for path, code in (
         (private_ca.directory / "missing.pem", "collector_ca_missing"),
-        (invalid, "collector_ca_invalid"),
-        (leaf, "collector_ca_invalid"),
+        (invalid, "collector_ca_parse"),
+        (ambiguous, "collector_ca_trust"),
         (escape, "collector_ca_path"),
         (private_ca.server_cert, "collector_ca_path"),
     ):
@@ -214,7 +336,14 @@ async def test_options_persist_ca_and_validate_file(hass: HomeAssistant, private
         assert flow["errors"] == {"ca_file": code}
         assert entry.options["proxmox_clusters"]["alpha"] == legacy
 
-    with patch.object(ssl.SSLContext, "load_verify_locations", side_effect=PermissionError):
+    original_open = Path.open
+
+    def open_file(path, *args, **kwargs):
+        if path == private_ca.trusted:
+            raise PermissionError
+        return original_open(path, *args, **kwargs)
+
+    with patch.object(Path, "open", open_file):
         flow = await hass.config_entries.options.async_configure(
             flow["flow_id"], {"cluster": "alpha", "ca_file": str(private_ca.trusted)},
         )
