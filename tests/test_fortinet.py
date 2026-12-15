@@ -6,6 +6,7 @@ The payloads mirror FortiOS 7.4 responses, with made-up serials and documentatio
 from __future__ import annotations
 
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -19,8 +20,10 @@ from custom_components.netorbit.fortinet import (
     ARP_PATH,
     ARP_PATHS,
     LLDP_PATH,
+    LOGICAL_READS,
     STATUS_PATH,
     parse_fortigate_arp,
+    parse_fortigate_logical,
     parse_fortigate_ports,
     parse_fortiswitches,
     port_label,
@@ -403,3 +406,75 @@ async def test_lldp_conflict_manual_cabling_and_source_specific_freshness(hass: 
         await hass.async_block_till_done()
         assert router()["topology_collections"]["fortigate_lldp"]["status"] == "success"
         assert all(r["source"] != "fortigate_lldp" for r in router()["relationship_evidence"])
+
+
+async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssistant, fake_net) -> None:
+    _lab(fake_net)
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN, fortigate_vdoms=["root", "lab"])
+    before = {
+        INTERFACES_PATH: INTERFACES, LLDP_PATH: LLDP, ARP_PATH: ARP,
+        STATUS_PATH: STATUS, DEVICES_PATH: DEVICES,
+    }
+    scoped = {
+        ("fortigate_interface_config", "lab"): [
+            {"name": "uplink", "type": "aggregate", "fortilink": "enable", "member": [{"name": "port1"}]},
+            {"name": "tenant", "interface": "uplink", "type": "vlan", "vlanid": 120,
+             "ip": "198.51.100.1 255.255.255.0", "private-password": "omit-me"},  # example-ok: IPv4 netmask
+        ],
+        ("fortigate_zones", "lab"): [{"name": "Tenant zone", "interface": [{"name": "tenant"}]}],
+        ("fortigate_ipv4_routes", "lab"): [
+            {"ip_mask": "0.0.0.0/0", "gateway": "192.0.2.254", "interface": "uplink", "vrf": 2},
+        ],
+        ("fortiswitch_port_config", "root"): [
+            {"switch-id": CORE, "ports": [{"port-name": "port7", "type": "trunk", "vlan": "native",
+                                          "allowed-vlans": [{"name": "tenant"}]}]},
+        ],
+    }
+
+    async def get(_self, path):
+        url = urlsplit(path)
+        if not url.query:
+            return before[url.path]
+        domain = parse_qs(url.query)["vdom"][0]
+        source = next(key for key, spec in LOGICAL_READS.items() if spec[0] == url.path)
+        result = scoped.get((source, domain), [])
+        if result is None:
+            return {"status": "error", "results": []}
+        return {"vdom": domain, "results": result}
+
+    def attrs():
+        return _node_states(hass)["Router"].attributes
+
+    with patch("custom_components.netorbit.coordinator.NetOrbitCoordinator._fortigate_get", autospec=True, side_effect=get):
+        await _run(hass, entry)
+        rows = attrs()["relationship_evidence"]
+        active = next(r for r in rows if r["source"] == "fortigate_ipv4_routes:lab")
+        assert active["context"]["default_route"] and active["context"]["configured"] is False
+        assert active["remote_device"] == "192.0.2.254" and active["context"]["vrf"] == 2
+        assert active["local_port"] is None and active["context"]["vdom"] == "lab"
+        svi = next(r for r in rows if r["source"] == "fortigate_interface_config:lab" and r["local_interface"] == "tenant")
+        assert svi["context"]["parent_interface"] == "uplink" and svi["context"]["subnet"] == "198.51.100.0/24"
+        assert "omit-me" not in str(svi)
+        core = _node_states(hass)["FortiSwitch 124EF-0001"].attributes
+        trunk = next(r for r in core["relationship_evidence"] if r["source"] == "fortiswitch_port_config:root")
+        assert trunk["context"]["allowed_vlans"] == ["tenant"]
+        assert "fortigate_vdoms" not in str(await async_get_config_entry_diagnostics(hass, entry))
+
+        scoped["fortigate_ipv4_routes", "lab"] = None
+        scoped["fortigate_zones", "lab"] = []
+        coord = entry.runtime_data
+        coord.request_sweep()
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert attrs()["topology_collections"]["fortigate_ipv4_routes:lab"]["status"] == "failed"
+        assert next(r for r in attrs()["relationship_evidence"] if r["source"] == active["source"]) == {
+            **active, "freshness": "stale",
+        }
+        assert attrs()["topology_collections"]["fortigate_zones:lab"]["status"] == "success"
+        assert all(r["relationship_type"] != "zone_membership" for r in attrs()["relationship_evidence"])
+
+
+def test_fortigate_rejects_mismatched_scope_and_truncated_route_tables() -> None:
+    assert parse_fortigate_logical("fortigate_ipv4_routes", {"vdom": "root", "results": []}, "lab") is None
+    assert parse_fortigate_logical("fortigate_static_routes", {"results": [], "limit_reached": True}, None) is None
+    assert parse_fortigate_logical("fortigate_static_routes", {"results": [{"dst": "broken"}]}, None) is None

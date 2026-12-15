@@ -13,14 +13,33 @@ Pure: no Home Assistant imports, so it is easy to test. The HTTP calls live in t
 
 from __future__ import annotations
 
+from ipaddress import ip_address, ip_interface, ip_network
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlencode
 
 from .logic import normalize_mac
 
 STATUS_PATH = "/api/v2/monitor/switch-controller/managed-switch/status"
 DEVICES_PATH = "/api/v2/monitor/switch-controller/detected-device"
+MAX_VDOMS = 4
+MAX_LOGICAL_ROWS = 512
+
+# CMDB reads request an allowlist of fields. In particular, interface configuration can
+# contain unrelated settings for dial-up WAN authentication.
+LOGICAL_READS = {
+    "fortigate_interface_config": ("/api/v2/cmdb/system/interface", {
+        "format": "name|vdom|alias|type|status|mode|ip|interface|vlanid|member|fortilink|role|vrf",
+    }),
+    "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
+    "fortigate_static_routes": ("/api/v2/cmdb/router/static", {
+        "format": "seq-num|status|dst|dstaddr|gateway|device|distance|priority|blackhole|vrf",
+    }),
+    "fortigate_ipv4_routes": ("/api/v2/monitor/router/ipv4", {"count": MAX_LOGICAL_ROWS + 1}),
+    "fortigate_ipv6_routes": ("/api/v2/monitor/router/ipv6", {"count": MAX_LOGICAL_ROWS + 1}),
+    "fortiswitch_port_config": ("/api/v2/cmdb/switch-controller/managed-switch", {"format": "switch-id|ports"}),
+}
 
 _PORT_RE = re.compile(r"^port(\d+)$", re.IGNORECASE)
 
@@ -61,6 +80,141 @@ def valid_monitor_response(payload: Any, result_type: type) -> bool:
             return False
         payload = payload.get("results")
     return isinstance(payload, result_type)
+
+
+def parse_vdoms(value: Any) -> list[str]:
+    """Normalize explicitly named scopes without enabling wildcard or global access."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
+        raise ValueError("invalid VDOM list")
+    names = list(dict.fromkeys(name.strip() for name in value if name.strip()))
+    if len(names) > MAX_VDOMS or any(
+        len(name) > 31 or name.casefold() in {"global", "*"} or any(not char.isprintable() for char in name)
+        for name in names
+    ):
+        raise ValueError("invalid VDOM list")
+    return names
+
+
+def logical_read_path(source: str, vdom: str | None) -> str:
+    path, params = LOGICAL_READS[source]
+    return f"{path}?{urlencode({**params, **({'vdom': vdom} if vdom else {})})}"
+
+
+def _names(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(name for item in value if (name := _text(item.get("name") if isinstance(item, dict) else item))))
+
+
+def _network(value: Any, *, interface: bool = False) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or not value.strip():
+        return None, None
+    normalized = "/".join(value.split())
+    try:
+        if interface:
+            if "/" not in normalized:
+                return None, None
+            ip = ip_interface(normalized)
+            return (None, None) if ip.ip.is_unspecified else (str(ip), str(ip.network))
+        return None, str(ip_network(normalized, strict=False))
+    except ValueError:
+        return None, None
+
+
+def _address(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        ip = ip_address(value)
+    except ValueError:
+        return None
+    return None if ip.is_unspecified else str(ip)
+
+
+def _nonnegative(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str, Any]] | None:
+    serial, ports = _text(row.get("switch-id")), row.get("ports")
+    if not serial or not isinstance(ports, list) or len(ports) > MAX_LOGICAL_ROWS:
+        return None
+    out = []
+    for port in ports:
+        if not isinstance(port, dict) or not (name := _text(port.get("port-name"))):
+            return None
+        out.append({
+            "name": name, "serial": serial, "vdom": vdom, "interface_type": _text(port.get("type")),
+            "admin_status": _text(port.get("status")), "native_vlan": _text(port.get("vlan")),
+            "allowed_vlans": _names(port.get("allowed-vlans")), "untagged_vlans": _names(port.get("untagged-vlans")),
+            "allowed_vlans_all": port.get("allowed-vlans-all") == "enable",
+            "members": _names(port.get("members")), "isl_trunk": _text(port.get("isl-local-trunk-name")),
+        })
+    return out
+
+
+def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list[dict[str, Any]] | None:
+    """Keep bounded, allowlisted facts for one FortiGate source and VDOM."""
+    if not valid_monitor_response(payload, list):
+        return None
+    rows = payload["results"] if isinstance(payload, dict) else payload
+    reported_vdom = _text(payload.get("vdom")) if isinstance(payload, dict) else None
+    if vdom and reported_vdom and reported_vdom != vdom:
+        return None
+    if len(rows) > MAX_LOGICAL_ROWS or (isinstance(payload, dict) and payload.get("limit_reached")):
+        return None
+    scope = vdom or reported_vdom
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        row_vdom = _text(row.get("vdom")) or scope
+        if vdom and row_vdom != vdom:
+            continue
+        name = _text(row.get("name"))
+        if source == "fortiswitch_port_config":
+            ports = _switch_port_config(row, row_vdom)
+            if ports is None or len(out) + len(ports) > MAX_LOGICAL_ROWS:
+                return None
+            out.extend(ports)
+            continue
+        if source == "fortigate_interface_config":
+            if not name:
+                return None
+            address, subnet = _network(row.get("ip"), interface=True)
+            vlan = _nonnegative(row.get("vlanid"))
+            item = {
+                "name": name, "interface_type": _text(row.get("type")), "description": _text(row.get("alias")),
+                "admin_status": _text(row.get("status")), "address_mode": _text(row.get("mode")),
+                "address": address, "subnet": subnet, "parent_interface": _text(row.get("interface")),
+                "vlan_id": vlan if vlan is not None and 1 <= vlan <= 4094 else None,
+                "members": _names(row.get("member")), "fortilink": row.get("fortilink") == "enable",
+                "role": _text(row.get("role")), "vrf": _nonnegative(row.get("vrf")),
+            }
+        elif source == "fortigate_zones":
+            if not name:
+                return None
+            item = {"name": name, "members": _names(row.get("interface"))}
+        else:
+            configured = source == "fortigate_static_routes"
+            _, network = _network(row.get("dst") if configured else row.get("ip_mask"))
+            destination_object = _text(row.get("dstaddr")) if configured else None
+            if destination_object or network is not None:
+                item = {
+                    "subnet": None if destination_object else network, "destination_object": destination_object,
+                    "gateway": _address(row.get("gateway")), "interface": _text(row.get("device" if configured else "interface")),
+                    "distance": _nonnegative(row.get("distance")), "metric": _nonnegative(row.get("metric")),
+                    "priority": _nonnegative(row.get("priority")), "vrf": _nonnegative(row.get("vrf")),
+                    "route_id": _nonnegative(row.get("seq-num")), "route_type": _text(row.get("type")),
+                    "admin_status": _text(row.get("status")) if configured else None,
+                    "blackhole": row.get("blackhole") == "enable",
+                }
+            else:
+                return None
+        out.append({"vdom": row_vdom, **item})
+    return out
 
 
 def _text(value: Any) -> str | None:
@@ -114,6 +268,9 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             up = str(port.get("status") or "").lower() == "up"
             speed = port.get("speed")
             fs.ports[n] = {"name": port.get("interface"), "speed": speed if up and isinstance(speed, int) and speed > 0 else None, "up": up}
+            counters = _interface_counters(port)
+            if counters:
+                fs.ports[n]["counters"] = counters
             if port.get("fortilink_port"):
                 fortilink.setdefault(serial, n)
             peer = str(port.get("isl_peer_device_name") or "").strip()
@@ -217,6 +374,22 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
             "ip": ip, "remote_interface": _text(row.get("port_id")),
         })
     return ports, neighbors
+
+
+def _interface_counters(row: dict[str, Any]) -> dict[str, int]:
+    return {
+        key: value
+        for key in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets", "rx_errors", "tx_errors", "rx_dropped", "tx_dropped")
+        if (value := _nonnegative(row.get(key))) is not None
+    }
+
+
+def fortigate_interface_metrics(payload: Any) -> dict[str, dict[str, Any]]:
+    rows = payload.get("results") if isinstance(payload, dict) else None
+    return {
+        name: counters for name, row in rows.items()
+        if isinstance(row, dict) and (counters := _interface_counters(row))
+    } if isinstance(rows, dict) else {}
 
 
 # FortiOS 7 has the ARP table under network/; some older releases had it under system/. Tried in this order.

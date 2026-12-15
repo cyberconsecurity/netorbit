@@ -3307,11 +3307,11 @@ class NetOrbitCard extends HTMLElement {
     const ports = netorbitPortView(n, all, hubs);
     // Read the current sensor attributes even when the layout signature hasn't changed.
     const topology = () => this._hass?.states?.[n.entity]?.attributes || {};
-    const observations = () => topology().relationship_evidence || [];
+    const observations = () => (topology().relationship_evidence || []).filter((r) => !r.context?.layer);
     const interfaces = () => topology().interfaces || [];
     const failure = () => {
-      const failed = Object.entries(topology().topology_collections || {}).filter(([, v]) => v.status === "failed");
-      return failed.length ? `<div class="muted">Last read failed · ${noEsc(failed.map(([s]) => NO_TOPOLOGY_SOURCE[s] || s).join(", "))}</div>` : "";
+      const failed = Object.entries(topology().topology_collections || {}).filter(([s, v]) => NO_TOPOLOGY_SOURCE[s] && v.status === "failed");
+      return failed.length ? `<div class="muted">Last read failed · ${noEsc(failed.map(([s]) => NO_TOPOLOGY_SOURCE[s]).join(", "))}</div>` : "";
     };
     const other = observations().filter((r) => r.local_port == null);
     const otherEvidence = other.length

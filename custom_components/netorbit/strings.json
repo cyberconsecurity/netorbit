@@ -64,7 +64,8 @@
           "controller_presence": "Count devices your Wi-Fi system sees as online",
           "fortigate_host": "FortiGate address (for FortiSwitches)",
           "fortigate_token": "FortiGate REST API token",
-          "fortigate_verify_ssl": "Check the FortiGate's certificate"
+          "fortigate_verify_ssl": "Check the FortiGate's certificate",
+          "fortigate_vdoms": "FortiGate virtual domains for logical topology"
         },
         "data_description": {
           "discovery_interval": "How often the whole subnet is swept for new devices.",
@@ -80,7 +81,8 @@
           "controller_presence": "A device the UniFi Network integration reports as connected in the last 5 minutes shows as online even if it doesn't answer pings (Echo speakers and some cameras often don't). Turn off to go by pings alone.",
           "fortigate_host": "FortiSwitches managed by a FortiGate (FortiLink) don't answer SNMP. Enter the FortiGate's address, such as 192.0.2.1 or 192.0.2.1:8443, and NetOrbit reads its switches, their ports and which device is on which port from its REST API. Leave empty to turn this off.",
           "fortigate_token": "A token for a REST API admin with a read-only profile (WiFi & Switch read access is enough). NetOrbit only reads. Leave empty to keep the saved token.",
-          "fortigate_verify_ssl": "Leave off for the FortiGate's own self-signed certificate. Turn on if it has a certificate your Home Assistant trusts."
+          "fortigate_verify_ssl": "Leave off for the FortiGate's own self-signed certificate. Turn on if it has a certificate your Home Assistant trusts.",
+          "fortigate_vdoms": "Enter up to four comma-separated virtual domain names the token can read. An empty field uses the FortiGate's default scope."
         }
       },
       "add_hub": {
@@ -199,6 +201,7 @@
       "bad_fields": "Write each extra field on its own line as Label: value. A field may hold up to 500 characters, and a hub or device up to 20 fields.",
       "invalid_subnet": "Enter subnets like 192.0.2.0/24, separated by commas.",
       "subnet_too_large": "Each subnet can have up to 1024 addresses (a /22 or smaller).",
+      "invalid_vdoms": "Enter up to four individual virtual domain names of at most 31 characters.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },
     "abort": {

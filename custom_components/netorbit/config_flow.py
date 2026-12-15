@@ -28,6 +28,7 @@ from .const import (
     CONF_EXTRA_SUBNETS,
     CONF_FGT_HOST,
     CONF_FGT_TOKEN,
+    CONF_FGT_VDOMS,
     CONF_FGT_VERIFY,
     CONF_SNMP_COMMUNITY,
     CONF_SNMP_ENABLED,
@@ -47,6 +48,7 @@ from .const import (
     MODES,
     ROOT_HUB_ID,
 )
+from .fortinet import parse_vdoms
 from . import manage
 from .coordinator import options_with_defaults
 from .logic import extract_addresses, normalize_mac, parse_subnets, validate_subnet
@@ -210,11 +212,16 @@ class NetOrbitOptionsFlow(OptionsFlow):
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         extra: list[str] = []
+        vdoms: list[str] = []
         if user_input is not None:
             try:
                 extra = parse_subnets(user_input.get(CONF_EXTRA_SUBNETS) or "", MAX_HOSTS, MAX_EXTRA_SUBNETS)
             except ValueError as err:
                 errors[CONF_EXTRA_SUBNETS] = {"too_large": "subnet_too_large", "too_many": "too_many_subnets"}.get(str(err), "invalid_subnet")
+            try:
+                vdoms = parse_vdoms(user_input.get(CONF_FGT_VDOMS) or "")
+            except ValueError:
+                errors[CONF_FGT_VDOMS] = "invalid_vdoms"
         if user_input is not None and not errors:
             self.opts.update(
                 {
@@ -236,6 +243,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                     # clearing the address turns the FortiGate off.
                     CONF_FGT_TOKEN: (user_input.get(CONF_FGT_TOKEN) or "").strip() or (self.opts.get(CONF_FGT_TOKEN) if (user_input.get(CONF_FGT_HOST) or "").strip() else ""),
                     CONF_FGT_VERIFY: bool(user_input.get(CONF_FGT_VERIFY, False)),
+                    CONF_FGT_VDOMS: vdoms,
                 }
             )
             return self._save()
@@ -259,6 +267,10 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 vol.Optional(CONF_FGT_HOST, description={"suggested_value": o.get(CONF_FGT_HOST) or None}): str,
                 vol.Optional(CONF_FGT_TOKEN): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
                 vol.Required(CONF_FGT_VERIFY, default=o.get(CONF_FGT_VERIFY, False)): bool,
+                vol.Optional(
+                    CONF_FGT_VDOMS,
+                    description={"suggested_value": (user_input or {}).get(CONF_FGT_VDOMS) or ", ".join(o[CONF_FGT_VDOMS]) or None},
+                ): str,
                 vol.Optional(
                     CONF_EXTRA_SUBNETS,
                     description={"suggested_value": (user_input or {}).get(CONF_EXTRA_SUBNETS) or ", ".join(o.get(CONF_EXTRA_SUBNETS) or []) or None},

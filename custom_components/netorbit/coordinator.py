@@ -42,6 +42,7 @@ from .const import (
     CONF_EXTRA_SUBNETS,
     CONF_FGT_HOST,
     CONF_FGT_TOKEN,
+    CONF_FGT_VDOMS,
     CONF_FGT_VERIFY,
     CONF_SUBNET,
     DEFAULT_AUTO_HUBS,
@@ -111,11 +112,16 @@ from .fortinet import (
     DEVICES_PATH,
     INTERFACES_PATH,
     LLDP_PATH,
+    LOGICAL_READS,
     STATUS_PATH,
     fortigate_arp_rows,
+    fortigate_interface_metrics,
     fortiswitch_mac_rows,
+    logical_read_path,
+    parse_fortigate_logical,
     parse_fortigate_ports,
     parse_fortiswitches,
+    parse_vdoms,
     valid_monitor_response,
 )
 from .topology import (
@@ -208,6 +214,10 @@ def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
     opts.setdefault(CONF_FGT_HOST, "")
     opts.setdefault(CONF_FGT_TOKEN, "")
     opts.setdefault(CONF_FGT_VERIFY, False)
+    try:
+        opts[CONF_FGT_VDOMS] = parse_vdoms(opts.get(CONF_FGT_VDOMS) or [])
+    except ValueError:
+        opts[CONF_FGT_VDOMS] = []
     opts.setdefault(CONF_PREFER_DNS, DEFAULT_PREFER_DNS)
     opts.setdefault(CONF_HUBS, [])
     opts.setdefault(CONF_DEVICES, {})
@@ -259,6 +269,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._snmp_lldp: dict[tuple[str, str], ObservationSnapshot[list[LldpNeighbor]]] = {}
         self._snmp_evidence_interfaces: dict[tuple[str, str], dict[str, InterfaceInventory]] = {}
         self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
+        self._forti_logical_reads: dict[tuple[str, str | None], ObservationSnapshot[list[dict[str, Any]]]] = {}
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
         self._forti_warned = False
@@ -314,6 +325,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """Use new options without reloading the entry."""
         old_comm = self.opts.get(CONF_SNMP_COMMUNITY)
         old_fgt_host = self.opts.get(CONF_FGT_HOST)
+        old_fgt_vdoms = self.opts[CONF_FGT_VDOMS]
         self.opts = options_with_defaults(entry)
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
@@ -321,6 +333,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._force_sweep = True
         if old_fgt_host != self.opts[CONF_FGT_HOST] or not self.opts[CONF_FGT_TOKEN]:
             self._clear_fortigate()
+        elif old_fgt_vdoms != self.opts[CONF_FGT_VDOMS]:
+            scopes = self.opts[CONF_FGT_VDOMS] or [None]
+            self._forti_logical_reads = {key: snap for key, snap in self._forti_logical_reads.items() if key[1] in scopes}
+            self._force_sweep = True
 
     def request_sweep(self, probe: bool = False) -> None:
         """Run a discovery sweep (and optionally an SNMP probe) on the next update."""
@@ -653,8 +669,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         base = host if host.startswith(("https://", "http://")) else f"https://{host}"
         session = async_get_clientsession(self.hass, verify_ssl=bool(self.opts.get(CONF_FGT_VERIFY)))
         headers = {"Authorization": f"Bearer {self.opts.get(CONF_FGT_TOKEN)}", "Accept": "application/json"}
-        async with session.get(base + path, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+        async with session.get(
+            base + path, headers=headers, timeout=aiohttp.ClientTimeout(total=15), allow_redirects=False,
+        ) as resp:
             resp.raise_for_status()
+            if resp.status >= 300:
+                raise ValueError("FortiGate API returned a redirect")
             return await resp.json(content_type=None)
 
     def _clear_fortigate(self) -> None:
@@ -664,6 +684,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._forti, self._forti_hubs = {}, {}
         self._fgt_ports, self._fgt_neighbors, self._fgt_arp = {}, [], {}
         self._forti_reads.clear()
+        self._forti_logical_reads.clear()
         self._fgt_arp_path = None
 
     async def _read_fortigate_endpoint(self, path: str, result_type: type) -> Any:
@@ -674,13 +695,39 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             return None
         return data if valid_monitor_response(data, result_type) else None
 
+    async def _read_fortigate_logical(
+        self, host: str, token: str, scopes: tuple[str, ...],
+    ) -> dict[tuple[str, str | None], list[dict[str, Any]] | None]:
+        requested = [(source, vdom) for vdom in scopes or (None,) for source in LOGICAL_READS]
+        results = dict.fromkeys(requested)
+        slots = asyncio.Semaphore(4)
+
+        async def read(source: str, vdom: str | None) -> None:
+            async with slots:
+                if (host, token) != (self.opts[CONF_FGT_HOST], self.opts[CONF_FGT_TOKEN]):
+                    return
+                payload = await self._read_fortigate_endpoint(logical_read_path(source, vdom), list)
+                results[source, vdom] = parse_fortigate_logical(source, payload, vdom)
+
+        try:
+            async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+                for source, vdom in requested:
+                    group.create_task(read(source, vdom))
+        except TimeoutError:
+            pass
+        return results
+
     async def _read_fortigate(self) -> None:
         """Refresh independent FortiGate snapshots. Each failed read keeps its last complete result."""
         host, token = self.opts[CONF_FGT_HOST], self.opts[CONF_FGT_TOKEN]
         if not host or not token:
             return
+        scopes = tuple(self.opts[CONF_FGT_VDOMS])
         endpoints = {INTERFACES_PATH: dict, LLDP_PATH: list, STATUS_PATH: list, DEVICES_PATH: list}
-        results = await asyncio.gather(*(self._read_fortigate_endpoint(p, t) for p, t in endpoints.items()))
+        *results, logical = await asyncio.gather(
+            *(self._read_fortigate_endpoint(p, t) for p, t in endpoints.items()),
+            self._read_fortigate_logical(host, token, scopes),
+        )
         reads = dict(zip(endpoints, results, strict=True))
         arp = None
         arp_paths = dict.fromkeys((self._fgt_arp_path, *ARP_PATHS)) if self._fgt_arp_path else ARP_PATHS
@@ -695,6 +742,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             _LOGGER.warning("NetOrbit: couldn't read the FortiGate's ARP table")
             self._fgt_arp_warned = True
         now = dt_util.utcnow().isoformat()
+        if scopes == tuple(self.opts[CONF_FGT_VDOMS]):
+            self._forti_logical_reads = {
+                key: self._forti_logical_reads.get(key, ObservationSnapshot()).with_result(rows, now)
+                for key, rows in logical.items()
+            }
         payloads = {}
         for endpoint, data in {**reads, ARP_PATHS[0]: arp}.items():
             snapshot = self._forti_reads.setdefault(endpoint, ObservationSnapshot())
@@ -1463,10 +1515,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             rows: list[RelationshipEvidence] = []
             collections: dict[str, CollectionStatus] = {}
 
-            def record(source, kind, interface, port, peer=None, remote_interface=None, *, classification, **context):
+            def record(source, kind, local, port, peer=None, remote_interface=None, *, classification, **context):
                 status = collections[source]
                 rows.append(RelationshipEvidence(
-                    node.key, interface, port, kind, source, status.last_success_at,
+                    node.key, local, port, kind, source, status.last_success_at,
                     "stale" if status.status == "failed" else "current", classification,
                     peer, remote_interface, context,
                 ))
@@ -1577,11 +1629,22 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         "fortigate_arp", "ip_reachability", interface, by_name.get(interface),
                         by_mac.get(mac, mac), classification="inferred", mac=mac, ip=ip,
                     )
+                for name, counters in fortigate_interface_metrics(self._forti_reads[INTERFACES_PATH].data).items():
+                    record(
+                        "fortigate_interfaces", "interface_counters", name, by_name.get(name),
+                        classification="confirmed", layer="performance", **counters,
+                    )
 
             if serial and self._forti_reads:
                 collections["fortiswitch_status"] = self._forti_reads[STATUS_PATH].status
                 collections["fortiswitch_detected_device"] = self._forti_reads[DEVICES_PATH].status
                 sw = self._forti.get(serial)
+                for port, info in (sw.ports.items() if sw else ()):
+                    if info.get("counters"):
+                        record(
+                            "fortiswitch_status", "interface_counters", info["name"], port,
+                            classification="confirmed", layer="performance", **info["counters"],
+                        )
                 for adj in sw.adjacencies if sw else ():
                     peer = adj["peer"]
                     record(
@@ -1597,6 +1660,35 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         by_mac.get(mac, mac), classification="inferred", mac=mac,
                         port_id=port, vlan_id=row["vlan_id"], reported_age=row["reported_age"],
                     )
+
+            for (source, vdom), snapshot in self._forti_logical_reads.items():
+                is_switch = source == "fortiswitch_port_config"
+                if (is_switch and not serial) or (not is_switch and hub_id != ROOT_HUB_ID):
+                    continue
+                scope = f"{source}:{vdom}" if vdom else source
+                collections[scope] = snapshot.status
+                for row in snapshot.data or ():
+                    if is_switch and row["serial"] != serial:
+                        continue
+                    if source in ("fortigate_interface_config", "fortiswitch_port_config"):
+                        record(
+                            scope, "interface_configuration", row["name"], None,
+                            classification="confirmed", layer="logical", **row,
+                        )
+                    elif source == "fortigate_zones":
+                        for member in row["members"]:
+                            record(
+                                scope, "zone_membership", member, None,
+                                classification="confirmed", layer="logical", zone=row["name"], vdom=row["vdom"],
+                            )
+                    else:
+                        configured = source == "fortigate_static_routes"
+                        default_route = row["subnet"] in ("0.0.0.0/0", "::/0")
+                        record(
+                            scope, "route", row["interface"], None, row["gateway"],
+                            classification="confirmed", layer="logical", configured=configured,
+                            default_route=default_route, **row,
+                        )
 
             for record_data in verified_cabling(hub.get("verified_cabling")):
                 interface = record_data["local_interface"]

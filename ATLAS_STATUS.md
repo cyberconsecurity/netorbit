@@ -6,10 +6,13 @@
 | Development controls | Complete | Plan, status and continuous-development rules committed and pushed at `a3cdd57`. |
 | Phase 2 · Interface inventory and LLDP | Validated checkpoint | Additive interface inventory, timestamped LLDP adjacency and independent FDB, inventory and LLDP freshness. 81 targeted Python passed, 1 skipped, and 62 frontend passed. |
 | Phase 2 · Physical topology completion | Complete | SNMP port utilization, aggregate membership, parallel protocol adjacencies, topology roles and searchable interface and bridge-port details. Full regression: 354 Python passed, 7 skipped, and 62 frontend passed. |
-| Phase 3 · Fortinet, logical and wireless | Next | Extend the FortiGate and UniFi reads through the existing integration paths. |
+| Phase 3 · Fortinet logical topology | Validated checkpoint | Scoped FortiGate interfaces, zones, VLANs, subnet and route evidence, and FortiSwitch port configuration. Independent snapshot validation includes failed and empty scopes. 45 targeted Python and 62 frontend passed. |
+| Phase 3 · Wireless and vendor verification | In progress | Extend the local UniFi integration with association metrics and roaming. Verify additional Fortinet counter schemas and WAN evidence where supported. |
 | Phases 4–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
 
-**Resume here.** Start Phase 3 with independent read-only Fortinet configuration and routing snapshots. Preserve the legacy default-VDOM topology and keep configured forwarding evidence separate from observed physical links.
+**Resume here.** Add UniFi wireless association evidence and observed AP changes through the existing Home Assistant integration. Continue the Fortinet WAN and counter checks.
+
+**Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 
 **Phase 2 usage.** Open a hub's port or interface details to search by interface name, description, alias, bridge port or ifIndex. Assign an ISP or other manual role with the existing `Topology role` hub field. An ISP role describes the device's purpose and carries no upstream connectivity claim.
 
