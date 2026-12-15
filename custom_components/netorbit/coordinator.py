@@ -94,7 +94,7 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, PortInfo, SnmpClient, is_grandstream, parse_mac
+from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
 from .sources import (
     client_access_points,
@@ -173,6 +173,7 @@ class Node:
     relationship_evidence: list[dict[str, Any]] | None = None
     topology_collections: dict[str, Any] | None = None
     interfaces: list[dict[str, Any]] | None = None
+    topology_role: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -254,9 +255,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._tables: dict[str, dict[str, int]] = {}
         self._port_info: dict[str, dict[int, Any]] = {}  # switch hub id -> {bridge port: PortInfo}
         self._snmp_fdb: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
-        self._snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
         self._snmp_interfaces: dict[tuple[str, str], ObservationSnapshot[InterfaceInventory]] = {}
         self._snmp_lldp: dict[tuple[str, str], ObservationSnapshot[list[LldpNeighbor]]] = {}
+        self._snmp_evidence_interfaces: dict[tuple[str, str], dict[str, InterfaceInventory]] = {}
         self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
@@ -905,9 +906,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         tables: dict[str, dict[str, int]] = {}
         snapshots: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
         port_info: dict[str, dict[int, Any]] = {}
-        snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
         interfaces: dict[tuple[str, str], ObservationSnapshot[InterfaceInventory]] = {}
         neighbors: dict[tuple[str, str], ObservationSnapshot[list[LldpNeighbor]]] = {}
+        evidence_interfaces: dict[tuple[str, str], dict[str, InterfaceInventory]] = {}
         for hub in self.opts[CONF_HUBS] if self.opts[CONF_SNMP_ENABLED] else ():
             host = hub.get("host")
             info = self._snmp_info(hub)
@@ -923,24 +924,30 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             inventory_data, lldp_data = await asyncio.gather(
                 self._snmp.interface_inventory(host, comm), self._snmp.lldp_neighbors(host, comm),
             )
+            if inventory_data is not None:
+                inventory_data = inventory_data.with_traffic(inventory.data)
             interfaces[key] = inventory = inventory.with_result(inventory_data, now)
             neighbors[key] = lldp.with_result(lldp_data, now)
-            if info is not None and not info.get("bridge"):
-                continue
-            snapshot = snapshot or ObservationSnapshot()
-            previous = snapshot.data.qbridge if snapshot.data is not None else None
-            table = await self._snmp.forwarding_table(host, comm, previous)
-            snapshots[key] = snapshot = snapshot.with_result(table, now)
-            if inventory.data is not None:
-                snmp_ports[key] = inventory.data.legacy_ports()
-            if snapshot.data is not None or snmp_ports.get(key):
-                port_info[hub["id"]] = snmp_ports.get(key, {})
-            if snapshot.data is not None:
-                legacy = snapshot.data.legacy_table()
-                if legacy:
+            table = None
+            if info is None or info.get("bridge"):
+                snapshot = snapshot or ObservationSnapshot()
+                previous = snapshot.data.qbridge if snapshot.data is not None else None
+                table = await self._snmp.forwarding_table(host, comm, previous)
+                snapshots[key] = snapshot = snapshot.with_result(table, now)
+                ports = inventory.data.legacy_ports() if inventory.data is not None else {}
+                if ports or snapshot.data is not None:
+                    port_info[hub["id"]] = ports
+                if snapshot.data is not None and (legacy := snapshot.data.legacy_table()):
                     tables[hub["id"]] = legacy
-        self._snmp_fdb, self._snmp_ports, self._port_info = snapshots, snmp_ports, port_info
+            previous_bindings = self._snmp_evidence_interfaces.get(key, {})
+            evidence_interfaces[key] = {}
+            for source, data in (("snmp_fdb", table), ("snmp_lldp", lldp_data)):
+                binding = previous_bindings.get(source) if data is None else inventory_data
+                if binding is not None:
+                    evidence_interfaces[key][source] = binding
+        self._snmp_fdb, self._port_info = snapshots, port_info
         self._snmp_interfaces, self._snmp_lldp = interfaces, neighbors
+        self._snmp_evidence_interfaces = evidence_interfaces
         return tables
 
     async def _read_ap_clients(self) -> dict[str, str]:
@@ -1301,6 +1308,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             if parent == hub["id"]:
                 parent = ROOT_HUB_ID
             own = self._hub_record(hub)
+            text = manage.stored_text(hub)
+            role = text["fields"].get("Topology role", "").casefold().replace(" ", "_")
+            if role not in {"router", "firewall", "isp", "switch", "access_point", "endpoint"}:
+                role = {
+                    HUB_ROUTER: "firewall" if hub["id"] == ROOT_HUB_ID and self._fgt_ports else "router",
+                    HUB_SWITCH: "switch", HUB_AP: "access_point", HUB_MESH: "access_point",
+                }.get(hub.get("type"))
             nodes[key] = Node(
                 key=key, kind="hub", name=self._hub_display_name(hub, own), ip=hub.get("host"),
                 mac=hub.get("mac") or rec.get("mac"),
@@ -1311,7 +1325,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 source="hub", hub_type=hub.get("type", HUB_OTHER), hub_source=hub.get("source", "manual"),
                 ip_changes=rec.get("ip_changes", 0),
                 vendor=own.get("vendor"),
-                **manage.stored_text(hub),
+                topology_role=role, **text,
             )
         if self._tables or self._ap_clients:
             sources.add(PLACE_SNMP)
@@ -1339,6 +1353,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 hostname=rec.get("hostname"), fqdn=rec.get("fqdn"),
                 source="manual" if key in devices else "discovered",
                 vendor=rec.get("vendor"), placement=placement, ip_changes=rec.get("ip_changes", 0),
+                topology_role="endpoint",
                 **manage.stored_text(cfg),
             )
 
@@ -1461,18 +1476,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             fdb = self._snmp_fdb.get(key) if enabled else None
             inventory = self._snmp_interfaces.get(key) if enabled else None
             lldp = self._snmp_lldp.get(key) if enabled else None
+            bindings = self._snmp_evidence_interfaces.get(key, {})
             serial = serials.get(hub_id)
             uses_snmp_ports = not serial and not (hub_id == ROOT_HUB_ID and self._fgt_ports)
-            interface_ids = {}
             if inventory and inventory.status:
                 collections["snmp_interfaces"] = inventory.status
                 if inventory.data is not None:
                     by_index = inventory.data.interfaces
-                    counts = Counter(info.name for info in by_index.values() if info.name)
-                    interface_ids = {
-                        index: f"if-name:{info.name}" if counts[info.name] == 1 else f"if-index:{index}"
-                        for index, info in by_index.items()
-                    }
+                    interface_ids = inventory.data.interface_ids()
                     bridge_ports: dict[int, list[int]] = {}
                     for port, index in inventory.data.bridge_ports.items():
                         bridge_ports.setdefault(index, []).append(port)
@@ -1480,18 +1491,29 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         {
                             **asdict(info), "id": interface_ids[index], "if_index": index,
                             "bridge_ports": bridge_ports.get(index, []), "source": "snmp_interfaces",
+                            "legacy_ports": bridge_ports.get(index, []) if uses_snmp_ports else [],
+                            "traffic": inventory.data.traffic.get(index),
                             "observed_at": inventory.status.last_success_at,
                             "freshness": "current" if inventory.status.status == "success" else "stale",
                         }
                         for index, info in by_index.items()
                     ]
+                    for member, aggregate in sorted((inventory.data.aggregates or {}).items()):
+                        local = by_index.get(member)
+                        remote = by_index.get(aggregate)
+                        legacy = [p for p in bridge_ports.get(member, []) if p in ports] if uses_snmp_ports else []
+                        record(
+                            "snmp_interfaces", "aggregate_membership", local.name if local and local.name else member,
+                            legacy[0] if len(legacy) == 1 else None, node.key,
+                            remote.name if remote and remote.name else aggregate, classification="confirmed",
+                            if_index=member, interface_id=interface_ids.get(member),
+                            aggregate_if_index=aggregate, aggregate_interface_id=interface_ids.get(aggregate),
+                        )
             if lldp and lldp.status:
                 collections["snmp_lldp"] = lldp.status
-                # An ifIndex can be reused. Join observations from the same sweep.
-                mapping = (
-                    inventory.data if inventory and inventory.status
-                    and inventory.status.last_success_at == lldp.status.last_success_at else None
-                )
+                # An ifIndex can be reused. Keep the mapping captured with these rows.
+                mapping = bindings.get("snmp_lldp")
+                bound_ids = mapping.interface_ids() if mapping else {}
                 info = self._snmp_info(hub)
                 bridge = info.get("bridge") if info else None
                 for nb in lldp.data or ():
@@ -1510,7 +1532,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     record(
                         "snmp_lldp", "protocol_adjacency", name or nb.local_id, local_port, peer, nb.remote_id,
                         classification="confirmed" if peer and nb.remote_id else "unknown",
-                        protocol="lldp", node_key=matched, if_index=index, interface_id=interface_ids.get(index),
+                        protocol="lldp", node_key=matched, if_index=index, interface_id=bound_ids.get(index),
                         lldp_local_port_number=port, lldp_local_id=nb.local_id,
                         lldp_local_subtype=nb.local_subtype, lldp_remote_subtype=nb.remote_subtype,
                         lldp_remote_index=nb.remote_index, lldp_time_mark=nb.time_mark,
@@ -1518,16 +1540,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     )
             if fdb and fdb.status:
                 collections["snmp_fdb"] = fdb.status
+                mapping = bindings.get("snmp_fdb")
+                bound_ids = mapping.interface_ids() if mapping else {}
                 if fdb.data is not None:
                     for row in fdb.data.observations:
-                        info = _port_dict(self._snmp_ports.get(key, {}).get(row.port))
-                        if_index = info.get("if_index")
-                        name = info.get("name") if if_index is not None else None
+                        if_index = mapping.bridge_ports.get(row.port) if mapping else None
+                        info = mapping.interfaces.get(if_index) if if_index is not None else None
+                        name = info.name if info else None
                         record(
                             "snmp_fdb", "mac_reachability", name or row.port,
                             row.port if uses_snmp_ports else None,
                             by_mac.get(row.mac, row.mac), classification="inferred", mac=row.mac,
                             bridge_port=row.port, if_index=if_index, fdb_id=row.fdb_id,
+                            interface_id=bound_ids.get(if_index),
                             vlan_indices=fdb.data.vlan_indices.get(row.fdb_id, []),
                         )
 

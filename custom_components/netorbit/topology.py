@@ -71,7 +71,10 @@ def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvi
     peers: dict[tuple, list[int]] = {}
     interfaces: dict[tuple, list[int]] = {}
     for i, row in enumerate(rows):
-        if row.classification == "confirmed" and row.remote_device is not None:
+        if (
+            row.classification == "confirmed" and row.remote_device is not None
+            and row.relationship_type in ("protocol_adjacency", "physical_cabling")
+        ):
             # Compare protocol peers within a source. Compare manual and protocol records where
             # both identify a map node and are associated with the same port.
             local = row.local_port if row.local_port is not None else row.local_interface
@@ -113,7 +116,25 @@ def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvi
     for group in interfaces.values():
         if len({rows[i].context.get("bridge_port", rows[i].local_interface) for i in group} - {None}) > 1:
             conflicts.update(group)
-    return [replace(row, classification="conflicting") if i in conflicts else row for i, row in enumerate(rows)]
+    parallel: dict[tuple, set[str | int]] = {}
+    for i, row in enumerate(rows):
+        if i in conflicts or row.classification != "confirmed" or row.relationship_type != "protocol_adjacency":
+            continue
+        port = row.context.get("lldp_local_port_number", row.local_interface)
+        if port is not None:
+            key = (row.local_device, row.remote_device, row.source, row.freshness)
+            parallel.setdefault(key, set()).add(port)
+    reviewed = []
+    for i, row in enumerate(rows):
+        if i in conflicts:
+            row = replace(row, classification="conflicting")
+        elif row.classification == "confirmed" and row.relationship_type == "protocol_adjacency":
+            key = (row.local_device, row.remote_device, row.source, row.freshness)
+            count = len(parallel.get(key, ()))
+            if count > 1:
+                row = replace(row, context={**row.context, "parallel_interfaces": count})
+        reviewed.append(row)
+    return reviewed
 
 
 def verified_cabling(records: object) -> list[dict]:

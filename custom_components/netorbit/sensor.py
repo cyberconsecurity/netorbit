@@ -127,6 +127,7 @@ class NetOrbitNodeSensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity):
             "port_name": node.port_name,
             "port_speed": node.port_speed,
             "interfaces": node.interfaces,
+            "topology_role": node.topology_role,
             "relationship_evidence": node.relationship_evidence,
             "topology_collections": node.topology_collections,
         }

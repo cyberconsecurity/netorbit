@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
@@ -40,10 +41,27 @@ async def test_interface_inventory_separates_bridge_ports_and_ifindex() -> None:
     assert await client.interface_inventory("192.0.2.2", "public") == InterfaceInventory({
         102: InterfaceInfo(name="Gi1/0/2", description="Gigabit Ethernet", admin_status=1,
                            oper_status=2, duplex="full", speed_mbps=1000),
-    }, {2: 102})
+    }, {2: 102}, {})
     assert await client.port_info("192.0.2.2", "public") == {2: PortInfo(name="Gi1/0/2", up=False, if_index=102)}
-    assert await _client({}).interface_inventory("192.0.2.2", "public") == InterfaceInventory()
+    assert await _client({}).interface_inventory("192.0.2.2", "public") == InterfaceInventory(aggregates={})
     assert await _client({OID_IF_OPER_STATUS: "error"}).interface_inventory("192.0.2.2", "public") is None
+
+
+def test_interface_traffic_uses_continuous_counters_at_the_reported_speed() -> None:
+    old = InterfaceInfo(name="eth0", oper_status=1, speed_mbps=1000, rx_octets=0,
+                        tx_octets=900, counter_discontinuity_ticks=10)
+    now = replace(old, rx_octets=125_000_000, tx_octets=600)
+    first = InterfaceInventory({1: old}, uptime_ticks=10_000, sampled_at=100)
+    second = InterfaceInventory({1: now}, uptime_ticks=11_000, sampled_at=110)
+    assert second.with_traffic(first).traffic == {1: {"rx_bps": 100_000_000, "rx_utilization_pct": 10}}
+    assert not replace(second, uptime_ticks=100).with_traffic(first).traffic
+    for changed in (
+        replace(now, counter_discontinuity_ticks=100),
+        replace(now, name="eth1"),
+        replace(now, rx_octets=2_000_000_000),
+        replace(now, oper_status=2),
+    ):
+        assert not replace(second, interfaces={1: changed}).with_traffic(first).traffic
 
 
 async def test_lldp_walk_keeps_full_index_and_distinguishes_failure_from_empty() -> None:
@@ -75,12 +93,14 @@ async def test_snmp_lldp_is_independent_of_fdb_and_keeps_unmapped_peers(hass: Ho
     fake_net.interfaces[host] = InterfaceInventory({
         2: InterfaceInfo(name="eth2", oper_status=1),
         101: InterfaceInfo(name="Gi1/0/1", oper_status=1),
-    }, {1: 101})
+        200: InterfaceInfo(name="bond0", oper_status=1),
+    }, {1: 101}, {101: 200})
     fake_net.forwarding[host] = None
     fake_net.lldp[host] = [
         LldpNeighbor(1, 1, 1, "Gi1/0/1", 5, AP_MAC, 4, "eth0", 5, "ap"),
         LldpNeighbor(1, 1, 2, "Gi1/0/1", 5, "other", 7, "lan", 5, "other"),
         LldpNeighbor(1, 2, 1, "2", 7, AP_MAC, 4, "eth1", 5, "ap"),
+        LldpNeighbor(1, 3, 1, "3", 7, AP_MAC, 4, "eth2", 5, "ap"),
     ]
     entry = _entry("auto")
     await _setup(hass, entry)
@@ -100,10 +120,13 @@ async def test_snmp_lldp_is_independent_of_fdb_and_keeps_unmapped_peers(hass: Ho
     assert attrs()["topology_collections"]["snmp_fdb"]["status"] == "failed"
     rows = neighbors()
     assert [(r["local_port"], r["classification"], r["remote_interface"]) for r in rows] == [
-        (1, "conflicting", "eth0"), (1, "conflicting", "lan"), (None, "confirmed", "eth1"),
+        (1, "conflicting", "eth0"), (1, "conflicting", "lan"), (None, "confirmed", "eth1"), (None, "confirmed", "eth2"),
     ]
     assert rows[0]["context"]["interface_id"] == "if-name:Gi1/0/1"
     assert rows[2]["local_interface"] == "2" and rows[2]["context"]["if_index"] is None
+    assert rows[2]["context"]["parallel_interfaces"] == rows[3]["context"]["parallel_interfaces"] == 2
+    aggregate = next(r for r in attrs()["relationship_evidence"] if r["relationship_type"] == "aggregate_membership")
+    assert (aggregate["local_port"], aggregate["remote_interface"], aggregate["classification"]) == (1, "bond0", "confirmed")
 
     fake_net.interfaces[host] = None
     fake_net.lldp[host] = None

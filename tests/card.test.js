@@ -937,6 +937,8 @@ test("port popup describes evidence and still highlights legacy associations", (
   const sw = { key: "hub:sw", label: "Switch", hub_type: "switch", entity: "sensor.sw", status: "online",
     ports: [{ port: 1, up: true, nodes: ["nas"], macs: 1 }] };
   const attributes = {
+    interfaces: [{ id: "if-name:eth1", name: "eth1", alias: "Lab uplink", if_index: 101, legacy_ports: [1],
+      admin_status: 1, oper_status: 1, duplex: "full", traffic: { rx_bps: 100, rx_utilization_pct: 0 } }],
     topology_collections: { snmp_fdb: { status: "failed" } },
     relationship_evidence: [
       { local_port: 1, relationship_type: "protocol_adjacency", classification: "confirmed",
@@ -948,13 +950,19 @@ test("port popup describes evidence and still highlights legacy associations", (
   card._hass = { states: { "sensor.sw": { attributes } } };
   const nas = { label: "NAS <lab>", kind: "device", status: "online" };
   const info = { innerHTML: "", querySelectorAll: () => [] };
+  const interfaceResults = { innerHTML: "" };
+  const interfaceList = { open: false };
+  const search = { value: "", addEventListener: (_type, handler) => { search.filter = handler; } };
+  const selectors = new Map([
+    [".pinfo", info], [".iface-search", search], [".iface-results", interfaceResults], [".iface-list", interfaceList],
+  ]);
   let click, markup, highlighted;
   const button = { dataset: { p: "1" }, classList: { add() {} }, addEventListener: (_type, handler) => { click = handler; } };
   card._openPop = (html) => {
     markup = html;
     return {
       classList: { add() {} },
-      querySelector: (s) => s === ".pinfo" ? info : { addEventListener() {} },
+      querySelector: (s) => selectors.get(s) || { addEventListener() {} },
       querySelectorAll: (s) => s === "button.pt" ? [button] : [],
     };
   };
@@ -962,11 +970,21 @@ test("port popup describes evidence and still highlights legacy associations", (
   card._highlight = (...args) => { highlighted = args; return { missing: [] }; };
   card._portsPopup(sw, {}, {}, {}, {}, { nas }, () => "#fff");
   assert.match(markup, /Last read failed · SNMP FDB/);
+  assert.match(interfaceResults.innerHTML, /eth1.*ifIndex 101/);
+  search.value = "lab 101";
+  search.filter();
+  assert.equal(button.hidden, false);
+  assert.equal(interfaceList.open, true);
+  search.value = "no such port";
+  search.filter();
+  assert.equal(button.hidden, true);
+  assert.match(interfaceResults.innerHTML, /No matching interfaces/);
   click();
   assert.deepStrictEqual(highlighted, ["hub:sw", ["nas"], ["nas"]]);
   assert.match(info.innerHTML, /Confirmed protocol adjacency.*remote interface unknown/);
   assert.match(info.innerHTML, /MAC reachability.*NAS &lt;lab&gt;/);
   assert.match(info.innerHTML, /FDB 7 · VLAN 100 · VLAN 200 · Stale/);
+  assert.match(info.innerHTML, /Admin up · Link up · full duplex · Receive 100 b\/s \(0%\)/);
   assert.doesNotMatch(info.innerHTML, /plugged into/);
 
   delete attributes.relationship_evidence;

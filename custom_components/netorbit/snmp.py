@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 import logging
 import re
+from time import monotonic
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +30,11 @@ OID_IF_ADMIN_STATUS = "1.3.6.1.2.1.2.2.1.7"
 OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 OID_IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
 OID_IF_DUPLEX = "1.3.6.1.2.1.10.7.2.1.19"
+OID_IF_HC_IN_OCTETS = "1.3.6.1.2.1.31.1.1.1.6"
+OID_IF_HC_OUT_OCTETS = "1.3.6.1.2.1.31.1.1.1.10"
+OID_IF_COUNTER_DISCONTINUITY = "1.3.6.1.2.1.31.1.1.1.19"
+OID_SYS_UPTIME = "1.3.6.1.2.1.1.3"
+OID_AGG_PORT_ATTACHED_ID = "1.2.840.10006.300.43.1.2.1.1.13"
 OID_LLDP_LOC_SUBTYPE = "1.0.8802.1.1.2.1.3.7.1.2"
 OID_LLDP_LOC_ID = "1.0.8802.1.1.2.1.3.7.1.3"
 OID_LLDP_REM_CHASSIS_SUBTYPE = "1.0.8802.1.1.2.1.4.1.1.4"
@@ -83,12 +90,26 @@ class InterfaceInfo:
     oper_status: int | None = None
     duplex: str | None = None
     speed_mbps: int | None = None
+    rx_octets: int | None = None
+    tx_octets: int | None = None
+    counter_discontinuity_ticks: int | None = None
 
 
 @dataclass
 class InterfaceInventory:
     interfaces: dict[int, InterfaceInfo] = field(default_factory=dict)
     bridge_ports: dict[int, int] = field(default_factory=dict)
+    aggregates: dict[int, int] | None = None  # member ifIndex -> attached aggregate ifIndex
+    uptime_ticks: int | None = None
+    sampled_at: float | None = None
+    traffic: dict[int, dict[str, float]] = field(default_factory=dict)
+
+    def interface_ids(self) -> dict[int, str]:
+        counts = Counter(info.name for info in self.interfaces.values() if info.name)
+        return {
+            index: f"if-name:{info.name}" if counts[info.name] == 1 else f"if-index:{index}"
+            for index, info in self.interfaces.items()
+        }
 
     def legacy_ports(self) -> dict[int, PortInfo]:
         return build_port_info(
@@ -99,6 +120,48 @@ class InterfaceInventory:
             {},
             {index: info.oper_status for index, info in self.interfaces.items() if info.oper_status is not None},
         ) or {}
+
+    def with_traffic(self, previous: InterfaceInventory | None) -> InterfaceInventory:
+        if previous is None or self.sampled_at is None or previous.sampled_at is None:
+            return self
+        if self.uptime_ticks is None or previous.uptime_ticks is None:
+            return self
+        elapsed = self.sampled_at - previous.sampled_at
+        uptime_delta = (self.uptime_ticks - previous.uptime_ticks) / 100
+        if elapsed <= 0 or uptime_delta <= 0 or abs(uptime_delta - elapsed) > max(2, elapsed * 0.05):
+            return self
+        traffic = {}
+        for index in self.interfaces.keys() & previous.interfaces.keys():
+            rates = _traffic_rates(previous.interfaces[index], self.interfaces[index], uptime_delta)
+            if rates:
+                traffic[index] = rates
+        return replace(self, traffic=traffic)
+
+
+def _traffic_rates(previous: InterfaceInfo, current: InterfaceInfo, seconds: float) -> dict[str, float]:
+    identity = (current.name, current.description, current.if_type)
+    if (
+        not (current.name or current.description)
+        or identity != (previous.name, previous.description, previous.if_type)
+        or previous.oper_status != 1 or current.oper_status != 1
+        or current.counter_discontinuity_ticks is None
+        or current.counter_discontinuity_ticks != previous.counter_discontinuity_ticks
+    ):
+        return {}
+    speed_bps = current.speed_mbps * 1_000_000 if current.speed_mbps and current.speed_mbps == previous.speed_mbps else None
+    rates = {}
+    for direction in ("rx", "tx"):
+        field = f"{direction}_octets"
+        before, after = getattr(previous, field), getattr(current, field)
+        if before is None or after is None or before > after:
+            continue
+        bps = (after - before) * 8 / seconds
+        if speed_bps and bps > speed_bps:
+            continue
+        rates[f"{direction}_bps"] = round(bps, 1)
+        if speed_bps:
+            rates[f"{direction}_utilization_pct"] = round(100 * bps / speed_bps, 2)
+    return rates
 
 
 @dataclass(frozen=True)
@@ -355,6 +418,9 @@ class SnmpClient:
             "description": OID_IF_DESCR, "if_type": OID_IF_TYPE, "admin_status": OID_IF_ADMIN_STATUS,
             "duplex": OID_IF_DUPLEX, "high": OID_IF_HIGH_SPEED, "low": OID_IF_SPEED,
             "bridge": OID_BASE_PORT_IFINDEX,
+            "rx_octets": OID_IF_HC_IN_OCTETS, "tx_octets": OID_IF_HC_OUT_OCTETS,
+            "discontinuity": OID_IF_COUNTER_DISCONTINUITY, "aggregation": OID_AGG_PORT_ATTACHED_ID,
+            "uptime": OID_SYS_UPTIME,
         }
         try:
             async with asyncio.timeout(WALK_DEADLINE):
@@ -371,6 +437,12 @@ class SnmpClient:
             key[0]: val for key, val in (columns.pop("bridge") or {}).items()
             if key[0] > 0 and isinstance(val, int) and val > 0
         }
+        aggregate_rows = columns.pop("aggregation")
+        aggregates = None if aggregate_rows is None else {
+            key[0]: val for key, val in aggregate_rows.items()
+            if key[0] > 0 and isinstance(val, int) and val > 0 and key[0] != val
+        }
+        uptime = _unsigned((columns.pop("uptime") or {}).get((0,)), 32)
         indices = sorted({key[0] for col in columns.values() if col for key in col if key[0] > 0})
         interfaces = {}
         for index in indices[:MAX_PORTS]:
@@ -381,8 +453,10 @@ class SnmpClient:
                 oper_status=_integer(row["oper_status"]),
                 duplex={1: "unknown", 2: "half", 3: "full"}.get(_integer(row["duplex"])),
                 speed_mbps=_speed_mbps(row["high"], row["low"]),
+                rx_octets=_unsigned(row["rx_octets"], 64), tx_octets=_unsigned(row["tx_octets"], 64),
+                counter_discontinuity_ticks=_unsigned(row["discontinuity"], 32),
             )
-        return InterfaceInventory(interfaces, bridge)
+        return InterfaceInventory(interfaces, bridge, aggregates, uptime, monotonic() if uptime is not None else None)
 
     async def lldp_neighbors(self, host: str, community: str) -> list[LldpNeighbor] | None:
         """Read LLDP neighbors with the complete (time mark, local port, remote index) key."""
@@ -587,3 +661,7 @@ def _value(val: Any) -> Any:
 
 def _integer(value: Any) -> int | None:
     return value if isinstance(value, int) else None
+
+
+def _unsigned(value: Any, bits: int) -> int | None:
+    return value if isinstance(value, int) and 0 <= value < 2**bits else None

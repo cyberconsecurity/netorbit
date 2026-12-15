@@ -794,10 +794,35 @@ const NO_TOPOLOGY_SOURCE = {
   fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
 };
 
+function noInterfaceMatches(iface, query) {
+  const fields = [iface.name, iface.alias, iface.description, iface.id, iface.if_index,
+    iface.port, ...(iface.bridge_ports || [])];
+  const text = fields.filter((v) => v != null).join(" ").toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
+function noInterfaceDetails(iface) {
+  const admin = { 1: "Admin up", 2: "Admin down", 3: "Admin testing" }[iface.admin_status];
+  const oper = { 1: "Link up", 2: "Link down", 3: "Testing", 4: "Link unknown", 5: "Dormant",
+    6: "Hardware absent", 7: "Lower layer down" }[iface.oper_status];
+  const fields = [`ifIndex ${iface.if_index}`, iface.description, iface.alias, admin, oper,
+    iface.speed_mbps ? noSpeedText(iface.speed_mbps) : "",
+    iface.duplex && iface.duplex !== "unknown" ? `${iface.duplex} duplex` : "",
+    iface.freshness === "stale" ? "Stale · last known" : ""];
+  for (const [direction, label] of [["rx", "Receive"], ["tx", "Transmit"]]) {
+    const rate = iface.traffic?.[`${direction}_bps`];
+    const utilization = iface.traffic?.[`${direction}_utilization_pct`];
+    if (rate != null) {
+      fields.push(`${label} ${rate.toLocaleString()} b/s${utilization == null ? "" : ` (${utilization}%)`}`);
+    }
+  }
+  return noEsc(fields.filter(Boolean).join(" · "));
+}
+
 function noPortEvidence(rows, all, showLocal = false) {
   const labels = {
     protocol_adjacency: "Protocol adjacency", physical_cabling: "Manually verified cabling",
-    mac_reachability: "MAC reachability", ip_reachability: "IP reachability",
+    mac_reachability: "MAC reachability", ip_reachability: "IP reachability", aggregate_membership: "Aggregate membership",
   };
   return rows.map((r) => {
     let label = labels[r.relationship_type] || "Connectivity unknown";
@@ -813,6 +838,7 @@ function noPortEvidence(rows, all, showLocal = false) {
     const context = [];
     if (c.fdb_id != null) context.push(`FDB ${c.fdb_id}`);
     if (c.vlan_id != null) context.push(`VLAN ${c.vlan_id}`);
+    if (c.parallel_interfaces > 1) context.push(`${c.parallel_interfaces} reported interfaces to peer`);
     for (const index of c.vlan_indices || []) context.push(index > 4094 ? `VLAN index ${index}` : `VLAN ${index}`);
     if (r.freshness === "stale") context.push("Stale · last known");
     if (r.observed_at) context.push(new Date(r.observed_at).toLocaleString());
@@ -2077,6 +2103,7 @@ class NetOrbitCard extends HTMLElement {
   .face button.pt.unk { background:#0f172a; color:#cbd5e1; border-color:rgba(148,163,184,.55); border-style:dashed; }
   .face button.pt.up { color:#0b1220; font-weight:700; }
   .face button.pt.sel { outline:2px solid #f8fafc; outline-offset:2px; }
+  .face button.pt[hidden] { display:none; }
   .face button.pt .ul { position:absolute; top:-2px; right:-1px; font-size:9px; color:#fbbf24; }
   .face .keys { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; font-size:11px; color:#94a3b8; }
   .face .keys i { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; margin-right:4px; }
@@ -3235,17 +3262,17 @@ class NetOrbitCard extends HTMLElement {
       link.kind === "node" ? `<a href="#" class="jump" data-key="${noEsc(link.key)}">${noEsc(n.managed_by)}</a> <span class="muted">on this map</span>` :
       noEsc(n.managed_by);
     const fields = Object.entries(n.fields || {}).map(([k, v]) => row(k, noEsc(v))).join("");
-    const what = n.kind === "hub" ? (NO_HUB_TYPE[n.hub_type] || "Hub") : "Device";
     const topology = this._hass?.states?.[n.entity]?.attributes;
+    const what = n.kind === "hub" ? ({ firewall: "Firewall", isp: "ISP" }[topology?.topology_role] || NO_HUB_TYPE[n.hub_type] || "Hub") : "Device";
     const hasPorts = netorbitHasPorts(n);
-    const portButton = hasPorts || topology?.relationship_evidence || topology?.topology_collections;
+    const portButton = hasPorts || topology?.interfaces?.length || topology?.relationship_evidence || topology?.topology_collections;
     const html =
       `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(what)} · <span style="color:${col(n.status)}">${(NO_STATUS[n.status] || NO_STATUS.unknown).label}</span>${n.sleepy ? " · allowed to sleep" : ""}</div>` +
       `<div class="kv">${row("DNS name", dns && dns !== n.label ? noEsc(dns) : "")}${row("IP", noEsc(n.ip))}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
       `<div class="sec">Connection</div><div class="kv">${row("Via", noEsc(via))}${n.port ? row("Reported port", noEsc(noPortText(n))) : ""}${n.kind === "device" ? row("Placed", noEsc(NO_PLACEMENT[n.placement] || n.placement || "")) : ""}</div>` +
       (managed || fields ? `<div class="sec">Fields</div><div class="kv">${row("Managed by", managed)}${fields}</div>` : "") +
       `<div class="sec">History</div><div class="kv">${row("First seen", n.first_seen ? noEsc(noRel(n.first_seen)) : "")}${row("Last seen", n.status === "online" ? "now" : noEsc(noRel(n.last_seen)))}${n.ip_changes ? row("IP changes", String(n.ip_changes)) : ""}</div>` +
-      `<div class="row">${admin ? `<button class="go ed">Edit</button>` : ""}${portButton ? `<button class="pv">${hasPorts ? "Ports" : "Port evidence"}</button>` : ""}${n.entity ? `<button class="info">More info</button>` : ""}<button class="x">Close</button></div>`;
+      `<div class="row">${admin ? `<button class="go ed">Edit</button>` : ""}${portButton ? `<button class="pv">${hasPorts ? "Ports" : topology?.interfaces?.length ? "Interfaces" : "Port evidence"}</button>` : ""}${n.entity ? `<button class="info">More info</button>` : ""}<button class="x">Close</button></div>`;
     const pop = this._openPop(html, ev, wrap, place, 320, 360);
     pop.classList.add("det");
     this._liveDetails = { key: n.key, ev };
@@ -3281,6 +3308,7 @@ class NetOrbitCard extends HTMLElement {
     // Read the current sensor attributes even when the layout signature hasn't changed.
     const topology = () => this._hass?.states?.[n.entity]?.attributes || {};
     const observations = () => topology().relationship_evidence || [];
+    const interfaces = () => topology().interfaces || [];
     const failure = () => {
       const failed = Object.entries(topology().topology_collections || {}).filter(([, v]) => v.status === "failed");
       return failed.length ? `<div class="muted">Last read failed · ${noEsc(failed.map(([s]) => NO_TOPOLOGY_SOURCE[s] || s).join(", "))}</div>` : "";
@@ -3308,8 +3336,11 @@ class NetOrbitCard extends HTMLElement {
       : `<div class="muted" style="margin-top:8px">${n.hub_type === "switch" && !topology().topology_collections
         ? "NetOrbit can't read this switch's ports. Turn on SNMP on the switch (read only) and in NetOrbit's settings, and they show here after the next scan."
         : "No port inventory available."}</div>`;
+    const count = interfaces().length;
+    const search = ports.length || count ? `<input class="iface-search" type="search" placeholder="Search ports and interfaces" aria-label="Search ports and interfaces">` : "";
+    const inventory = count ? `<details class="pinfo iface-list"><summary>Interfaces (${count})</summary><div class="iface-results"></div></details>` : "";
     const html = `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(NO_HUB_TYPE[n.hub_type] || "Hub")} · ${ports.length} port${ports.length === 1 ? "" : "s"}` +
-      ` · <span style="color:${col(n.status)}">${noEsc(noStatusLabel(n.status, this._model_ && this._model_.labels))}</span></div>${failure()}${body}${otherEvidence}` +
+      ` · <span style="color:${col(n.status)}">${noEsc(noStatusLabel(n.status, this._model_ && this._model_.labels))}</span></div>${failure()}${search}${body}${inventory}${otherEvidence}` +
       `<div class="row"><button class="det">Details</button><button class="x">Close</button></div>`;
     const pop = this._openPop(html, ev, wrap, place, many ? 440 : 300, 300);
     pop.classList.add("ports");
@@ -3319,7 +3350,29 @@ class NetOrbitCard extends HTMLElement {
     const q = (sel) => pop.querySelector(sel);
     q(".det").addEventListener("click", () => { this._highlight(null); this._detailsPopup(n, ev, wrap, place, hubs, all, col); });
     const info = q(".pinfo");
-    pop.querySelectorAll("button.pt").forEach((b) => b.addEventListener("click", () => {
+    const buttons = pop.querySelectorAll("button.pt");
+    const input = q(".iface-search");
+    const filter = (query) => {
+      const inventory = interfaces();
+      const matches = inventory.filter((iface) => noInterfaceMatches(iface, query));
+      const matchingPorts = new Set(matches.flatMap((iface) => iface.legacy_ports || []));
+      const portByNumber = new Map(ports.map((port) => [String(port.port), port]));
+      buttons.forEach((b) => { b.hidden = !matchingPorts.has(Number(b.dataset.p)) && !noInterfaceMatches(portByNumber.get(b.dataset.p), query); });
+      const results = q(".iface-results");
+      if (!count || !results) return;
+      results.innerHTML = matches.slice(0, 24).map((iface) => {
+        const rows = observations().filter((r) => r.context?.interface_id === iface.id && r.local_port == null);
+        return `<details><summary>${noEsc(iface.name || `Interface ${iface.if_index}`)}</summary>` +
+          `<div class="muted">${noInterfaceDetails(iface)}</div>${noPortEvidence(rows, all)}</details>`;
+      }).join("") + (matches.length > 24 ? `<div class="muted">Showing 24 of ${matches.length}. Search to narrow the list.</div>`
+        : !matches.length ? `<div class="muted">No matching interfaces.</div>` : "");
+      if (query.trim()) q(".iface-list").open = true;
+    };
+    if (search) {
+      input.addEventListener("input", () => filter(input.value));
+      filter("");
+    }
+    buttons.forEach((b) => b.addEventListener("click", () => {
       const port = ports.find((x) => String(x.port) === b.dataset.p);
       if (!port) return;
       pop.querySelectorAll("button.pt.sel").forEach((x) => x.classList.remove("sel"));
@@ -3335,12 +3388,14 @@ class NetOrbitCard extends HTMLElement {
       };
       const head = `<div class="t">Port ${noEsc(noPortTitle(port.port, port.name))}</div>` +
         `<div class="muted">${[port.state === "down" ? "Link down" : port.up === true ? "Link up" : "", port.speed ? noSpeedText(port.speed) : "", port.alias ? `"${noEsc(port.alias)}"` : ""].filter(Boolean).join(" · ")}</div>`;
+      const details = interfaces().filter((iface) => iface.legacy_ports?.includes(port.port))
+        .map((iface) => `<div class="muted">${noInterfaceDetails(iface)}</div>`).join("");
       let what;
       const rows = observations().filter((r) => r.local_port === port.port);
       if (port.targets.length) what = `<div class="muted">${port.uplink ? "Uplink in map layout" : "Associated map nodes"}</div>${port.targets.map(row).join("")}`;
       else if (port.macs && !rows.length) what = `<div class="muted">${port.macs} learned MAC address${port.macs === 1 ? "" : "es"}</div>`;
       else what = "";
-      info.innerHTML = head + what + (noPortEvidence(rows, all) || `<div class="muted">Connectivity unknown</div>`);
+      info.innerHTML = head + details + what + (noPortEvidence(rows, all) || `<div class="muted">Connectivity unknown</div>`);
       info.querySelectorAll(".mrow[data-k]").forEach((r) => r.addEventListener("click", () => {
         const t = all[r.dataset.k];
         if (!t) return;
