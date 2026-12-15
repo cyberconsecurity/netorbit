@@ -57,7 +57,13 @@
           "url": "HTTPS address",
           "token_id": "API token ID",
           "token_secret": "API token secret",
+          "ca_file": "Private CA certificate file",
+          "use_system_ca": "Use system trust",
           "remove": "Remove this cluster"
+        },
+        "data_description": {
+          "ca_file": "Enter the full path to a PEM CA certificate file under /config/netorbit/certs/. Leave this empty to keep the saved certificate path or use system trust for a new cluster.",
+          "use_system_ca": "Clear the saved private CA for this cluster and use Home Assistant's system trust."
         }
       },
       "taps": {
@@ -237,6 +243,10 @@
       "too_many_proxmox_clusters": "Configure up to four clusters.",
       "invalid_proxmox_url": "Enter an HTTPS origin with a hostname and optional port.",
       "invalid_proxmox_token": "Enter a Proxmox token ID in user@realm!token format and its token secret.",
+      "proxmox_ca_path": "Enter an absolute file path under /config/netorbit/certs/. Keep the certificate inside that folder.",
+      "proxmox_ca_missing": "The CA file could not be found. Copy it to /config/netorbit/certs/ and check its filename.",
+      "proxmox_ca_invalid": "Use a regular PEM file containing at least one CA certificate.",
+      "proxmox_ca_unreadable": "Home Assistant cannot read the CA file. Check that its account can read the file and access its directory.",
       "invalid_tap": "Check the TAP identifiers, port roles, directions and verification timestamps.",
       "invalid_zabbix_url": "Enter the HTTPS address of the Zabbix web interface with an optional installation path.",
       "invalid_zabbix_token": "Enter a Zabbix API token.",

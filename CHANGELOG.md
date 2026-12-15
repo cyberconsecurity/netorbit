@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.0rc3 · Proxmox private CA
+
+- Save an optional private CA certificate path for each Proxmox cluster. The collector uses a dedicated trust context for the configured CA and verifies the server certificate and hostname or IP.
+- Surface invalid, missing and unreadable CA files in cluster options. If a saved CA file becomes unusable, the collector reports a failed read for that cluster.
+
 ## 2026.12.0rc2 · Network Atlas
 
 - Draw Physical and TAP/Monitoring from normalized evidence, with interface labels, directional forwarding and copying, and separate capture cables.

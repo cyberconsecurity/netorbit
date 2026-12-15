@@ -6,7 +6,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from ipaddress import ip_interface
+from pathlib import Path
 import re
+import ssl
+import stat
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -33,9 +36,47 @@ class ProxmoxConnection:
     url: str
     token_id: str = field(repr=False)
     token_secret: str = field(repr=False)
+    ca_file: str | None = field(default=None, repr=False)
+    ssl_context: ssl.SSLContext | None = field(default=None, repr=False, compare=False)
 
 
-def proxmox_connection(url: str, token_id: str, token_secret: str) -> ProxmoxConnection:
+class ProxmoxCAError(ValueError):
+    """A custom CA could not be loaded safely."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def load_proxmox_ca(ca_file: str, config_dir: str) -> ssl.SSLContext:
+    """Load a private PEM trust store from the Home Assistant config directory."""
+    config = Path(config_dir)
+    directory = config / "netorbit" / "certs"
+    path = Path(ca_file)
+    outside = "Use an absolute path to a CA file under the Home Assistant config directory's netorbit/certs folder."
+    invalid = "Use a PEM file containing at least one CA certificate."
+    if not path.is_absolute() or not path.is_relative_to(directory) or ".." in path.parts:
+        raise ProxmoxCAError("proxmox_ca_path", outside)
+    try:
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(config.resolve() / "netorbit" / "certs"):
+            raise ProxmoxCAError("proxmox_ca_path", outside)
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            raise ProxmoxCAError("proxmox_ca_invalid", invalid)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=resolved)
+        if not context.get_ca_certs():
+            raise ProxmoxCAError("proxmox_ca_invalid", invalid)
+    except ssl.SSLError as err:
+        raise ProxmoxCAError("proxmox_ca_invalid", invalid) from err
+    except FileNotFoundError as err:
+        raise ProxmoxCAError("proxmox_ca_missing", "Copy the CA file to netorbit/certs and check its filename.") from err
+    except (OSError, RuntimeError) as err:
+        raise ProxmoxCAError("proxmox_ca_unreadable", "Check that Home Assistant can read the CA file and access its directory.") from err
+    return context
+
+
+def proxmox_connection(url: str, token_id: str, token_secret: str, ca_file: str | None = None) -> ProxmoxConnection:
     base = url.strip().rstrip("/")
     origin = urlsplit(base)
     if (
@@ -52,7 +93,11 @@ def proxmox_connection(url: str, token_id: str, token_secret: str) -> ProxmoxCon
         or any(char.isspace() or char == "=" for char in token_secret)
     ):
         raise ValueError("invalid_proxmox_token")
-    return ProxmoxConnection(base, token_id, token_secret)
+    if ca_file is not None:
+        if not isinstance(ca_file, str) or (ca_file and not ca_file.isprintable()):
+            raise ProxmoxCAError("proxmox_ca_path", "Enter the path to the CA file under netorbit/certs.")
+        ca_file = ca_file.strip() or None
+    return ProxmoxConnection(base, token_id, token_secret, ca_file)
 
 
 def valid_cluster_key(name: str) -> bool:
@@ -70,17 +115,20 @@ def proxmox_connections(value: Any) -> dict[str, ProxmoxConnection]:
         if not all(isinstance(part, str) for part in (url, token_id, token_secret)):
             continue
         try:
-            connections[name] = proxmox_connection(url, token_id, token_secret)
+            connections[name] = proxmox_connection(url, token_id, token_secret, config.get("ca_file"))
         except ValueError:
             continue
     return connections
 
 
 async def proxmox_get(session: aiohttp.ClientSession, connection: ProxmoxConnection, path: str) -> Any:
+    tls = connection.ssl_context if connection.ca_file else True
+    if tls is None:
+        raise ProxmoxCAError("proxmox_ca_unreadable", "Load the configured Proxmox CA before polling.")
     headers = {"Authorization": f"PVEAPIToken={connection.token_id}={connection.token_secret}"}
     async with session.get(
         f"{connection.url}/api2/json{path}", headers=headers, allow_redirects=False,
-        timeout=aiohttp.ClientTimeout(total=5), ssl=True,
+        timeout=aiohttp.ClientTimeout(total=5), ssl=tls,
     ) as response:
         if response.status != 200:
             return None

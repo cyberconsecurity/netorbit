@@ -136,7 +136,15 @@ from .fortinet import (
     parse_vdoms,
     valid_monitor_response,
 )
-from .proxmox import ProxmoxSnapshot, collect_proxmox, proxmox_connections, proxmox_get, proxmox_evidence
+from .proxmox import (
+    ProxmoxCAError,
+    ProxmoxSnapshot,
+    collect_proxmox,
+    load_proxmox_ca,
+    proxmox_connections,
+    proxmox_evidence,
+    proxmox_get,
+)
 from .tap import parse_taps, tap_evidence
 from .topology import (
     CollectionStatus, ObservationSnapshot, RelationshipEvidence, Topology,
@@ -756,8 +764,17 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         now = dt_util.utcnow().isoformat()
 
         async def collect(name, connection):
+            ca_failed = False
+            if connection.ca_file:
+                try:
+                    context = await self.hass.async_add_executor_job(load_proxmox_ca, connection.ca_file, self.hass.config.config_dir)
+                    connection = replace(connection, ssl_context=context)
+                except ProxmoxCAError as err:
+                    _LOGGER.warning("NetOrbit skipped a Proxmox collection. %s", err)
+                    ca_failed = True
+
             async def get(path):
-                return await proxmox_get(session, connection, path)
+                return None if ca_failed else await proxmox_get(session, connection, path)
 
             return await collect_proxmox(get, self._proxmox.get(name, ProxmoxSnapshot()), now)
 
@@ -1604,7 +1621,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if self.opts[CONF_FGT_HOST] and self.opts[CONF_FGT_TOKEN]:
             scopes["fortinet"] = digest(self.opts[CONF_FGT_HOST], *self.opts[CONF_FGT_VDOMS])
         for name, connection in proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS]).items():
-            scopes[f"proxmox:{name}"] = digest(connection.url)
+            scopes[f"proxmox:{name}"] = digest(connection.url, connection.ca_file) if connection.ca_file else digest(connection.url)
         if zabbix := self._zabbix_connection():
             scopes["zabbix"] = digest(zabbix.url)
         scopes.update({f"unifi_wireless:{entry_id}": "configured" for entry_id in self._unifi_wireless})

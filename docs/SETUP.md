@@ -101,6 +101,12 @@ With Network read NetOrbit also uses the FortiGate's ARP table, so a subnet on i
 
 On the next scan each FortiSwitch shows up as a hub under the FortiGate, or under the FortiSwitch it hangs off, with its devices on the ports the FortiGate saw them on. Tap one to see its ports. NetOrbit only sends GET requests to monitor endpoints (`switch-controller/managed-switch/status`, `switch-controller/detected-device`, and with Network read `system/interface`, `network/lldp/neighbors` and `network/arp`, or `system/arp` on older FortiOS), never logs the token, and leaves both the address and the token out of diagnostics.
 
+### Proxmox private CA
+
+When the cluster uses a private CA, place its PEM CA certificate or bundle under `/config/netorbit/certs/`. Restrict access to the files and grant the Home Assistant process read access. In **NetOrbit → Configure → Proxmox clusters**, enter the cluster identifier and the absolute CA file path. The collector uses that CA for the cluster and verifies the HTTPS hostname or IP address. Other clusters use their own configured CA or Home Assistant's system trust.
+
+Leave the CA path empty when editing a cluster to keep its saved path. Select **Use system trust** to clear it. See the [RC3 installation guide](ATLAS_RC3.md).
+
 ### Garland TAPs and capture connections
 
 Open **Garland TAPs and capture connections** in the NetOrbit integration options. Enter the port markings from the equipment and record each direction separately. Use a model guide, local configuration check or work record as the reference for the claimed forwarding and copying behavior. Use a timestamp with a time zone for each verified cable and for the TAP configuration.

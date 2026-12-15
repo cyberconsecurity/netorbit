@@ -55,7 +55,7 @@ from .const import (
 )
 from .fortinet import parse_vdoms
 from .history import DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS
-from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
+from .proxmox import MAX_CLUSTERS, ProxmoxCAError, load_proxmox_ca, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
 from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
 from . import manage
@@ -268,18 +268,29 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 token_secret = user_input.get("token_secret") or ""
                 if not token_secret and (url, token_id) == (old.get("url"), old.get("token_id")):
                     token_secret = old.get("token_secret", "")
+                ca_file = None if user_input.get("use_system_ca") else (
+                    (user_input.get("ca_file") or "").strip() or old.get("ca_file")
+                )
                 try:
-                    proxmox_connection(url, token_id, token_secret)
+                    connection = proxmox_connection(url, token_id, token_secret, ca_file)
+                    if connection.ca_file:
+                        await self.hass.async_add_executor_job(load_proxmox_ca, connection.ca_file, self.hass.config.config_dir)
+                except ProxmoxCAError as err:
+                    errors["ca_file"] = err.code
                 except ValueError as err:
                     errors["base"] = "invalid_proxmox_token" if str(err) == "invalid_proxmox_token" else "invalid_proxmox_url"
                 else:
                     connections[name] = {"url": url, "token_id": token_id, "token_secret": token_secret}
+                    if connection.ca_file:
+                        connections[name]["ca_file"] = connection.ca_file
                     return self._save()
         schema = vol.Schema({
             vol.Required("cluster", description={"suggested_value": (user_input or {}).get("cluster")}): str,
             vol.Optional("url"): str,
             vol.Optional("token_id"): str,
             vol.Optional("token_secret"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
+            vol.Optional("ca_file", description={"suggested_value": (user_input or {}).get("ca_file")}): str,
+            vol.Optional("use_system_ca", default=False): bool,
             vol.Optional("remove", default=False): bool,
         })
         return self.async_show_form(
