@@ -8,8 +8,15 @@ visual appearance and backward compatibility.
 
 ## Agent Responsibilities
 - ChatGPT: architecture, requirements and independent review.
-- Codex: implementation, testing and development commits.
+- Codex: development architecture, implementation, testing, remediation and development commits.
 - Project owner: scope and production deployment approval.
+
+## Continuous Development
+- [ATLAS_PLAN.md](ATLAS_PLAN.md) defines the approved scope through release candidate readiness. Resume from [ATLAS_STATUS.md](ATLAS_STATUS.md).
+- Routine implementation, architectural decisions, isolated development dependencies, testing, remediation, commits and development-branch pushes are approved. Continue through milestones without routine phase stops.
+- Execute milestones sequentially. After each meaningful milestone, run targeted tests, address defects, update status, commit and push. Run full regression at major integration boundaries and release validation.
+- Use synthetic fixtures when authorized live access is unavailable. Record unsupported capabilities and required live acceptance checks.
+- Stop only for a genuine blocker, authorization outside scope, usage or context limits, or release candidate readiness. Before a limit, checkpoint and push coherent validated work. Preserve uncommitted work and execution safeguards.
 
 ## Git and Deployment
 - Work exclusively on feature/network-atlas.
@@ -52,6 +59,8 @@ visual appearance and backward compatibility.
 - Never transmit private infrastructure data externally
   without explicit approval.
 - Do not modify live infrastructure during development.
+- Do not access live infrastructure without authorization, perform destructive operations, or place private infrastructure data in GitHub.
+- Release candidate preparation is approved. Production release publication and deployment require separate authorization.
 
 ## Execution Efficiency
 - Reuse established findings and existing code.
@@ -63,11 +72,4 @@ visual appearance and backward compatibility.
 - Run targeted tests and relevant regression tests.
 
 ## Completion Report
-Report only:
-- Changes implemented.
-- Files modified.
-- Tests executed and results.
-- Remaining risks, blockers or limitations.
-- Commit SHA and push status.
-
-Stop after completing the assigned task.
+Report the release candidate commit and package location, implemented capabilities, test results, known limitations, security findings and outstanding live acceptance requirements. For a checkpoint, report the commit and push status, remaining work and any blocker.
