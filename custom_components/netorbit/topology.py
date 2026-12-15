@@ -73,7 +73,7 @@ def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvi
     for i, row in enumerate(rows):
         if (
             row.classification == "confirmed" and row.remote_device is not None
-            and row.relationship_type in ("protocol_adjacency", "physical_cabling")
+            and row.relationship_type in ("protocol_adjacency", "physical_cabling", "monitor_cabling")
         ):
             # Compare protocol peers within a source. Compare manual and protocol records where
             # both identify a map node and are associated with the same port.

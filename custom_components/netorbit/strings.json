@@ -44,7 +44,8 @@
           "edit_device": "Edit, move or stop tracking a device",
           "review_new": "Review new devices",
           "settings": "Settings",
-          "proxmox": "Proxmox clusters"
+          "proxmox": "Proxmox clusters",
+          "taps": "Garland TAPs and capture connections"
         }
       },
       "proxmox": {
@@ -56,6 +57,13 @@
           "token_id": "API token ID",
           "token_secret": "API token secret",
           "remove": "Remove this cluster"
+        }
+      },
+      "taps": {
+        "title": "Garland TAPs and capture connections",
+        "description": "Enter the verified TAP records. Each record identifies the model, reference, network ports, monitor outputs and any verified cables. See the NetOrbit setup guide for the configuration format.",
+        "data": {
+          "garland_taps": "TAP records"
         }
       },
       "settings": {
@@ -218,6 +226,7 @@
       "too_many_proxmox_clusters": "Configure up to four clusters.",
       "invalid_proxmox_url": "Enter an HTTPS origin with a hostname and optional port.",
       "invalid_proxmox_token": "Enter a Proxmox token ID in user@realm!token format and its token secret.",
+      "invalid_tap": "Check the TAP identifiers, port roles, directions and verification timestamps.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },
     "abort": {

@@ -101,6 +101,32 @@ With Network read NetOrbit also uses the FortiGate's ARP table, so a subnet on i
 
 On the next scan each FortiSwitch shows up as a hub under the FortiGate, or under the FortiSwitch it hangs off, with its devices on the ports the FortiGate saw them on. Tap one to see its ports. NetOrbit only sends GET requests to monitor endpoints (`switch-controller/managed-switch/status`, `switch-controller/detected-device`, and with Network read `system/interface`, `network/lldp/neighbors` and `network/arp`, or `system/arp` on older FortiOS), never logs the token, and leaves both the address and the token out of diagnostics.
 
+### Garland TAPs and capture connections
+
+Open **Garland TAPs and capture connections** in the NetOrbit integration options. Enter the port markings from the equipment and record each direction separately. Use a model guide, local configuration check or work record as the reference for the claimed forwarding and copying behavior. Use a timestamp with a time zone for each verified cable and for the TAP configuration.
+
+```yaml
+- id: lab-tap
+  model: Example TAP
+  reference: Example local verification record
+  verified_at: "2026-01-01T12:00:00+00:00"
+  network_ports: [NET-A, NET-B]
+  monitor_ports: [MON-1]
+  forwarding:
+    - {from: NET-A, to: NET-B}
+    - {from: NET-B, to: NET-A}
+  copies:
+    - {from: NET-A, to: NET-B, output: MON-1}
+  cables:
+    - local_interface: MON-1
+      remote_device: example-corelight
+      remote_interface: capture0
+      tool: corelight
+      observed_at: "2026-01-01T12:00:00+00:00"
+```
+
+Use `netmon`, `corelight` or `other` for capture equipment. A cable record for a network port uses the same fields without `tool`. List monitor outputs in `aggregate_ports` only when their aggregation mode has been verified. You can record a known gap under `visibility_gaps` with `from`, `to` and `description`. For documented SNMP-capable equipment already added as a NetOrbit hub, set `management_device` to its `hub:` identifier to show telemetry for interfaces whose reported names match the port markings.
+
 ## 3. Finish the rest by hand (about a minute)
 
 Whatever NetOrbit couldn't work out, you can place yourself. Three ways, use whichever is quickest:

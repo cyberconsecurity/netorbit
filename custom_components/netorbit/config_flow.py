@@ -35,6 +35,7 @@ from .const import (
     CONF_SNMP_ENABLED,
     CONF_STALE_HOURS,
     CONF_SUBNET,
+    CONF_TAPS,
     DEFAULT_DISCOVERY_INTERVAL,
     DEFAULT_IGNORE_RANDOM_MAC,
     DEFAULT_MODE,
@@ -51,6 +52,7 @@ from .const import (
 )
 from .fortinet import parse_vdoms
 from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
+from .tap import parse_taps
 from . import manage
 from .coordinator import options_with_defaults
 from .logic import extract_addresses, normalize_mac, parse_subnets, validate_subnet
@@ -208,7 +210,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
         menu += ["paste_list", "add_hub", "edit_hub", "add_device", "edit_device"]
         if self._untracked_choices():
             menu.append("review_new")
-        menu += ["settings", "proxmox"]
+        menu += ["settings", "proxmox", "taps"]
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_proxmox(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -250,6 +252,23 @@ class NetOrbitOptionsFlow(OptionsFlow):
             step_id="proxmox", data_schema=schema, errors=errors,
             description_placeholders={"clusters": ", ".join(sorted(connections)) or "—"},
         )
+
+    async def async_step_taps(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors = {}
+        if user_input is not None:
+            try:
+                parse_taps(user_input[CONF_TAPS])
+            except ValueError:
+                errors[CONF_TAPS] = "invalid_tap"
+            else:
+                self.opts[CONF_TAPS] = user_input[CONF_TAPS]
+                return self._save()
+        schema = vol.Schema({
+            vol.Required(
+                CONF_TAPS, default=(user_input or {}).get(CONF_TAPS, self.opts[CONF_TAPS]),
+            ): sel.ObjectSelector(),
+        })
+        return self.async_show_form(step_id="taps", data_schema=schema, errors=errors)
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}

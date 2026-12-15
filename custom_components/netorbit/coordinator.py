@@ -38,6 +38,7 @@ from .const import (
     CONF_PREFER_DNS,
     CONF_SNMP_COMMUNITY,
     CONF_SNMP_ENABLED,
+    CONF_TAPS,
     CONF_STALE_HOURS,
     CONF_CONTROLLER_PRESENCE,
     CONF_EXTRA_SUBNETS,
@@ -129,6 +130,7 @@ from .fortinet import (
     valid_monitor_response,
 )
 from .proxmox import ProxmoxSnapshot, collect_proxmox, proxmox_connections, proxmox_get, proxmox_evidence
+from .tap import parse_taps, tap_evidence
 from .topology import (
     CollectionStatus, ObservationSnapshot, RelationshipEvidence, Topology,
     classify_conflicts, infer, macs_close, switch_ports, verified_cabling,
@@ -221,6 +223,7 @@ def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
     opts.setdefault(CONF_FGT_VERIFY, False)
     if not isinstance(opts.get(CONF_PROXMOX_CLUSTERS), dict):
         opts[CONF_PROXMOX_CLUSTERS] = {}
+    opts.setdefault(CONF_TAPS, [])
     try:
         opts[CONF_FGT_VDOMS] = parse_vdoms(opts.get(CONF_FGT_VDOMS) or [])
     except ValueError:
@@ -1756,6 +1759,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
         self._attach_unifi_wireless(nodes)
+        self._attach_taps(nodes)
         if self._proxmox:
             root = nodes[f"hub:{ROOT_HUB_ID}"]
             reachability: dict[str, list[dict[str, Any]]] = {}
@@ -1772,6 +1776,29 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 rows, statuses = proxmox_evidence(name, snapshot, reachability)
                 root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
                 root.topology_collections = {**(root.topology_collections or {}), **statuses}
+
+    def _attach_taps(self, nodes: dict[str, Node]) -> None:
+        try:
+            taps = parse_taps(self.opts[CONF_TAPS])
+        except ValueError:
+            return
+        root = nodes[f"hub:{ROOT_HUB_ID}"]
+        for tap in taps:
+            device = nodes.get(tap.management_device)
+            interfaces = device.interfaces if device and device.interfaces else []
+            reported = {}
+            for interface in interfaces:
+                if not interface["name"]:
+                    continue
+                reported.setdefault(interface["name"], []).append({
+                    key: interface[key] for key in ("id", "name", "if_index", "admin_status", "oper_status",
+                                                    "speed_mbps", "source", "observed_at", "freshness")
+                })
+            rows = tap_evidence(tap, nodes.keys(), reported)
+            root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
+            if root.topology_collections is None:
+                root.topology_collections = {}
+            root.topology_collections[f"tap:{tap.id}"] = asdict(CollectionStatus("success", tap.verified_at, tap.verified_at))
 
     def _refresh_unifi_wireless(self, now: datetime) -> None:
         snapshots = {}
