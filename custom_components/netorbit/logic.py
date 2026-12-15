@@ -34,7 +34,7 @@ _ICON_HINTS: list[tuple[tuple[str, ...], str]] = [
 
 def normalize_mac(mac: str | None) -> str | None:
     """Return a lowercase colon separated MAC, or None if it is not a MAC."""
-    if not mac:
+    if not isinstance(mac, str) or not mac:
         return None
     raw = re.sub(r"[^0-9a-fA-F]", "", mac).lower()
     if len(raw) != 12:

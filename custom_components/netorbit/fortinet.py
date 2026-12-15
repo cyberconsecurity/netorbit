@@ -248,9 +248,7 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             os_version=version or None,
             connected=str(sw.get("status") or "").lower() == "connected",
         )
-        for port in sw.get("ports") or []:
-            if not isinstance(port, dict):
-                continue
+        for port in _results(sw.get("ports")):
             local = _text(port.get("interface"))
             n = port_number(local)
             for prefix, reported in (
@@ -361,12 +359,12 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
             speed = row.get("speed")
             alias = str(row.get("alias") or "").strip().strip("()") or None
             ports[n] = {"name": str(name), "label": port_label(str(name)), "alias": alias,
-                        "speed": int(speed) if up and isinstance(speed, (int, float)) and speed > 0 else None, "up": up}
+                        "speed": int(speed) if up and type(speed) in (int, float) and 0 < speed <= 2**31 else None, "up": up}
             by_name[str(name)] = n
     neighbors: list[dict[str, Any]] = []
     for row in _results(lldp):
         local = _text(row.get("port_name"))
-        ip = next((a.get("address") for a in row.get("addresses") or [] if isinstance(a, dict) and a.get("type") == "ipv4"), None)
+        ip = next((a.get("address") for a in _results(row.get("addresses")) if a.get("type") == "ipv4"), None)
         chassis = _text(row.get("chassis_id"))
         neighbors.append({
             "port": by_name.get(local), "port_name": local, "system_name": _text(row.get("system_name")),

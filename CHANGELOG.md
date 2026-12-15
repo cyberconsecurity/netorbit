@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.12.0rc1 · Network Atlas
+
+### Added
+
+- Physical topology evidence with read-only SNMP interface inventory, LLDP adjacency, FDB and VLAN reachability, manually verified cabling, aggregate membership and link utilization.
+- FortiGate and FortiSwitch logical evidence, scoped routing, UniFi associations, Proxmox guest and host topology, Garland TAP and capture paths, and Zabbix monitoring.
+- Atlas views for the existing Home Assistant card, device and interface search, VLAN and subnet filters, and expandable evidence.
+- Private topology history and restart recovery, candidate path tracing, diagnostics, and redacted Home Assistant and MCP queries.
+
+### Validation status
+
+The candidate uses synthetic validation. Confirm source permissions, physical cabling, firmware compatibility, monitoring visibility and path behavior in an authorized live environment before deployment. See [the candidate checklist](docs/ATLAS_RC.md).
+
 ## 2026.11.7 (cyberconsecurity fork)
 
 ### Fixed

@@ -202,7 +202,7 @@ def unifi_wireless(hass: HomeAssistant, now: float) -> dict[str, list[UnifiAssoc
             if not client or not ap or raw.get("is_wired"):
                 continue
             seen = raw.get("last_seen")
-            if type(seen) not in (int, float) or not math.isfinite(seen):
+            if type(seen) not in (int, float) or (isinstance(seen, float) and not math.isfinite(seen)):
                 seen = None
             elif seen < now - UNIFI_CLIENT_FRESH or seen > now + 30:
                 continue

@@ -192,39 +192,41 @@ class AtlasHistory:
                 "identity": node["identity"], "evidence": evidence or None,
                 "interfaces": interfaces, "collections": collections or None,
             }
-        saved = self._bounded(reconciled)
+        saved = self._bounded(reconciled, previous)
         self.changes = [row for row in self.changes if _valid_stamp(row.get("observed_at"), oldest)]
-        if record_changes:
-            after = _facts(saved)
-            before = _facts(previous) if self.baseline else {}
-            if self.baseline:
-                for key in sorted(before.keys() | after.keys()):
-                    if before.get(key) == after.get(key):
-                        continue
-                    category, owner, _ = key
-                    self.changes.append({
-                        "category": category, "owner": owner, "observed_at": now.isoformat(),
-                        "action": "changed" if key in before and key in after else "added" if key in after else "removed",
-                        "before": before.get(key), "after": after.get(key),
-                    })
-            self.baseline = bool(saved)
+        if record_changes and self.baseline and saved != previous:
+            after, before = _facts(saved), _facts(previous)
+            for key in sorted(before.keys() | after.keys()):
+                if before.get(key) == after.get(key):
+                    continue
+                category, owner, _ = key
+                self.changes.append({
+                    "category": category, "owner": owner, "observed_at": now.isoformat(),
+                    "action": "changed" if key in before and key in after else "added" if key in after else "removed",
+                    "before": before.get(key), "after": after.get(key),
+                })
         self.changes = self.changes[-MAX_CHANGES:]
         if record_changes:
             self.nodes = saved
             self.scopes = scopes
+            self.baseline = bool(saved)
         return reconciled
 
     @staticmethod
-    def _bounded(current: dict[str, dict]) -> dict[str, dict]:
+    def _bounded(current: dict[str, dict], previous: dict[str, dict]) -> dict[str, dict]:
         saved = {}
         remaining = MAX_EVIDENCE
         for key, node in sorted(current.items())[:MAX_NODES]:
-            evidence = (node.get("evidence") or ())[:remaining]
+            evidence = (node.get("evidence") or [])[:remaining]
             remaining -= len(evidence)
-            saved[key] = {
-                "identity": _clean(node["identity"]), "interfaces": _clean(node.get("interfaces")),
-                "collections": _clean(node.get("collections")), "evidence": [_clean(row) for row in evidence],
-            }
+            raw = {**node, "evidence": evidence}
+            if previous.get(key) == raw:
+                saved[key] = previous[key]
+            else:
+                saved[key] = {
+                    "identity": _clean(node["identity"]), "interfaces": _clean(node.get("interfaces")),
+                    "collections": _clean(node.get("collections")), "evidence": [_clean(row) for row in evidence],
+                }
         return saved
 
     def payload(self) -> dict:

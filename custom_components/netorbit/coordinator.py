@@ -22,6 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import manage
+from .collector_http import bounded_json
 from .const import (
     CONF_ATLAS_RETENTION,
     CONF_AUTO_HUBS,
@@ -730,7 +731,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             resp.raise_for_status()
             if resp.status >= 300:
                 raise ValueError("FortiGate API returned a redirect")
-            return await resp.json(content_type=None)
+            return await bounded_json(resp) if "?" in path else await resp.json(content_type=None)
 
     def _clear_fortigate(self) -> None:
         for hub_id in self._forti_hubs.values():
@@ -794,7 +795,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         try:
             data = await self._fortigate_get(path)
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("NetOrbit: FortiGate endpoint %s failed: %s", path, type(err).__name__)
+            _LOGGER.debug("NetOrbit: FortiGate endpoint %s failed: %s", path.partition("?")[0], type(err).__name__)
             return None
         return data if valid_monitor_response(data, result_type) else None
 

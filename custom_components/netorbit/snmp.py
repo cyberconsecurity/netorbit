@@ -525,7 +525,7 @@ class SnmpClient:
                     if len(out) > MAX_TABLE:
                         return None
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("SNMP walk of %s %s failed: %s", host, base, err)
+            _LOGGER.debug("SNMP column %s failed: %s", base, type(err).__name__)
             return None
         return out
 
