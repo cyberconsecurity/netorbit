@@ -10,10 +10,11 @@
 | Phase 3 · Wireless and WAN evidence | Complete for synthetic validation | Local UniFi AP/SSID/VLAN association evidence, signal and link rates, and observed AP changes. Active default routes on configured WAN interfaces identify candidate next hops. Full regression: 357 Python passed, 7 skipped, 62 frontend passed. |
 | Phase 4 · Proxmox | Complete for synthetic validation | TLS-verified read-only cluster, host, bridge, bond and guest inventory. VM and LXC configuration, VLAN tags, stable placement, migration observations and scoped stale data. Full regression: 365 Python passed, 7 skipped, 62 frontend passed. |
 | Phase 5 · Garland TAP and monitoring | Complete for manual evidence | Separate verified inline and capture paths, model references, directionality, aggregation settings and visibility gaps. Reuses authorized SNMP inventory for matching port names. 24 targeted Python passed. |
-| Phase 6 · Zabbix 8.0 | Next | Add bounded, configurable read-only API polling and host/interface matching. |
-| Phases 7–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
+| Phase 6 · Zabbix 8.0 | Complete for synthetic validation | Bounded polling, independent status and metadata, host and interface matching, problems and deep links, and reported traffic, utilization, errors, discards and health. Full regression: 371 Python passed, 7 skipped, 62 frontend passed. |
+| Phase 7 · Visualization | Next | Add topology views, search, filters and evidence details to the NetOrbit card. |
+| Phases 8–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
 
-**Resume here.** Add Zabbix 8.0 monitoring evidence through documented read methods. Keep monitoring observations independent of forwarding topology and existing presence decisions.
+**Resume here.** Add the Atlas views and search to the Home Assistant card. Preserve the existing overview layouts, device counters and edit/navigation actions.
 
 **Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 
@@ -22,6 +23,8 @@
 **Proxmox usage and acceptance.** Configure one trusted HTTPS origin per cluster in NetOrbit options. Give the separate-privilege API token and backing user only the audit privileges needed to read its nodes and guests. The guest configuration poll rotates through up to 48 guests per discovery sweep. Live acceptance requires a trusted certificate, scoped permissions, representative bonds and VLAN-aware bridges, and a controlled migration checked against the Proxmox UI. Physical MAC correlation requires a matching SNMP or FortiSwitch reachability observation. [Proxmox API permissions](https://github.com/proxmox/pve-access-control) · [Proxmox container network fields](https://github.com/proxmox/pve-docs/blob/master/generated/pct.conf.5-opts.adoc)
 
 **Garland acceptance.** Verify the installed model, mode, cable endpoints, copied directions and NetMon/Corelight capture visibility with the operator. Confirm exact port-name mapping on devices that support SNMP. Garland lists REST guides by model, many behind vendor authentication. Model-specific REST discovery remains pending access to the relevant guide and authorization to validate against the installed equipment. [Garland installation and API guides](https://www.garlandtechnology.com/installation-guides-garland-technology)
+
+**Zabbix acceptance.** Verify scoped token access, monitored host identities, interface indexes, problem links and metric units on the deployed Zabbix 8.0 server. Zabbix collection limits surface as partial reads. Item coverage depends on the selected templates and supported item keys. The configured interval throttles polling at Home Assistant's existing update cadence. [Zabbix 8.0 API](https://www.zabbix.com/documentation/8.0/en/manual/api)
 
 **Phase 2 usage.** Open a hub's port or interface details to search by interface name, description, alias, bridge port or ifIndex. Assign an ISP or other manual role with the existing `Topology role` hub field. An ISP role describes the device's purpose and carries no upstream connectivity claim.
 

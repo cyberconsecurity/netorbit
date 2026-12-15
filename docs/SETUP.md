@@ -127,6 +127,12 @@ Open **Garland TAPs and capture connections** in the NetOrbit integration option
 
 Use `netmon`, `corelight` or `other` for capture equipment. A cable record for a network port uses the same fields without `tool`. List monitor outputs in `aggregate_ports` only when their aggregation mode has been verified. You can record a known gap under `visibility_gaps` with `from`, `to` and `description`. For documented SNMP-capable equipment already added as a NetOrbit hub, set `management_device` to its `hub:` identifier to show telemetry for interfaces whose reported names match the port markings.
 
+### Zabbix monitoring
+
+Open **Zabbix monitoring** in NetOrbit options. Use your Zabbix web interface's HTTPS address, including its installation path when applicable. Grant a dedicated token read access to the intended host groups and the `host.get`, `problem.get`, `trigger.get` and `item.get` methods.
+
+NetOrbit correlates configured Zabbix addresses, DNS names and inventory MACs against discovered devices. To confirm an identity explicitly, set a device's **Zabbix host ID** field to its numeric host ID. The polling interval sets a minimum time between reads. Reads run on the next Home Assistant update after that interval.
+
 ## 3. Finish the rest by hand (about a minute)
 
 Whatever NetOrbit couldn't work out, you can place yourself. Three ways, use whichever is quickest:

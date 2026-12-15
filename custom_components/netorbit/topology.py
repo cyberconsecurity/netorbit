@@ -31,7 +31,7 @@ class CollectionStatus:
 
 @dataclass
 class ObservationSnapshot(Generic[_T]):
-    """Keep the last complete result of a read, including successful empty results."""
+    """Keep the last accepted result of a read, including successful empty results."""
 
     data: _T | None = None
     status: CollectionStatus | None = None
@@ -43,9 +43,11 @@ class ObservationSnapshot(Generic[_T]):
         else:
             self.status = CollectionStatus("failed", now, self.status.last_success_at if self.status else None)
 
-    def with_result(self, data: _T | None, now: str) -> ObservationSnapshot[_T]:
+    def with_result(self, data: _T | None, now: str, *, partial: bool = False) -> ObservationSnapshot[_T]:
         result = ObservationSnapshot(self.data, self.status)
         result.update(data, now)
+        if partial and data is not None:
+            result.status = CollectionStatus("partial", now, now)
         return result
 
 

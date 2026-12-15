@@ -39,6 +39,7 @@ from .const import (
     CONF_SNMP_COMMUNITY,
     CONF_SNMP_ENABLED,
     CONF_TAPS,
+    CONF_ZABBIX,
     CONF_STALE_HOURS,
     CONF_CONTROLLER_PRESENCE,
     CONF_EXTRA_SUBNETS,
@@ -135,6 +136,7 @@ from .topology import (
     CollectionStatus, ObservationSnapshot, RelationshipEvidence, Topology,
     classify_conflicts, infer, macs_close, switch_ports, verified_cabling,
 )
+from .zabbix import ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_evidence, zabbix_get
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,6 +226,8 @@ def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
     if not isinstance(opts.get(CONF_PROXMOX_CLUSTERS), dict):
         opts[CONF_PROXMOX_CLUSTERS] = {}
     opts.setdefault(CONF_TAPS, [])
+    if not isinstance(opts.get(CONF_ZABBIX), dict):
+        opts[CONF_ZABBIX] = {}
     try:
         opts[CONF_FGT_VDOMS] = parse_vdoms(opts.get(CONF_FGT_VDOMS) or [])
     except ValueError:
@@ -281,6 +285,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
         self._forti_logical_reads: dict[tuple[str, str | None], ObservationSnapshot[list[dict[str, Any]]]] = {}
         self._proxmox: dict[str, ProxmoxSnapshot] = {}
+        self._zabbix = ZabbixSnapshot()
+        self._last_zabbix_poll: float | None = None
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
         self._forti_warned = False
@@ -339,6 +345,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         old_fgt_host = self.opts.get(CONF_FGT_HOST)
         old_fgt_vdoms = self.opts[CONF_FGT_VDOMS]
         old_proxmox = self.opts[CONF_PROXMOX_CLUSTERS]
+        old_zabbix = self.opts[CONF_ZABBIX]
         self.opts = options_with_defaults(entry)
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
@@ -356,6 +363,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if old_proxmox.get(name) == self.opts[CONF_PROXMOX_CLUSTERS].get(name)
             }
             self._force_sweep = True
+        if old_zabbix != self.opts[CONF_ZABBIX]:
+            self._zabbix = ZabbixSnapshot()
+            self._last_zabbix_poll = None
 
     def request_sweep(self, probe: bool = False) -> None:
         """Run a discovery sweep (and optionally an SNMP probe) on the next update."""
@@ -448,6 +458,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._controller_ap = client_access_points(self.hass)
         self._controller_ips = unifi_network(self.hass)[1]
         self._refresh_unifi_wireless(dt_util.utcnow())
+        if self.opts[CONF_ZABBIX]:
+            await self._read_zabbix()
         self._save()
         self._alive_keys = {k for k, _ in alive}
         data = self._build(now, self._alive_keys)
@@ -726,6 +738,34 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         results = await asyncio.gather(*(collect(name, connection) for name, connection in connections.items()))
         if connections == proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS]):
             self._proxmox = dict(zip(connections, results, strict=True))
+
+    def _zabbix_connection(self):
+        opts = self.opts[CONF_ZABBIX]
+        if not opts:
+            return None
+        try:
+            return zabbix_connection(opts.get("url"), opts.get("token"), opts.get("interval"))
+        except ValueError:
+            return None
+
+    async def _read_zabbix(self) -> None:
+        connection = self._zabbix_connection()
+        if connection is None:
+            return
+        tick = asyncio.get_running_loop().time()
+        if self._last_zabbix_poll is not None and tick - self._last_zabbix_poll < connection.interval:
+            return
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession  # noqa: PLC0415
+
+        session = async_get_clientsession(self.hass, verify_ssl=True)
+        self._last_zabbix_poll = tick
+
+        async def get(method, params):
+            return await zabbix_get(session, connection, method, params)
+
+        snapshot = await collect_zabbix(get, self._zabbix, dt_util.utcnow().isoformat())
+        if connection == self._zabbix_connection():
+            self._zabbix = snapshot
 
     async def _read_fortigate_endpoint(self, path: str, result_type: type) -> Any:
         try:
@@ -1760,6 +1800,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
         self._attach_unifi_wireless(nodes)
         self._attach_taps(nodes)
+        self._attach_zabbix(nodes)
         if self._proxmox:
             root = nodes[f"hub:{ROOT_HUB_ID}"]
             reachability: dict[str, list[dict[str, Any]]] = {}
@@ -1776,6 +1817,25 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 rows, statuses = proxmox_evidence(name, snapshot, reachability)
                 root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
                 root.topology_collections = {**(root.topology_collections or {}), **statuses}
+
+    def _attach_zabbix(self, nodes: dict[str, Node]) -> None:
+        connection = self._zabbix_connection()
+        if connection is None or self._zabbix.hosts.status is None:
+            return
+        identities = {
+            node.key: {
+                "ip": node.ip, "mac": node.mac, "dns": (node.fqdn, node.hostname),
+                "zabbix_host_id": node.fields.get("Zabbix host ID"),
+                "interfaces": node.interfaces or node.ports or [],
+            }
+            for node in nodes.values()
+        }
+        by_node, statuses = zabbix_evidence(connection, self._zabbix, identities, dt_util.utcnow())
+        root = nodes[f"hub:{ROOT_HUB_ID}"]
+        for key, evidence in by_node.items():
+            node = nodes.get(key, root)
+            node.relationship_evidence = [*(node.relationship_evidence or []), *(asdict(row) for row in evidence)]
+        root.topology_collections = {**(root.topology_collections or {}), **statuses}
 
     def _attach_taps(self, nodes: dict[str, Node]) -> None:
         try:

@@ -1,0 +1,105 @@
+"""Zabbix read-only polling, evidence matching and partial failure."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
+from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
+from custom_components.netorbit.zabbix import MAX_HOSTS, ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_get
+
+from .test_auto_and_tools import SW_MAC, _network
+from .test_integration import _entry, _node_states, _setup
+
+URL = "https://192.0.2.201/zabbix"
+TOKEN = "example-api-token"
+
+
+async def test_zabbix_request_limits_methods_and_redirects() -> None:
+    class Redirect:
+        async def __aenter__(self):
+            return SimpleNamespace(status=302)
+
+        async def __aexit__(self, *_args):
+            return None
+
+    def post(url, **kwargs):
+        assert url == URL + "/api_jsonrpc.php"
+        assert kwargs["json"]["method"] == "host.get"
+        assert kwargs["headers"]["Authorization"] == f"Bearer {TOKEN}"
+        assert kwargs["allow_redirects"] is False and kwargs["ssl"] is True
+        return Redirect()
+
+    client = SimpleNamespace(post=post)
+    conn = zabbix_connection(URL, TOKEN, 60)
+    assert await zabbix_get(client, conn, "host.get", {}) is None
+    with pytest.raises(ValueError):
+        await zabbix_get(client, conn, "host.update", {})
+    with pytest.raises(ValueError):
+        zabbix_connection("http://192.0.2.201/zabbix", TOKEN, 60)
+
+
+async def test_zabbix_truncation_is_partial_not_empty() -> None:
+    async def get(method, _params):
+        return [{"hostid": str(n)} for n in range(1, MAX_HOSTS + 2)] if method == "host.get" else []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), "2026-01-01T00:00:00+00:00")
+    assert len(snapshot.hosts.data) == MAX_HOSTS
+    assert snapshot.hosts.status.status == snapshot.items.status.status == "partial"
+    assert snapshot.problems.data == [] and snapshot.problems.status.status == "success"
+
+
+async def test_monitoring_matches_without_changing_presence_and_keeps_failed_problems(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    fake_net.interfaces["192.0.2.2"] = InterfaceInventory({12: InterfaceInfo(name="eth12", oper_status=1)}, {1: 12})
+    config = {"url": URL, "token": TOKEN, "interval": 60}
+    entry = _entry("auto", zabbix=config)
+    clock = str(int(datetime.now(UTC).timestamp()))
+    host = {"hostid": "101", "host": "synthetic", "status": "0", "inventory": {"macaddress_a": SW_MAC}, "interfaces": [
+        {"interfaceid": "61", "ip": "192.0.2.2", "useip": "1", "available": "2", "type": "2"},
+    ]}
+    item = {"hostid": "101", "lastclock": clock, "value_type": "3", "state": "0", "units": "bps"}
+    payloads = {
+        "host.get": [host],
+        "problem.get": [{"eventid": "91", "objectid": "98", "clock": clock, "name": "Example down", "severity": "4"}],
+        "trigger.get": [{"triggerid": "98", "hosts": [{"hostid": "101"}]}],
+        "item.get": [
+            {**item, "itemid": "51", "key_": "net.if.in[ifHCInOctets.12]", "lastvalue": "225000000"},
+            {**item, "itemid": "52", "key_": "net.if.speed[ifHighSpeed.12]", "lastvalue": "1000000000"},
+        ],
+    }
+
+    async def get(_session, _config, method, _params):
+        return payloads[method]
+
+    def row(kind):
+        return next(r for r in _node_states(hass)["core-switch"].attributes["relationship_evidence"]
+                    if r["relationship_type"] == kind)
+
+    with patch("custom_components.netorbit.coordinator.zabbix_get", side_effect=get) as called:
+        await _setup(hass, entry)
+        monitored = row("monitoring_host")
+        assert monitored["context"]["interfaces"][0]["availability"] == "unavailable"
+        assert _node_states(hass)["core-switch"].state == "online"
+        before = row("monitoring_problem")
+        assert before["context"]["severity"] == 4 and before["context"]["url"].endswith("triggerid=98&eventid=91")
+        metric = row("monitoring_metric")
+        assert metric["local_interface"] == "eth12" and metric["context"]["utilization_pct"] == 22.5
+        assert TOKEN not in str(await async_get_config_entry_diagnostics(hass, entry))
+
+        count = called.call_count
+        await entry.runtime_data.async_refresh()
+        assert called.call_count == count
+        payloads["problem.get"] = None
+        entry.runtime_data._last_zabbix_poll = None
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert row("monitoring_problem") == {**before, "freshness": "stale"}
+        status = _node_states(hass)["Router"].attributes["topology_collections"]
+        assert status["zabbix_hosts"]["status"] == "success" and status["zabbix_problems"]["status"] == "failed"

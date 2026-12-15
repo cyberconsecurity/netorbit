@@ -6,13 +6,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from ipaddress import ip_interface
-import json
 import re
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import aiohttp
 
+from .collector_http import bounded_json
 from .logic import normalize_mac
 from .topology import CollectionStatus, ObservationSnapshot, RelationshipEvidence
 
@@ -21,7 +21,6 @@ MAX_HOSTS = 32
 MAX_GUESTS = 512
 GUEST_CONFIG_BATCH = 48
 MAX_INTERFACES = 256
-MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 POLL_DEADLINE = 15
 _KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}")
 _NIC = re.compile(r"net[0-9]{1,3}")
@@ -85,12 +84,7 @@ async def proxmox_get(session: aiohttp.ClientSession, connection: ProxmoxConnect
     ) as response:
         if response.status != 200:
             return None
-        contents = bytearray()
-        async for block in response.content.iter_chunked(64 * 1024):
-            contents.extend(block)
-            if len(contents) > MAX_RESPONSE_BYTES:
-                return None
-        envelope = json.loads(contents)
+        envelope = await bounded_json(response)
         return envelope.get("data") if isinstance(envelope, dict) else None
 
 

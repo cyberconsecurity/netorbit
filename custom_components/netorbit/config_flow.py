@@ -36,6 +36,7 @@ from .const import (
     CONF_STALE_HOURS,
     CONF_SUBNET,
     CONF_TAPS,
+    CONF_ZABBIX,
     DEFAULT_DISCOVERY_INTERVAL,
     DEFAULT_IGNORE_RANDOM_MAC,
     DEFAULT_MODE,
@@ -53,6 +54,7 @@ from .const import (
 from .fortinet import parse_vdoms
 from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
+from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
 from . import manage
 from .coordinator import options_with_defaults
 from .logic import extract_addresses, normalize_mac, parse_subnets, validate_subnet
@@ -210,7 +212,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
         menu += ["paste_list", "add_hub", "edit_hub", "add_device", "edit_device"]
         if self._untracked_choices():
             menu.append("review_new")
-        menu += ["settings", "proxmox", "taps"]
+        menu += ["settings", "proxmox", "taps", "zabbix"]
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_proxmox(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -269,6 +271,32 @@ class NetOrbitOptionsFlow(OptionsFlow):
             ): sel.ObjectSelector(),
         })
         return self.async_show_form(step_id="taps", data_schema=schema, errors=errors)
+
+    async def async_step_zabbix(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        old = self.opts[CONF_ZABBIX]
+        errors = {}
+        if user_input is not None:
+            url = (user_input.get("url") or "").strip().rstrip("/")
+            if not url:
+                self.opts[CONF_ZABBIX] = {}
+                return self._save()
+            token = (user_input.get("token") or "").strip()
+            if not token and url == old.get("url"):
+                token = old.get("token", "")
+            interval = int(user_input["interval"])
+            try:
+                connection = zabbix_connection(url, token, interval)
+            except ValueError as err:
+                errors["base"] = str(err) if str(err) in {"invalid_zabbix_token", "invalid_zabbix_interval"} else "invalid_zabbix_url"
+            else:
+                self.opts[CONF_ZABBIX] = {"url": connection.url, "token": connection.token, "interval": connection.interval}
+                return self._save()
+        schema = vol.Schema({
+            vol.Optional("url", description={"suggested_value": (user_input or {}).get("url") or old.get("url")}): str,
+            vol.Optional("token"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
+            vol.Required("interval", default=old.get("interval", DEFAULT_POLL_SECONDS)): _int_box(MIN_POLL_SECONDS, MAX_POLL_SECONDS, "s"),
+        })
+        return self.async_show_form(step_id="zabbix", data_schema=schema, errors=errors)
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}

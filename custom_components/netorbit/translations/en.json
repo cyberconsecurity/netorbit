@@ -45,7 +45,8 @@
           "review_new": "Review new devices",
           "settings": "Settings",
           "proxmox": "Proxmox clusters",
-          "taps": "Garland TAPs and capture connections"
+          "taps": "Garland TAPs and capture connections",
+          "zabbix": "Zabbix monitoring"
         }
       },
       "proxmox": {
@@ -64,6 +65,15 @@
         "description": "Enter the verified TAP records. Each record identifies the model, reference, network ports, monitor outputs and any verified cables. See the NetOrbit setup guide for the configuration format.",
         "data": {
           "garland_taps": "TAP records"
+        }
+      },
+      "zabbix": {
+        "title": "Zabbix monitoring",
+        "description": "Use a read-only API token scoped to the host groups you want to display. Leave the address empty to disable Zabbix.",
+        "data": {
+          "url": "Zabbix web interface address (HTTPS)",
+          "token": "Zabbix API token",
+          "interval": "Minimum polling interval"
         }
       },
       "settings": {
@@ -227,6 +237,9 @@
       "invalid_proxmox_url": "Enter an HTTPS origin with a hostname and optional port.",
       "invalid_proxmox_token": "Enter a Proxmox token ID in user@realm!token format and its token secret.",
       "invalid_tap": "Check the TAP identifiers, port roles, directions and verification timestamps.",
+      "invalid_zabbix_url": "Enter the HTTPS address of the Zabbix web interface with an optional installation path.",
+      "invalid_zabbix_token": "Enter a Zabbix API token.",
+      "invalid_zabbix_interval": "Enter a polling interval between 30 and 3600 seconds.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },
     "abort": {
