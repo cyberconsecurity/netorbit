@@ -12,10 +12,11 @@
 | Phase 5 · Garland TAP and monitoring | Complete for manual evidence | Separate verified inline and capture paths, model references, directionality, aggregation settings and visibility gaps. Reuses authorized SNMP inventory for matching port names. 24 targeted Python passed. |
 | Phase 6 · Zabbix 8.0 | Complete for synthetic validation | Bounded polling, independent status and metadata, host and interface matching, problems and deep links, and reported traffic, utilization, errors, discards and health. Full regression: 371 Python passed, 7 skipped, 62 frontend passed. |
 | Phase 7 · Visualization | Complete | Eight Atlas views, interface and device search, VLAN and subnet filters, expandable records, port navigation, and non-tree evidence overlays. 63 frontend tests passed. Chromium verified view selection, search, expanded evidence, port navigation and mobile width. |
-| Phase 8 · Lifecycle | Next | Persist bounded, private last-known topology, source freshness and change history. |
-| Phases 9–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
+| Phase 8 · Lifecycle | Complete | Versioned private storage, restart recovery, configurable retention, bounded change history and reconciliation of partial, failed and successful empty reads. Full regression: 373 Python passed, 7 skipped, 63 frontend passed. |
+| Phase 9 · Path tracing | Next | Build deterministic candidate paths and dependencies from local evidence. |
+| Phases 10–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
 
-**Resume here.** Add private, versioned local topology storage and history with bounded retention and deterministic reconciliation. Preserve the existing seen-device store and confirm restore behavior across restart.
+**Resume here.** Add bounded, read-only path tracing over collected evidence. Keep unknown forwarding, protocol adjacency, capture copies and policy reachability distinct.
 
 **Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 
@@ -29,4 +30,6 @@
 
 **Phase 2 usage.** Open a hub's port or interface details to search by interface name, description, alias, bridge port or ifIndex. Assign an ISP or other manual role with the existing `Topology role` hub field. An ISP role describes the device's purpose and carries no upstream connectivity claim.
 
-**Known limits.** Last-known evidence resets on restart. Live acceptance requires authorized reads from representative devices and comparison against verified cabling, including switches with missing MIB columns, aggregate members and multiple peers. The SNMP collector supports the original LLDP-MIB tables. Utilization requires consecutive continuous high-capacity counters and a reported interface speed. The mDNS regression used an isolated loopback port. [LLDP-MIB](https://mibs.librenms.org/mib/LLDP-MIB/) · [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863.html) · [Ethernet-Like MIB](https://www.rfc-editor.org/rfc/rfc3635.html) · [IEEE8023-LAG-MIB](https://mibs.librenms.org/mib/IEEE8023-LAG-MIB/)
+**Lifecycle.** The Atlas uses a separate private Home Assistant store with a four MiB cap. Settings control the retention of cached observations and changes. Restored evidence remains stale until a collector refreshes it. Captured operating rates still need two continuous readings after restart.
+
+**Known limits.** Live acceptance requires authorized reads from representative devices and comparison against verified cabling, including switches with missing MIB columns, aggregate members and multiple peers. The SNMP collector supports the original LLDP-MIB tables. Utilization requires consecutive continuous high-capacity counters and a reported interface speed. The mDNS regression used an isolated loopback port. [LLDP-MIB](https://mibs.librenms.org/mib/LLDP-MIB/) · [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863.html) · [Ethernet-Like MIB](https://www.rfc-editor.org/rfc/rfc3635.html) · [IEEE8023-LAG-MIB](https://mibs.librenms.org/mib/IEEE8023-LAG-MIB/)

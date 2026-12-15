@@ -472,7 +472,9 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert next(r for r in attrs()["relationship_evidence"] if r["source"] == active["source"]) == {
             **active, "freshness": "stale",
         }
-        assert all(r["relationship_type"] != "wan_next_hop" for r in attrs()["relationship_evidence"])
+        assert next(r for r in attrs()["relationship_evidence"] if r["relationship_type"] == "wan_next_hop") == {
+            **wan, "freshness": "stale",
+        }
         assert attrs()["topology_collections"]["fortigate_zones:lab"]["status"] == "success"
         assert all(r["relationship_type"] != "zone_membership" for r in attrs()["relationship_evidence"])
 

@@ -861,7 +861,7 @@ function netorbitAtlasRows(entities, view, filters = {}, friendlyName = () => nu
       }
     }
     for (const [source, observation] of Object.entries(a.topology_collections || {})) {
-      if (["failed", "partial"].includes(observation.status)) failures.set(source, observation.status);
+      if (["failed", "partial", "stale"].includes(observation.status)) failures.set(source, observation.status);
     }
     for (const row of a.relationship_evidence || []) {
       if (!includes(row)) continue;

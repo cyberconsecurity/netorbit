@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 import ipaddress
 import logging
 import socket
@@ -22,6 +23,7 @@ from homeassistant.util import dt as dt_util
 
 from . import manage
 from .const import (
+    CONF_ATLAS_RETENTION,
     CONF_AUTO_HUBS,
     CONF_CHECK_INTERNET,
     CONF_DEVICES,
@@ -85,6 +87,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .detect import NETWORK_VENDORS, Evidence, classify, pretty_vendor
+from .history import AtlasHistory, DEFAULT_RETENTION_DAYS, HISTORY_VERSION, MAX_RETENTION_DAYS
 from .logic import (
     compute_status,
     fallback_name,
@@ -203,6 +206,7 @@ class NetOrbitData:
     suggested_hubs: list[dict[str, Any]] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
     last_scan: str | None = None
+    topology_changes: list[dict[str, Any]] = field(default_factory=list)
 
 
 def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
@@ -212,6 +216,8 @@ def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
     opts.setdefault(CONF_PING_INTERVAL, DEFAULT_PING_INTERVAL)
     opts.setdefault(CONF_DISCOVERY_INTERVAL, DEFAULT_DISCOVERY_INTERVAL)
     opts.setdefault(CONF_STALE_HOURS, DEFAULT_STALE_HOURS)
+    retention = opts.get(CONF_ATLAS_RETENTION)
+    opts[CONF_ATLAS_RETENTION] = retention if type(retention) is int and 1 <= retention <= MAX_RETENTION_DAYS else DEFAULT_RETENTION_DAYS
     opts.setdefault(CONF_IGNORE_RANDOM_MAC, DEFAULT_IGNORE_RANDOM_MAC)
     opts.setdefault(CONF_AUTO_HUBS, DEFAULT_AUTO_HUBS)
     opts.setdefault(CONF_SNMP_ENABLED, DEFAULT_SNMP_ENABLED)
@@ -261,6 +267,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         )
         self.subnet: str = entry.data[CONF_SUBNET]
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._atlas_store: Store[dict[str, Any]] = Store(
+            hass, HISTORY_VERSION, f"{DOMAIN}.{entry.entry_id}.atlas", private=True, atomic_writes=True,
+        )
+        self._atlas = AtlasHistory()
+        self._atlas_checkpoint: datetime | None = None
         self._seen: dict[str, dict[str, Any]] = {}
         self._initialized = False
         self._last_sweep: datetime | None = None
@@ -322,6 +333,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         # The hub tree from the last sweep, so the map looks the same after a restart while the
         # first sweep is still running.
         self._topology = Topology(hub_parent=dict(data.get("hub_parent") or {}))
+        self._atlas = AtlasHistory.load(await self._atlas_store.async_load())
         self._privileged = await self._detect_privileges()
 
     async def _detect_privileges(self) -> bool | None:
@@ -346,13 +358,17 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         old_fgt_vdoms = self.opts[CONF_FGT_VDOMS]
         old_proxmox = self.opts[CONF_PROXMOX_CLUSTERS]
         old_zabbix = self.opts[CONF_ZABBIX]
+        old_fgt_token = self.opts[CONF_FGT_TOKEN]
         self.opts = options_with_defaults(entry)
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
             self._force_probe = True
             self._force_sweep = True
-        if old_fgt_host != self.opts[CONF_FGT_HOST] or not self.opts[CONF_FGT_TOKEN]:
+            self._atlas.scopes.pop("snmp", None)
+        if old_fgt_host != self.opts[CONF_FGT_HOST] or old_fgt_token != self.opts[CONF_FGT_TOKEN] or not self.opts[CONF_FGT_TOKEN]:
             self._clear_fortigate()
+            if self.opts[CONF_FGT_HOST] and self.opts[CONF_FGT_TOKEN]:
+                self._force_sweep = True
         elif old_fgt_vdoms != self.opts[CONF_FGT_VDOMS]:
             scopes = self.opts[CONF_FGT_VDOMS] or [None]
             self._forti_logical_reads = {key: snap for key, snap in self._forti_logical_reads.items() if key[1] in scopes}
@@ -366,6 +382,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if old_zabbix != self.opts[CONF_ZABBIX]:
             self._zabbix = ZabbixSnapshot()
             self._last_zabbix_poll = None
+            self._atlas.scopes.pop("zabbix", None)
+        if old_fgt_token != self.opts[CONF_FGT_TOKEN]:
+            self._atlas.scopes.pop("fortinet", None)
+        for name in old_proxmox.keys() | self.opts[CONF_PROXMOX_CLUSTERS].keys():
+            if old_proxmox.get(name) != self.opts[CONF_PROXMOX_CLUSTERS].get(name):
+                self._atlas.scopes.pop(f"proxmox:{name}", None)
 
     def request_sweep(self, probe: bool = False) -> None:
         """Run a discovery sweep (and optionally an SNMP probe) on the next update."""
@@ -382,6 +404,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """Write what NetOrbit knows right away on unload, so a reload starts from it."""
         await super().async_shutdown()
         await self._store.async_save(self._stored())
+        await self._atlas_store.async_save(self._atlas.payload())
 
     # ----- scan progress ---------------------------------------------------------
 
@@ -1513,6 +1536,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 status=status, last_seen=self._internet_changed if self._internet_up else None,
                 source=INTERNET_KEY,
             )
+        self._update_atlas_history(nodes, now)
 
         new_devices = []
         if self.opts[CONF_MODE] != MODE_AUTO:
@@ -1537,7 +1561,43 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         return NetOrbitData(
             nodes=nodes, new_devices=new_devices, suggested_hubs=suggestions, sources=sorted(sources),
             last_scan=self._last_sweep.isoformat() if self._last_sweep else None,
+            topology_changes=self._atlas.changes[-100:],
         )
+
+    def _update_atlas_history(self, nodes: dict[str, Node], now: datetime) -> None:
+        def digest(*parts: str) -> str:
+            return sha256("\0".join(parts).encode()).hexdigest()
+
+        scopes = {"snmp": "enabled"} if self.opts[CONF_SNMP_ENABLED] else {}
+        if self.opts[CONF_FGT_HOST] and self.opts[CONF_FGT_TOKEN]:
+            scopes["fortinet"] = digest(self.opts[CONF_FGT_HOST], *self.opts[CONF_FGT_VDOMS])
+        for name, connection in proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS]).items():
+            scopes[f"proxmox:{name}"] = digest(connection.url)
+        if zabbix := self._zabbix_connection():
+            scopes["zabbix"] = digest(zabbix.url)
+        scopes.update({f"unifi_wireless:{entry_id}": "configured" for entry_id in self._unifi_wireless})
+        current = {
+            key: {
+                "identity": {field: getattr(node, field) for field in (
+                    "kind", "name", "ip", "mac", "link", "status", "topology_role",
+                )},
+                "evidence": node.relationship_evidence, "interfaces": node.interfaces, "collections": node.topology_collections,
+            }
+            for key, node in nodes.items()
+        }
+        record = not self.defer_sweep or self._last_sweep is not None
+        result = self._atlas.reconcile(
+            current, scopes, now, self.opts[CONF_ATLAS_RETENTION], f"hub:{ROOT_HUB_ID}",
+            record_changes=record,
+        )
+        for key, item in result.items():
+            node = nodes[key]
+            node.relationship_evidence = item["evidence"]
+            node.interfaces = item["interfaces"]
+            node.topology_collections = item["collections"]
+        if record and (self._atlas_checkpoint is None or (now - self._atlas_checkpoint).total_seconds() >= 60):
+            self._atlas_checkpoint = now
+            self._atlas_store.async_delay_save(self._atlas.payload, 10)
 
     def _attach_ports(self, nodes: dict[str, Node]) -> None:
         """Keep the port view and the layout's legacy node-to-port associations."""

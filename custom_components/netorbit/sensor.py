@@ -148,7 +148,7 @@ class NetOrbitSummarySensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity
     _attr_icon = "mdi:orbit"
     _attr_native_unit_of_measurement = "devices"
     # Scan progress is only interesting while it happens; keep it out of the history database.
-    _unrecorded_attributes = frozenset({"scanning", "scan_phase", "scan_progress", "found"})
+    _unrecorded_attributes = frozenset({"scanning", "scan_phase", "scan_progress", "found", "topology_changes"})
 
     def __init__(self, coordinator: NetOrbitCoordinator) -> None:
         super().__init__(coordinator)
@@ -192,6 +192,7 @@ class NetOrbitSummarySensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity
             "sources": data.sources if data else [],
             "group_by_type": opts.get("group_by_type", True),
             "last_scan": data.last_scan if data else None,
+            "topology_changes": data.topology_changes if data else [],
             "scanning": scan["scanning"],
             "scan_phase": scan["phase"],
             "scan_progress": scan["progress"],

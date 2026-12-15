@@ -12,6 +12,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector as sel
 
 from .const import (
+    CONF_ATLAS_RETENTION,
     CONF_AUTO_HUBS,
     CONF_CHECK_INTERNET,
     CONF_DEVICES,
@@ -52,6 +53,7 @@ from .const import (
     ROOT_HUB_ID,
 )
 from .fortinet import parse_vdoms
+from .history import DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS
 from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
 from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
@@ -333,6 +335,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                     CONF_FGT_TOKEN: (user_input.get(CONF_FGT_TOKEN) or "").strip() or (self.opts.get(CONF_FGT_TOKEN) if (user_input.get(CONF_FGT_HOST) or "").strip() else ""),
                     CONF_FGT_VERIFY: bool(user_input.get(CONF_FGT_VERIFY, False)),
                     CONF_FGT_VDOMS: vdoms,
+                    CONF_ATLAS_RETENTION: int(user_input.get(CONF_ATLAS_RETENTION, self.opts[CONF_ATLAS_RETENTION])),
                 }
             )
             return self._save()
@@ -343,6 +346,9 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 vol.Required(CONF_PING_INTERVAL, default=o[CONF_PING_INTERVAL]): _int_box(MIN_PING_INTERVAL, 3600, "s"),
                 vol.Required(CONF_DISCOVERY_INTERVAL, default=o[CONF_DISCOVERY_INTERVAL]): _int_box(60, 86400, "s"),
                 vol.Required(CONF_STALE_HOURS, default=o[CONF_STALE_HOURS]): _int_box(1, 720, "h"),
+                vol.Required(
+                    CONF_ATLAS_RETENTION, default=o.get(CONF_ATLAS_RETENTION, DEFAULT_RETENTION_DAYS),
+                ): _int_box(1, MAX_RETENTION_DAYS, "d"),
                 vol.Required(CONF_IGNORE_RANDOM_MAC, default=o[CONF_IGNORE_RANDOM_MAC]): bool,
                 vol.Required(CONF_AUTO_HUBS, default=o[CONF_AUTO_HUBS]): bool,
                 vol.Required(CONF_GROUP_BY_TYPE, default=o[CONF_GROUP_BY_TYPE]): bool,

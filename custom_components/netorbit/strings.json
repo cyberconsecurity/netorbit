@@ -83,6 +83,7 @@
           "ping_interval": "Ping interval",
           "discovery_interval": "Discovery scan interval",
           "stale_hours": "Mark as not seen after",
+          "atlas_retention_days": "Atlas history retention",
           "ignore_random_mac": "Ignore randomized (private) MAC addresses",
           "auto_hubs": "Add hubs automatically when NetOrbit is sure",
           "group_by_type": "Group devices by type when the layout is unknown",

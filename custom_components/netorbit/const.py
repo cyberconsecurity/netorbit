@@ -22,6 +22,7 @@ CONF_FGT_VDOMS: Final = "fortigate_vdoms"
 CONF_PROXMOX_CLUSTERS: Final = "proxmox_clusters"
 CONF_TAPS: Final = "garland_taps"
 CONF_ZABBIX: Final = "zabbix"
+CONF_ATLAS_RETENTION: Final = "atlas_retention_days"
 CONF_GATEWAY: Final = "gateway"
 
 # Options
