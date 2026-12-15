@@ -31,6 +31,7 @@ from .const import (
     SERVICE_RESET,
     SERVICE_SCAN,
     SERVICE_TRACK,
+    SERVICE_TRACE_PATH,
     SERVICE_UPDATE_DEVICE,
     SERVICE_UPDATE_HUB,
     SERVICE_EXPORT,
@@ -48,6 +49,13 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 type NetOrbitConfigEntry = ConfigEntry[NetOrbitCoordinator]
 
 ENTRY = {vol.Optional("config_entry_id"): cv.string}
+PATH_FIELDS = {
+    vol.Required("source"): vol.All(cv.string, vol.Length(min=1, max=256)),
+    vol.Required("destination"): vol.All(cv.string, vol.Length(min=1, max=256)),
+    vol.Optional("layer", default="combined"): vol.In(("combined", "physical", "logical", "virtual", "wireless")),
+    vol.Optional("vlan"): vol.All(vol.Coerce(int), vol.Range(min=1, max=4094)),
+    vol.Optional("vdom"): vol.All(cv.string, vol.Length(min=1, max=31)),
+}
 DEVICE_LIST = vol.All(cv.ensure_list, [cv.string])
 # Free text per hub or device: {label: value}; a null or empty value removes that label.
 FIELDS = vol.Schema({cv.string: vol.Any(None, cv.string)})
@@ -61,6 +69,7 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_IGNORE: vol.Schema({**ENTRY, vol.Optional("mac"): cv.string, vol.Optional("ip"): cv.string,
                                 vol.Optional("device"): cv.string}),
     SERVICE_SCAN: vol.Schema(ENTRY),
+    SERVICE_TRACE_PATH: vol.Schema({**ENTRY, **PATH_FIELDS}),
     SERVICE_ASSIGN: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST, vol.Required("hub"): cv.string}),
     SERVICE_RESET: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST}),
     SERVICE_ADD_HUB: vol.Schema({**ENTRY, vol.Optional("name"): cv.string, vol.Optional("type", default="access_point"): vol.In(HUB_TYPES),
@@ -106,10 +115,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         await coord.async_refresh()
         return {"devices": len(coord.data.nodes) if coord.data else 0}
 
+    async def _trace(entry, coord, args):
+        return actions.candidate_paths(coord, **args)
+
     table = {
         SERVICE_TRACK: lambda e, c, a: actions.track(hass, e, c, **a),
         SERVICE_IGNORE: lambda e, c, a: actions.ignore(hass, e, c, **a),
         SERVICE_SCAN: _scan,
+        SERVICE_TRACE_PATH: _trace,
         SERVICE_ASSIGN: lambda e, c, a: actions.assign(hass, e, c, a["device"], a["hub"]),
         SERVICE_RESET: lambda e, c, a: actions.reset(hass, e, c, a["device"]),
         SERVICE_ADD_HUB: lambda e, c, a: actions.add_hub(hass, e, c, a.get("name"), a.get("type"), a.get("parent"), a.get("ip"), a.get("mac"), a.get("device")),

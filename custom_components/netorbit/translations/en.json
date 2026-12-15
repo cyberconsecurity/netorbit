@@ -281,6 +281,18 @@
     }
   },
   "services": {
+    "trace_path": {
+      "name": "Trace candidate path",
+      "description": "Trace paths supported by collected evidence. Returns hop sources, freshness, uncertainty and possible dependents.",
+      "fields": {
+        "source": {"name": "Source", "description": "A device name, address, key or device/interface."},
+        "destination": {"name": "Destination", "description": "A device name, address, key or device/interface."},
+        "layer": {"name": "Layer", "description": "Choose a topology layer or use combined evidence."},
+        "vlan": {"name": "VLAN", "description": "Limit known VLAN evidence to this VLAN."},
+        "vdom": {"name": "VDOM", "description": "Limit scoped FortiGate route evidence to this virtual domain."},
+        "config_entry_id": {"name": "NetOrbit configuration", "description": "Optional instance identifier."}
+      }
+    },
     "track_device": {
       "name": "Track device",
       "description": "Start tracking a device by MAC or IP address.",

@@ -19,6 +19,19 @@ scan_now:
   fields:
     config_entry_id: {selector: {config_entry: {integration: netorbit}}}
 
+trace_path:
+  fields:
+    source: {required: true, example: "Core switch/eth1", selector: {text: {}}}
+    destination: {required: true, example: "192.0.2.50", selector: {text: {}}}
+    layer:
+      default: combined
+      selector:
+        select:
+          options: [combined, physical, logical, virtual, wireless]
+    vlan: {selector: {number: {min: 1, max: 4094, mode: box}}}
+    vdom: {selector: {text: {}}}
+    config_entry_id: {selector: {config_entry: {integration: netorbit}}}
+
 assign_device:
   fields:
     device: {required: true, example: "Living Room TV", selector: {text: {multiple: true}}}

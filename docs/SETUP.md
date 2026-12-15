@@ -133,6 +133,10 @@ Open **Zabbix monitoring** in NetOrbit options. Use your Zabbix web interface's 
 
 NetOrbit correlates configured Zabbix addresses, DNS names and inventory MACs against discovered devices. To confirm an identity explicitly, set a device's **Zabbix host ID** field to its numeric host ID. The polling interval sets a minimum time between reads. Reads run on the next Home Assistant update after that interval.
 
+### Trace a candidate path
+
+Run **NetOrbit: Trace candidate path** in Home Assistant Developer Tools → Actions. Supply device names, addresses or a `device/interface` reference. Switch to **Physical** to use cabling, inline forwarding and protocol adjacency observations. The combined view also considers reachability, virtual and wireless evidence. Use VLAN or VDOM filters to narrow the candidates. The response includes the hops, their sources, unknowns and possible dependents. Firewall policy reachability requires separate verification.
+
 ## 3. Finish the rest by hand (about a minute)
 
 Whatever NetOrbit couldn't work out, you can place yourself. Three ways, use whichever is quickest:

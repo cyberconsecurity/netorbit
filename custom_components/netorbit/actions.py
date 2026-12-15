@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from . import manage
 from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, HUB_AP, INTERNET_KEY, ROOT_HUB_ID
 from .logic import extract_addresses, normalize_mac
+from .paths import trace_path
 from .topology import verified_cabling
 
 if TYPE_CHECKING:
@@ -24,6 +25,23 @@ _LOGGER = logging.getLogger(__name__)
 
 class ActionError(manage.ManageError):
     """Raised when a request cannot be carried out."""
+
+
+def atlas_inputs(coord: NetOrbitCoordinator) -> tuple[dict[str, dict], list[dict]]:
+    nodes = coord.data.nodes if coord.data else {}
+    identities = {
+        key: {
+            "name": n.name, "kind": n.kind, "ip": n.ip, "mac": n.mac, "hostname": n.hostname, "fqdn": n.fqdn,
+            "role": n.topology_role, "link": f"hub:{n.link}" if n.link else None, "status": n.status,
+            "interfaces": n.interfaces, "collections": n.topology_collections,
+        }
+        for key, n in nodes.items()
+    }
+    return identities, [row for node in nodes.values() for row in node.relationship_evidence or ()]
+
+
+def candidate_paths(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
+    return trace_path(*atlas_inputs(coord), **args)
 
 
 async def _save(hass: HomeAssistant, entry: ConfigEntry, coord: NetOrbitCoordinator, opts: dict[str, Any]) -> None:
