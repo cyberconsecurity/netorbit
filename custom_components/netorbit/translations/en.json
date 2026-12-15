@@ -6,13 +6,13 @@
         "description": "Pick the network to map. NetOrbit pings devices on this subnet and reads Home Assistant's ARP table to learn their MAC addresses. Everything you set up is remembered by MAC address, so DHCP changing a device's IP is fine. For the tidiest map, give your router, switches and access points DHCP reservations.",
         "data": {
           "subnet": "Subnet",
-          "gateway": "Router IP",
+          "gateway": "Gateway IP",
           "mode": "Tracking mode",
           "ping_interval": "Ping interval"
         },
         "data_description": {
           "subnet": "In CIDR form, for example 10.0.0.0/24. Up to 1024 hosts.",
-          "gateway": "Your router. It becomes the center of the map.",
+          "gateway": "Verify the default gateway address for this subnet. It anchors the Overview map.",
           "mode": "Automatic tracks everything it finds. Manual only tracks devices you add and lists the rest as new.",
           "ping_interval": "How often tracked devices are pinged."
         }
@@ -22,7 +22,7 @@
       "invalid_subnet": "That is not a valid IPv4 subnet.",
       "subnet_too_large": "That subnet is too large. Use /22 or smaller.",
       "invalid_ip": "That is not a valid IP address.",
-      "gateway_outside": "The router IP has to be inside the subnet."
+      "gateway_outside": "The gateway IP has to be inside the subnet."
     },
     "abort": {
       "already_configured": "This subnet is already set up."

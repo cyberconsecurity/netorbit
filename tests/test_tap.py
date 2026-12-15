@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
+from pathlib import Path
 
 import pytest
 
 from homeassistant.core import HomeAssistant
 
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
+from custom_components.netorbit.paths import trace_path
+from custom_components.netorbit.physical import PhysicalEndpoints
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
 from custom_components.netorbit.tap import parse_taps, tap_evidence
 
 from .test_auto_and_tools import _network
+from .test_fortinet import TOKEN, _fortigate, _lab, _run
 from .test_integration import _entry, _node_states, _setup
 
 STAMP = "2026-01-01T12:00:00+00:00"
@@ -65,3 +70,63 @@ async def test_tap_config_reaches_sensor_with_separate_forwarding_and_monitor_pa
     port = next(r for r in rows if r["relationship_type"] == "tap_port" and r["local_interface"] == "A")
     assert port["context"]["reported_interfaces"][0]["if_index"] == 200
     assert "example-corelight" not in str(await async_get_config_entry_diagnostics(hass, entry))
+
+
+async def test_modular_chassis_identity_and_path_resolution(hass: HomeAssistant, fake_net) -> None:
+    raw = rc2_configuration()
+    raw["cables"][1]["remote_device"] = "West switch"
+    _lab(fake_net)
+    fake_net.alive.update({"192.0.2.3", "192.0.2.240"})
+    fake_net.snmp["192.0.2.240"] = fake_net.snmp["192.0.2.2"]
+    fake_net.interfaces["192.0.2.240"] = InterfaceInventory({24: InterfaceInfo(name="port24", oper_status=1)})
+    entry = _entry("auto", garland_taps=[raw], fortigate_host="192.0.2.1", fortigate_token=TOKEN, hubs=[
+        {"id": "tap-management", "name": "TAP management", "host": "192.0.2.3", "type": "other"},
+        {"id": "rc2-west", "name": "West switch", "host": "192.0.2.240", "type": "switch"},
+    ])
+    with _fortigate():
+        await _run(hass, entry)
+    nodes = {
+        s.attributes["node_key"]: {**s.attributes, "name": s.attributes["label"]}
+        for s in _node_states(hass).values()
+    }
+    router = nodes["hub:gateway"]
+    assert router["topology_role"] == "firewall"
+    rows = [row for node in nodes.values() for row in (node.get("relationship_evidence") or ())]
+    tap = "tap:rc2-chassis"
+    evidence = [row for row in rows if row["local_device"] == tap]
+    bindings = {row["context"]["management_node_key"] for row in evidence if row["relationship_type"] == "tap_port"}
+    assert bindings == {"hub:tap-management"}
+    cable = next(row for row in evidence if row["local_interface"] == "pair-a/B" and row["relationship_type"] == "physical_cabling")
+    assert cable["remote_device"] in nodes and cable["remote_interface"] == "port24"
+    assert cable["context"]["remote_interface_reference"] == "if-index:24"
+    unknown = next(row for row in evidence if row["remote_device"] == "unresolved-uplink.example")
+    assert unknown["context"]["remote_device_resolution"] == "unresolved" and unknown["remote_interface"] == "eth3"
+    copies = [row for row in evidence if row["relationship_type"] == "monitor_copy"]
+    assert {(row["local_interface"], row["remote_interface"]) for row in copies} == {
+        ("pair-a/A", "pair-a/M1"), ("pair-a/A", "pair-b/M1"), ("pair-b/B", "pair-b/M1"),
+    }
+    assert all(row["context"]["layer"] == "monitoring" for row in copies)
+    assert any(row["local_interface"] == "pair-b/spare" for row in evidence if row["relationship_type"] == "tap_port")
+    peer = cable["remote_device"]
+    for source, target in [("hub:gateway/wan1", f"{peer}/port24"), (f"{peer}/port24", "hub:gateway/wan1")]:
+        result = trace_path(nodes, rows, source, target, layer="physical")
+        assert [hop["relationship"] for hop in result["paths"][0]["hops"]] == [
+            "physical_cabling", "tap_forwarding", "physical_cabling",
+        ]
+    rows.append({
+        **cable, "relationship_type": "protocol_adjacency", "source": "synthetic_lldp",
+        "local_device": "hub:gateway", "local_interface": "wan1", "remote_device": peer,
+    })
+    result = trace_path(nodes, rows, "hub:gateway/wan1", f"{peer}/port24", layer="physical")
+    assert len(result["paths"]) == 1 and len(result["paths"][0]["hops"]) == 3
+    assert trace_path(nodes, rows, "hub:gateway/wan1", "unresolved-uplink.example")["status"] == "unknown_path"
+    assert trace_path(nodes, rows, "hub:gateway/wan1", "NetMon capture")["status"] == "unknown_endpoint"
+    assert trace_path(nodes, rows, "TAP management/pair-a/A", f"{peer}/port24")["source"] == tap
+    ambiguous = PhysicalEndpoints({
+        "a": {"aliases": ("same.example",)}, "b": {"aliases": ("same.example",)},
+    })
+    assert ambiguous.device("Same.Example.") == ("Same.Example.", "ambiguous")
+
+
+def rc2_configuration() -> dict:
+    return json.loads((Path(__file__).parent / "fixtures" / "atlas_rc2.json").read_text())

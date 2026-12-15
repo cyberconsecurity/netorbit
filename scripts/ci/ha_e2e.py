@@ -373,6 +373,104 @@ async def add_sample_devices(ha: HA) -> None:
     fail("Sample devices missing", f"After add_hub and track_device, these never got a sensor: {sorted(want - labels)}")
 
 
+async def add_atlas_fixture(ha: HA) -> None:
+    """Load the synthetic chassis through the real Home Assistant options flow."""
+    fixture = json.loads((ROOT / "tests" / "fixtures" / "atlas_rc2.json").read_text())
+    for name, host in [("TAP management", fixture["management_device"]),
+                       ("West switch", fixture["cables"][1]["remote_device"]),
+                       ("East switch", fixture["cables"][2]["remote_device"])]:
+        await ha.post("/api/services/netorbit/add_hub", {"name": name, "ip": host, "type": "switch"})
+    await ha.post("/api/services/netorbit/update_hub", {
+        "hub": "gateway", "fields": {"Topology role": "Firewall"},
+    })
+    await ha.post("/api/services/netorbit/assign_device", {
+        "device": [SAMPLE_DEVICES[0]["mac"]], "hub": "CI access point",
+    })
+    entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
+    options = "/api/config/config_entries/options/flow"
+    flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
+    path = f"{options}/{flow['flow_id']}"
+    await ha.post(path, {"next_step_id": "taps"})
+    result = await ha.post(path, {"garland_taps": [fixture]})
+    assert result["type"] == "create_entry", result.get("errors")
+    for _ in range(30):
+        states = await ha.get("/api/states")
+        gateway = next((s["attributes"] for s in states if s["attributes"].get("node_key") == "hub:gateway"), {})
+        if any(r["relationship_type"] == "tap_port" for r in gateway.get("relationship_evidence") or ()):
+            break
+        await asyncio.sleep(1)
+    else:
+        raise RuntimeError("The configured TAP never appeared in the integration's sensor evidence")
+    for destination, count in [("West switch/if-index:24", 3), ("East switch/port8", 0), ("NetMon capture", 0)]:
+        response = await ha.post("/api/services/netorbit/trace_path?return_response", {
+            "source": "hub:gateway/wan1", "destination": destination, "layer": "physical",
+        })
+        paths = response["service_response"]["paths"]
+        assert (len(paths[0]["hops"]) if paths else 0) == count, destination
+    summary.append("Atlas configured through Home Assistant, with production and capture tracing checked")
+
+
+async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
+    """Verify diagram topology and Overview compatibility in a real dashboard."""
+    selector = card.locator(".atlas-view")
+    overview = card.locator("svg.map")
+    graph = card.locator(".atlas-graph")
+    assert await overview.is_visible()
+    chips = await card.locator(".head .chip").all_text_contents()
+    assert chips
+    model = await card.evaluate("""card => ({
+        root: card._full.root, placement: card._full.devices.find(d => d.label === "CI TV")?.placement
+    })""")
+    assert model == {"root": "hub:gateway", "placement": "manual"}, model
+    for layout in ("radial", "balloon", "tree"):
+        button = card.locator(f'.lay button[data-l="{layout}"]')
+        await button.click()
+        assert "on" in ((await button.get_attribute("class")) or "").split()
+        for view, kinds in [("physical", {"physical_cabling": 4, "tap_forwarding": 4}),
+                            ("monitoring", {"monitor_copy": 3, "monitor_cabling": 2})]:
+            await selector.select_option(view)
+            await graph.locator(f'svg[data-layout="{layout}"]').wait_for(state="visible", timeout=5000)
+            assert not await overview.is_visible()
+            assert await graph.locator('[data-node="tap:rc2-chassis"]').count() == 1
+            assert await graph.locator('.atlas-node[data-node*="tap_management"]').count() == 0
+            rendered = await graph.locator("[data-kind]").evaluate_all("edges => edges.map(e => e.dataset.kind)")
+            assert {kind: rendered.count(kind) for kind in set(rendered)} == kinds, (layout, view, rendered)
+            if view == "physical":
+                role = await graph.locator('[data-node="hub:gateway"] .atlas-node-info').text_content()
+                assert role == "Firewall", role
+                unresolved = graph.locator('[data-node="unresolved-uplink.example"] .atlas-node-info')
+                assert await unresolved.text_content() == "Unresolved device"
+            else:
+                unused = graph.locator('[data-port="pair-b/spare"] text')
+                assert "unused" in await unused.text_content()
+                copy = graph.locator('[data-kind="monitor_copy"][aria-label*="pair-a/A"][aria-label*="pair-b/M1"]')
+                await copy.focus()
+                await page.keyboard.press("Enter")
+                assert "Copied pair-a/A → pair-a/B" in await graph.locator(".atlas-graph-detail").inner_text()
+            if layout == "tree":
+                await page.screenshot(path=str(out / f"{engine}-{view}.png"))
+            await selector.select_option("overview")
+    assert chips == await card.locator(".head .chip").all_text_contents()
+    await card.get_by_role("button", name="Edit layout").click()
+    assert await card.get_by_role("button", name="Done").is_visible()
+    await card.get_by_role("button", name="Done").click()
+    await card.get_by_role("button", name="Search topology").click()
+    await card.get_by_role("searchbox", name="Search devices and interfaces").fill("CI TV")
+    assert await card.locator(".atlas-results").get_by_text("CI TV", exact=True).count() == 1
+    await card.get_by_role("searchbox", name="Search devices and interfaces").fill("")
+    await page.set_viewport_size({"width": 420, "height": 880})
+    await selector.select_option("monitoring")
+    box = await graph.locator(".atlas-graph-scroll").bounding_box()
+    assert box and box["width"] <= 420
+    svg = graph.locator("svg")
+    assert (await svg.bounding_box())["width"] > box["width"]
+    await graph.get_by_role("button", name="Fit diagram").click()
+    assert (await svg.bounding_box())["width"] <= box["width"]
+    await graph.get_by_role("button", name="Actual size").click()
+    await selector.select_option("overview")
+    summary.append(f"{engine}: Atlas layouts, directional graphics, search, editing and saved placement")
+
+
 async def make_dashboard(ha: HA) -> None:
     await ha.ws(
         {
@@ -486,7 +584,7 @@ async def check_share(ha: HA, card, title: str, engine: str) -> None:
         summary.append(f"{engine}: Share opens with names hidden, no addresses or names in the image")
 
 
-async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path) -> None:
+async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool) -> None:
     title = f"{engine}:"
     browser = await getattr(pw, engine).launch()
     try:
@@ -532,6 +630,8 @@ async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path
         await page.screenshot(path=str(out / f"{engine}.png"))
         if attached and state.get("map"):
             await check_share(ha, card, title, engine)
+            if atlas_rc2:
+                await check_atlas_graph(page, card, engine, out)
 
         banners = [text for _, text in console if "NETORBIT" in text]
         if not banners:
@@ -683,6 +783,8 @@ async def run(args) -> int:
             finally:
                 await watch.stop()
             await add_sample_devices(ha)
+            if args.atlas_rc2:
+                await add_atlas_fixture(ha)
             await make_dashboard(ha)
         except Exception as err:  # noqa: BLE001
             fail("Home Assistant setup failed", f"{type(err).__name__}: {err}")
@@ -691,7 +793,7 @@ async def run(args) -> int:
         async with async_playwright() as pw:
             for engine in args.browsers.split(","):
                 try:
-                    await check_browser(pw, engine.strip(), ha, version, out)
+                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2)
                 except Exception as err:  # noqa: BLE001
                     fail(f"{engine}: browser check crashed", f"{type(err).__name__}: {err}")
             if "chromium" in args.browsers:
@@ -792,6 +894,7 @@ def main() -> int:
     r.add_argument("--browsers", default="chromium,webkit")
     r.add_argument("--subnet", help="network to watch (default: what the config flow suggests, narrowed to a /24)")
     r.add_argument("--gateway", help="gateway address (default: what the config flow suggests)")
+    r.add_argument("--atlas-rc2", action="store_true", help="load and verify the synthetic modular TAP fixture")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
     args = parser.parse_args()

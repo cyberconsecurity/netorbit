@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from ipaddress import IPv4Address
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
@@ -12,11 +13,13 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from homeassistant.components import network
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
+from custom_components.netorbit import config_flow
 from custom_components.netorbit.const import DOMAIN
 
 from .conftest import GATEWAY, MAC_A, MAC_B, MAC_C, SUBNET
@@ -669,3 +672,18 @@ async def test_managed_by_and_fields(hass: HomeAssistant, fake_net) -> None:
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert all("Rack" not in str(n) and "Core switch" not in str(n) for n in diag["nodes"])
     assert any(n["field_count"] == 2 and n["has_managed_by"] for n in diag["nodes"])
+
+
+async def test_default_subnet_suggests_an_observed_gateway(hass: HomeAssistant, monkeypatch) -> None:
+    async def adapters(_hass):
+        return [{"name": "test0", "enabled": True, "ipv4": [{"address": "192.0.2.33", "network_prefix": 24}]}]
+
+    monkeypatch.setattr(network, "async_get_adapters", adapters)
+    monkeypatch.setattr(config_flow, "_default_routes", lambda: [])
+    assert await config_flow._default_subnet(hass) == ("192.0.2.0/24", "")
+
+    monkeypatch.setattr(config_flow, "_default_routes", lambda: [
+        ("test1", IPv4Address("192.0.2.1")),
+        ("test0", IPv4Address("192.0.2.254")),
+    ])
+    assert await config_flow._default_subnet(hass) == ("192.0.2.0/24", "192.0.2.254")

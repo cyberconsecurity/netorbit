@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.0rc2 · Network Atlas
+
+- Draw Physical and TAP/Monitoring from normalized evidence, with interface labels, directional forwarding and copying, and separate capture cables.
+- Support multiple isolated inline pairs and shared monitoring outputs within a single TAP chassis. Correlate management and cable endpoints against known devices and report unresolved references.
+- Use the configured gateway as the Overview anchor. Attach FortiGate evidence to its verified identity and distinguish LLDP adjacency from operator-verified cabling.
+- Preserve existing Overview layouts, counters, editing, search and saved placements. See the [RC2 acceptance guide](docs/ATLAS_RC.md).
+
 ## 2026.12.0rc1 · Network Atlas
 
 ### Added

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -69,20 +70,49 @@ AUTO_VALUE = "__auto__"
 
 
 async def _default_subnet(hass) -> tuple[str, str]:
-    """Best guess at the LAN subnet and gateway from Home Assistant's network settings."""
+    """Suggest an observed default route on an enabled LAN adapter."""
     try:
         from homeassistant.components import network  # noqa: PLC0415
 
+        routes = await hass.async_add_executor_job(_default_routes)
+        fallback = None
         for adapter in await network.async_get_adapters(hass):
             if not adapter["enabled"]:
                 continue
             for ip in adapter["ipv4"]:
                 net = ipaddress.ip_network(f"{ip['address']}/{ip['network_prefix']}", strict=False)
                 if net.is_private and not net.is_loopback:
-                    return str(net), str(next(net.hosts()))
+                    fallback = fallback or (str(net), "")
+                    for name, gateway in routes:
+                        if name == adapter["name"] and gateway in net and str(gateway) != ip["address"]:
+                            return str(net), str(gateway)
+        if fallback:
+            return fallback
     except Exception:  # noqa: BLE001
         pass
-    return "192.168.0.0/24", "192.168.0.1"  # example-ok: fallback when the network can't be detected
+    return "192.168.0.0/24", ""  # example-ok: fallback when the network can't be detected
+
+
+def _default_routes() -> list[tuple[str, ipaddress.IPv4Address]]:
+    """Read Linux's local routing table when available."""
+    try:
+        rows = Path("/proc/net/route").read_text().splitlines()[1:]
+    except OSError:
+        return []
+    routes = []
+    for row in rows:
+        fields = row.split()
+        if len(fields) < 8 or fields[1] != "00000000" or fields[7] != "00000000":
+            continue
+        try:
+            if int(fields[3], 16) & 3 != 3:
+                continue
+            address = ipaddress.IPv4Address(int(fields[2], 16).to_bytes(4, "little"))
+            if not address.is_unspecified:
+                routes.append((int(fields[6]), fields[0], address))
+        except (ValueError, OverflowError):
+            continue
+    return [(interface, address) for _metric, interface, address in sorted(routes)]
 
 
 def _int_box(minimum: int, maximum: int, unit: str) -> sel.NumberSelector:

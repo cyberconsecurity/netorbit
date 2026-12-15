@@ -8,6 +8,8 @@ from datetime import datetime
 import re
 from typing import Any
 
+from .physical import PhysicalEndpoints
+
 from .topology import RelationshipEvidence, classify_conflicts, verified_cabling
 
 MAX_TAPS = 16
@@ -29,6 +31,7 @@ class Tap:
     gaps: tuple[dict[str, str], ...]
     management_device: str | None
     aggregate_ports: tuple[str, ...]
+    modules: dict[str, str]
 
 
 def _text(value: Any, limit: int = 160) -> str:
@@ -59,6 +62,30 @@ def _direction(row: Any, ports: tuple[str, ...]) -> tuple[str, str]:
     return origin, destination
 
 
+def _module_ports(raw: dict) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
+    network = list(_ports(raw.get("network_ports", [])))
+    monitor = list(_ports(raw.get("monitor_ports", [])))
+    by_port = {}
+    module_ids = set()
+    for module in _items(raw.get("modules", []), MAX_PORTS):
+        if not isinstance(module, dict):
+            raise ValueError("invalid_tap")
+        name = _text(module.get("id"), 32)
+        if "/" in name or name.casefold() in module_ids:
+            raise ValueError("invalid_tap")
+        module_ids.add(name.casefold())
+        for field, ports in (("network_ports", network), ("monitor_ports", monitor)):
+            for label in _ports(module.get(field, [])):
+                port = _text(f"{name}/{label}", 64)
+                by_port[port] = name
+                ports.append(port)
+    if any(len(ports) > MAX_PORTS for ports in (network, monitor)) or len({
+        port.casefold() for port in network + monitor
+    }) != len(network) + len(monitor):
+        raise ValueError("invalid_tap")
+    return tuple(network), tuple(monitor), by_port
+
+
 def parse_taps(value: Any) -> list[Tap]:
     """Validate typed port roles and keep manual observations scoped to the named model."""
     taps = {}
@@ -72,9 +99,8 @@ def parse_taps(value: Any) -> list[Tap]:
         when = datetime.fromisoformat(_text(raw.get("verified_at")))
         if when.tzinfo is None:
             raise ValueError("invalid_tap")
-        network = _ports(raw.get("network_ports", []))
-        monitor = _ports(raw.get("monitor_ports", []))
-        if set(network) & set(monitor) or not (network or monitor):
+        network, monitor, modules = _module_ports(raw)
+        if not (network or monitor):
             raise ValueError("invalid_tap")
         forwarding = tuple(dict.fromkeys(_direction(row, network) for row in _items(raw.get("forwarding", []))))
         copies = []
@@ -112,13 +138,15 @@ def parse_taps(value: Any) -> list[Tap]:
         device = _text(raw["management_device"]) if raw.get("management_device") else None
         taps[key] = Tap(
             key, model, reference, when.isoformat(), network, monitor, forwarding, tuple(dict.fromkeys(copies)),
-            tuple(cables), tuple(gaps), device, aggregation,
+            tuple(cables), tuple(gaps), device, aggregation, modules,
         )
     return list(taps.values())
 
 
 def tap_evidence(
     tap: Tap, known_nodes: Set[str], reported_interfaces: dict[str, list[dict[str, Any]]],
+    *, endpoints: PhysicalEndpoints | None = None, management_key: str | None = None,
+    management_status: str | None = None,
 ) -> list[RelationshipEvidence]:
     key = f"tap:{tap.id}"
     rows = []
@@ -138,14 +166,26 @@ def tap_evidence(
             record(
                 "tap_port", layer, port, port_role="network" if layer == "physical" else "monitor_output",
                 aggregation_configured=port in tap.aggregate_ports, reported_interfaces=telemetry,
+                module=tap.modules.get(port), management_node_key=management_key,
+                management_resolution=management_status, management_reference=tap.management_device,
             )
     for cable in tap.cables:
         port, remote = cable["local_interface"], cable["remote_device"]
+        remote_port = cable["remote_interface"]
+        binding = {}
+        if endpoints:
+            peer, state = endpoints.device(remote)
+            canonical_port, port_state = endpoints.interface(peer, remote_port) if state == "resolved" else (
+                remote_port, "unresolved",
+            )
+            binding = {"remote_reference": remote, "remote_interface_reference": remote_port,
+                       "remote_device_resolution": state, "remote_interface_resolution": port_state}
+            remote, remote_port = peer, canonical_port
         is_monitor = port in tap.monitor_ports
         record(
             "monitor_cabling" if is_monitor else "physical_cabling", "monitoring" if is_monitor else "physical", port,
-            remote=remote, remote_interface=cable["remote_interface"], observed_at=cable["observed_at"],
-            node_key=remote if remote in known_nodes else None, tool=cable.get("tool"),
+            remote=remote, remote_interface=remote_port, observed_at=cable["observed_at"],
+            node_key=remote if remote in known_nodes else None, tool=cable.get("tool"), **binding,
         )
     for origin, destination in tap.forwarding:
         record("tap_forwarding", "physical", origin, remote=key, remote_interface=destination, direction="egress")

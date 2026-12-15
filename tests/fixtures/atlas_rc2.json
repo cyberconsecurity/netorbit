@@ -1,0 +1,29 @@
+{
+  "id": "rc2-chassis",
+  "model": "Synthetic modular TAP",
+  "reference": "Synthetic cabling checklist",
+  "verified_at": "2026-12-14T12:00:00+00:00",
+  "management_device": "192.0.2.3",
+  "modules": [
+    {"id": "pair-a", "network_ports": ["A", "B"], "monitor_ports": ["M1"]},
+    {"id": "pair-b", "network_ports": ["A", "B"], "monitor_ports": ["M1", "spare"]}
+  ],
+  "forwarding": [
+    {"from": "pair-a/A", "to": "pair-a/B"}, {"from": "pair-a/B", "to": "pair-a/A"},
+    {"from": "pair-b/A", "to": "pair-b/B"}, {"from": "pair-b/B", "to": "pair-b/A"}
+  ],
+  "copies": [
+    {"from": "pair-a/A", "to": "pair-a/B", "output": "pair-a/M1"},
+    {"from": "pair-a/A", "to": "pair-a/B", "output": "pair-b/M1"},
+    {"from": "pair-b/B", "to": "pair-b/A", "output": "pair-b/M1"}
+  ],
+  "aggregate_ports": ["pair-b/M1"],
+  "cables": [
+    {"local_interface": "pair-a/A", "remote_device": "hub:gateway", "remote_interface": "wan1", "observed_at": "2026-12-14T12:00:00+00:00"},
+    {"local_interface": "pair-a/B", "remote_device": "192.0.2.240", "remote_interface": "if-index:24", "observed_at": "2026-12-14T12:00:00+00:00"},
+    {"local_interface": "pair-b/A", "remote_device": "192.0.2.241", "remote_interface": "port8", "observed_at": "2026-12-14T12:00:00+00:00"},
+    {"local_interface": "pair-b/B", "remote_device": "unresolved-uplink.example", "remote_interface": "eth3", "observed_at": "2026-12-14T12:00:00+00:00"},
+    {"local_interface": "pair-a/M1", "remote_device": "NetMon capture", "remote_interface": "capture0", "tool": "netmon", "observed_at": "2026-12-14T12:00:00+00:00"},
+    {"local_interface": "pair-b/M1", "remote_device": "Corelight capture", "remote_interface": "capture1", "tool": "corelight", "observed_at": "2026-12-14T12:00:00+00:00"}
+  ]
+}

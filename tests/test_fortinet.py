@@ -483,3 +483,16 @@ def test_fortigate_rejects_mismatched_scope_and_truncated_route_tables() -> None
     assert parse_fortigate_logical("fortigate_ipv4_routes", {"vdom": "root", "results": []}, "lab") is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [], "limit_reached": True}, None) is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [{"dst": "broken"}]}, None) is None
+
+
+async def test_fortigate_on_another_address_does_not_reclassify_the_gateway(hass: HomeAssistant, fake_net) -> None:
+    _lab(fake_net)
+    entry = _entry("auto", fortigate_host="192.0.2.254", fortigate_token=TOKEN)
+    with _fortigate():
+        await _run(hass, entry)
+    gateway = next(node.attributes for node in _node_states(hass).values() if node.attributes["node_key"] == "hub:gateway")
+    assert gateway["topology_role"] == "gateway"
+    assert not any(port["name"] == "wan1" for port in (gateway.get("ports") or ()))
+    interfaces = [row for row in gateway["relationship_evidence"] if row["relationship_type"] == "interface_inventory"]
+    assert {row["local_device"] for row in interfaces} == {"fortigate:configured"}
+    assert any(row["local_interface"] == "wan1" and row["context"]["device_role"] == "firewall" for row in interfaces)

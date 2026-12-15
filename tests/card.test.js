@@ -1024,8 +1024,8 @@ test("Atlas search and source views filter device, interface, VLAN and subnet ev
   assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "security").rows[0]), /High.*Open in Zabbix/);
   const physical = NO.netorbitAtlasRows(entities, "physical").rows;
   const overlay = NO.noAtlasLinks(physical, { switch: { x: 0, y: 0 }, router: { x: 100, y: 100 } }, "physical");
-  assert.equal((overlay.match(/<path /g) || []).length, 1);
-  assert.match(overlay, /Protocol adjacency/);
+  assert.equal(overlay, "");
+  assert.equal(NO.netorbitEvidenceGraph(entities, "physical").edges[0].kind, "protocol_adjacency");
 });
 
 test("the separation pass keeps a moved device's label angle in step with where it went", () => {
@@ -1111,4 +1111,63 @@ test("port titles: a FortiGate's named ports read by name, switch ports by numbe
   assert.strictEqual(NO.noPortTitle(7, null), "7");
   const v = NO.netorbitPortView({ key: "hub:gateway", kind: "hub", ports: [{ port: 3, name: "internal1", label: "int1", up: true, nodes: [] }] }, {}, {});
   assert.strictEqual(v[0].label, "int1");
+});
+
+test("modular TAP graph separates cable, forwarding and capture evidence in every layout", () => {
+  const tap = require("./fixtures/atlas_rc2.json");
+  const chassis = `tap:${tap.id}`, management = "hub:tap-management";
+  const evidence = (relationship_type, local_device, local_interface, remote_device, remote_interface, context = {}) => ({
+    relationship_type, local_device, local_interface, remote_device, remote_interface, context,
+    classification: "confirmed", freshness: "current", source: "manual_tap",
+  });
+  const row = (type, from, device, to, context) => evidence(type, chassis, from, device, to, context);
+  const ports = tap.modules.flatMap((mod) => ["network_ports", "monitor_ports"].flatMap((kind) => mod[kind].map((port) =>
+    row("tap_port", `${mod.id}/${port}`, null, null, {
+      port_role: kind === "monitor_ports" ? "monitor_output" : "network",
+      management_node_key: management, management_resolution: "resolved", model: tap.model,
+      aggregation_configured: tap.aggregate_ports.includes(`${mod.id}/${port}`),
+    }))));
+  const links = [
+    ...tap.forwarding.map(({ from, to }) => row("tap_forwarding", from, chassis, to)),
+    ...tap.copies.map(({ from, to, output }) => row("monitor_copy", from, chassis, output, {
+      layer: "monitoring", observed_direction: { from, to },
+    })),
+    ...tap.cables.map(({ local_interface, remote_device, remote_interface, tool }) => row(
+      tool ? "monitor_cabling" : "physical_cabling", local_interface, remote_device, remote_interface, { tool, layer: tool ? "monitoring" : "physical" },
+    )),
+    evidence("protocol_adjacency", "hub:gateway", "wan1", "192.0.2.240", "if-index:24"),
+    evidence("protocol_adjacency", management, "pair-a/B", "192.0.2.240", "if-index:24"),
+    evidence("mac_reachability", "hub:gateway", "lan1", "other-endpoint", "eth0"),
+  ];
+  const entity = (node_key, attributes = {}) => ({ entity_id: `sensor.${node_key}`, attributes: { node_key, ...attributes } });
+  const entities = [
+    entity("hub:gateway", { label: "Lab firewall", topology_role: "firewall", relationship_evidence: [...ports, ...links] }),
+    entity(management, { label: "Lab TAP management" }),
+    entity("192.0.2.240", { label: "West switch" }),
+    entity("192.0.2.241", { label: "East switch" }),
+  ];
+  const physical = NO.netorbitEvidenceGraph(entities, "physical"), monitor = NO.netorbitEvidenceGraph(entities, "monitoring");
+  assert.equal(physical.edges.length, 8);
+  assert.equal(monitor.edges.length, 5);
+  assert.equal(physical.nodes.find((node) => node.key === "unresolved-uplink.example").unresolved, true);
+  assert.equal(physical.nodes.find((node) => node.key === "hub:gateway").role, "Firewall");
+  assert.equal(physical.nodes.some((node) => node.key === management), false);
+  assert.deepEqual(physical.edges.filter((e) => e.kind === "tap_forwarding").map((e) => [e.p.key, e.q.key]),
+    tap.forwarding.map(({ from, to }) => [from, to]));
+  assert.equal(monitor.edges.filter((e) => e.q.key === "pair-b/M1" && e.kind === "monitor_copy").length, 2);
+  assert.equal(monitor.nodes.find((node) => node.chassis).ports.get("pair-b/spare").used, false);
+  assert.ok(NO.netorbitEvidenceGraph(entities, "monitoring", { query: "spare" }).nodes.find((node) => node.chassis));
+  for (const layout of ["radial", "balloon", "tree"]) {
+    for (const [view, graph] of [["physical", physical], ["monitoring", monitor]]) {
+      const { boxes } = NO.netorbitEvidenceLayout(graph, layout);
+      const all = [...boxes.values()];
+      for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
+        assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, layout);
+      }
+      const svg = NO.netorbitEvidenceSvg(graph, layout, view);
+      assert.match(svg, new RegExp(`data-layout="${layout}"`));
+      assert.equal((svg.match(/data-kind=/g) || []).length, graph.edges.length);
+      assert.equal((svg.match(/marker-end=/g) || []).length, graph.edges.filter((edge) => edge.directional).length);
+    }
+  }
 });

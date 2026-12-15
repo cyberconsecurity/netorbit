@@ -1,41 +1,40 @@
-# Network Atlas 2026.12.0rc1
+# Network Atlas 2026.12.0rc2
 
-## Install in a test Home Assistant instance
+## Install in an isolated Home Assistant instance
 
-1. Back up the Home Assistant configuration and the installed NetOrbit integration.
-2. Verify `netorbit.zip` against `SHA256SUMS.txt`. Extract the archive into `custom_components/netorbit` so `manifest.json` is directly inside that directory.
-3. Restart Home Assistant and refresh the dashboard. The existing NetOrbit entry and card configuration carry over. The card's browser console banner should show `2026.12.0rc1`.
-4. Select an Atlas view or use **Search topology** to inspect collected facts. Configure optional sources in NetOrbit options. Start with the [configuration guide](SETUP.md) and the [Atlas status and acceptance notes](../ATLAS_STATUS.md).
-5. Use an account with administrative access for **Trace candidate path**, **Diagnose topology** and **Query Atlas**. MCP administrators can use the same [redacted queries](ASSISTANT.md).
+1. Back up the configuration and installed NetOrbit directory. Keep the RC1 package or commit `30c2e95` available for rollback.
+2. Run `sha256sum -c SHA256SUMS.txt` beside the RC2 archive. Extract `netorbit.zip` into `custom_components/netorbit` so `manifest.json` is directly inside it.
+3. Restart Home Assistant and refresh the dashboard. Confirm the browser console banner shows `2026.12.0rc2`, then open the existing NetOrbit card. Use **Fit diagram** to inspect the full graph and **Actual size** to read port labels on a narrow dashboard.
+4. To exercise the diagrams, use the [synthetic modular TAP fixture](../tests/fixtures/atlas_rc2.json) under **Garland TAPs and capture connections** in NetOrbit options. See the [configuration guide](SETUP.md#garland-taps-and-capture-connections) for identifier syntax.
 
-The candidate uses a separate private Atlas history file in Home Assistant storage. Set the history retention in NetOrbit settings. Archive and share only synthetic examples or explicitly authorized diagnostics.
+## Accept RC2
 
-## Acceptance checklist
-
-| Area | Acceptance check |
+| Area | Verify |
 | --- | --- |
-| Existing map | Open radial, balloon and tree views. Verify device counts, port details, grouping, editing, navigation and share behavior. |
-| Physical | Compare SNMP port names, status, duplex, speed, counter rates, LLDP and aggregate members with the devices. Trace one verified cable and one redundant path. |
-| Fortinet and UniFi | Verify scoped interface, zone, VLAN and route reads, active WAN next hops, switch ports and counters with the target firmware. Observe a known Wi-Fi client changing APs. |
-| Virtual | Test a trusted Proxmox certificate and separated read-only token. Compare VM and LXC NICs and bridge configuration. Observe an authorized migration. |
-| Monitoring | Confirm each Garland model and port mode against its guide and verify the NetMon or Corelight capture interface and both traffic directions. Compare Zabbix host matches, timestamps, symptoms and links with the server. |
-| Failures | Remove read permission or simulate a timeout in a test environment. Confirm that failed and partial collections are visible and that a successful empty read clears associated evidence. |
-| Paths | Compare candidate hops and VLAN selection with an independently verified path. Check that uncertain policy reachability, mixed evidence and monitoring gaps are visible. |
-| Privacy | Verify that redacted queries omit real addresses, credentials, hostnames and raw capture data. Check the private Atlas store's file permissions. |
-| Restart | Restart Home Assistant and verify stale snapshots are visible until the relevant sources refresh. |
+| Overview | Switch between Radial, Balloon and Tree. Check counts, search, port details, editing and a saved device placement. Confirm the gateway address with the existing configuration. Check the firewall or router role against the operator's records. |
+| Physical | Follow both verified inline pairs port by port. Each direction should have its own arrow within the same pair. Check that unresolved devices or interfaces are labeled, that the discovered TAP management identity appears only once in the graph, and that LLDP is distinguishable from verified cable evidence. |
+| TAP/Monitoring | Follow each copied direction to its output and each capture cable to NetMon or Corelight. Check the cross-module aggregate, multiple capture destinations and the unused output. Open **Relationship records** to inspect timestamps and sources. |
+| Candidate paths | Run **NetOrbit: Trace candidate path** in Developer Tools → Actions and select **Physical**. Trace both directions of a verified inline pair using device and interface names. Check that no path crosses between the two pairs inside the TAP or uses a capture output for production forwarding. |
+| Live acceptance | Compare the software diagram to the actual cabling, gateway management identity, TAP model and pair modes. Confirm cross-module aggregation and both copied directions on the deployed capture tools. Check any device or interface left unresolved. Follow the existing vendor acceptance in the [status record](../ATLAS_STATUS.md). |
 
-Model-specific Garland REST discovery depends on the relevant vendor guide. Existing FortiGate entries may permit an unverified certificate or an explicit HTTP address. Use a verified HTTPS endpoint for acceptance testing. Standard SNMP collection uses the integration's existing community-based transport.
+Model-specific Garland REST discovery still requires the applicable guide and authorized validation. Use verified HTTPS for FortiGate acceptance. NetOrbit preserves existing settings for the configured gateway, including settings originally entered with RC1.
 
-## Rollback
+## Roll back to RC1
 
-1. Stop the test Home Assistant instance. Preserve the Home Assistant backup, the candidate package and the current configuration.
-2. Replace the candidate integration directory with the backed-up NetOrbit 2026.11.7 directory and restart Home Assistant.
-3. Refresh the dashboard and check the original NetOrbit entry, device names, placements and the browser version banner.
-4. Keep the separate Atlas history file if another candidate evaluation is planned. Restore the Home Assistant backup if you also need to reverse configuration edits.
+1. Stop the test instance. Save the configuration, RC2 package and any modular TAP definitions needed for another evaluation.
+2. Replace the integration directory with the RC1 package or the integration from `30c2e95`. Restart Home Assistant and refresh the dashboard.
+3. Confirm the existing entry, device names, placements and `2026.12.0rc1` browser banner. RC1 reads flat TAP definitions. To use TAP evidence during rollback, restore the pre-RC2 TAP settings or translate the modular records into equivalent flat, qualified port names.
 
-GitHub release publication and production deployment require separate approval.
+Production deployment and release publication require separate approval.
 
-## Candidate validation record
+## RC2 validation record
+
+- 385 Python tests passed. Six screenshot-only tests and one version-gated Home Assistant assertion were skipped. The mDNS regression used loopback.
+- 64 frontend tests passed. Home Assistant 2026.2.3 on an isolated network passed onboarding, first scan, authenticated path tracing, and Chromium and WebKit checks for Physical, TAP/Monitoring and the existing Overview. Both browsers exercised Radial, Balloon and Tree, mobile width, graph scaling, search, layout editing and a saved placement.
+- RC1 rollback and RC2 reinstall used the same Home Assistant configuration. The tracked entity ID and manual placement persisted. The modular TAP evidence returned on reinstall.
+- The repository example check found only synthetic network addresses in the staged change. Diagnostics redaction and authenticated Atlas action coverage passed in regression. Model, root gateway identity, actual wiring and capture visibility still need authorized live acceptance.
+
+## RC1 validation record
 
 - 382 Python tests passed. The seven skips cover six screenshot-only tests and one assertion for Home Assistant versions newer than the test runtime. The mDNS regression used a dedicated loopback port.
 - 63 frontend tests passed. Home Assistant 2026.2.3 completed first-scan, card, share and authenticated Atlas action checks on an isolated network. Chromium and WebKit passed Atlas view and search checks.

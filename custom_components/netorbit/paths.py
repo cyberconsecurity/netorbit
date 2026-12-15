@@ -74,11 +74,28 @@ def _hop(row: dict, other: str, layer: str, ports: tuple = (), details: dict | N
 
 def _topology_hops(rows: list[dict]) -> list[PathHop]:
     hops = []
+    occupied = defaultdict(set)
+    for row in rows:
+        if row.get("relationship_type") != "physical_cabling" or row.get("freshness") != "current" or row.get("classification") != "confirmed":
+            continue
+        a, b = row.get("local_device"), row.get("remote_device")
+        ai, bi = row.get("local_interface"), row.get("remote_interface")
+        if a and b and ai is not None:
+            occupied[(a, str(ai).casefold())].add(b)
+        if a and b and bi is not None:
+            occupied[(b, str(bi).casefold())].add(a)
     for row in rows:
         kind, local, remote = row.get("relationship_type"), row.get("local_device"), row.get("remote_device")
         context = row.get("context") or {}
         if not local or context.get("layer") == "monitoring":
             continue
+        if kind in ("protocol_adjacency", "mac_reachability", "ip_reachability"):
+            local_peers = occupied.get((local, str(row.get("local_interface")).casefold()))
+            remote_peers = occupied.get((remote, str(row.get("remote_interface")).casefold()))
+            if (local_peers and remote not in local_peers) or (remote_peers and local not in remote_peers):
+                # An advertisement or learned address can pass through a TAP. It does not bypass
+                # the verified cable on that port or the chassis's configured direction.
+                continue
         if kind in ("interface_configuration", "virtual_host_interface"):
             parents = [context["parent_interface"]] if context.get("parent_interface") else []
             members = [*(context.get("members") or ()), *(context.get("bridge_ports") or ()), *(context.get("bond_members") or ())]
@@ -187,23 +204,33 @@ def trace_path(
     *, layer: str = "combined", vlan: int | None = None, vdom: str | None = None,
 ) -> dict[str, Any]:
     """Return bounded paths with evidence and explicit gaps, without transmitting probes."""
+    aliases = {
+        row["context"]["management_node_key"]: row["local_device"]
+        for row in evidence if row["relationship_type"] == "tap_port" and (row.get("context") or {}).get("management_node_key")
+    }
+    if aliases:
+        evidence = [{
+            **row, "local_device": aliases.get(row.get("local_device"), row.get("local_device")),
+            "remote_device": aliases.get(row.get("remote_device"), row.get("remote_device")),
+        } for row in evidence]
     hops = _topology_hops(evidence)
     names = defaultdict(set)
     interfaces = defaultdict(dict)
     transit = {key for key, node in devices.items() if node.get("kind") == "hub" or node.get("role") in _ROLES}
     for key, node in devices.items():
+        canonical = aliases.get(key, key)
         for value in (key, node.get("name"), node.get("ip"), node.get("mac"), node.get("hostname"), node.get("fqdn")):
             if value:
-                names[str(value).casefold()].add(key)
+                names[str(value).casefold()].add(canonical)
         for iface in node.get("interfaces") or ():
             reported = iface.get("name") or iface.get("if_index")
             if reported is not None:
                 for value in (iface.get("name"), iface.get("if_index"), iface.get("id")):
                     if value is not None:
-                        interfaces[key][str(value).casefold()] = str(reported).casefold()
+                        interfaces[canonical][str(value).casefold()] = str(reported).casefold()
     for row in evidence:
         key, kind = row.get("local_device"), row.get("relationship_type")
-        if key and kind in ("virtual_host", "guest_placement", "tap_port"):
+        if key and kind in ("virtual_host", "guest_placement", "tap_port", "interface_inventory"):
             context = row.get("context") or {}
             if node_name := context.get("name"):
                 names[node_name.casefold()].add(key)

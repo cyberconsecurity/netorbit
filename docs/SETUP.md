@@ -125,7 +125,31 @@ Open **Garland TAPs and capture connections** in the NetOrbit integration option
       observed_at: "2026-01-01T12:00:00+00:00"
 ```
 
-Use `netmon`, `corelight` or `other` for capture equipment. A cable record for a network port uses the same fields without `tool`. List monitor outputs in `aggregate_ports` only when their aggregation mode has been verified. You can record a known gap under `visibility_gaps` with `from`, `to` and `description`. For documented SNMP-capable equipment already added as a NetOrbit hub, set `management_device` to its `hub:` identifier to show telemetry for interfaces whose reported names match the port markings.
+Use `netmon`, `corelight` or `other` for capture equipment. A cable record for a network port uses the same fields without `tool`. List monitor outputs in `aggregate_ports` only when their aggregation mode has been verified. You can record a known gap under `visibility_gaps` with `from`, `to` and `description`. Set `management_device` to the NetOrbit device key, a unique device name, or its management IP, DNS name or MAC address. A resolved management device is shown as part of the chassis in the Atlas diagrams. Interface telemetry requires a matching reported port name. Ambiguous references stay visible and unresolved.
+
+For a modular chassis, use a single TAP record and declare each module's ports. Reference its ports as `module/port` everywhere in the chassis record. Keep each verified forwarding direction explicit. A copy can target an output on any module, including an aggregate output. Use one copy entry for each direction and output.
+
+```yaml
+- id: lab-chassis
+  model: Example modular TAP
+  reference: Example verification record
+  verified_at: "2026-12-14T12:00:00+00:00"
+  modules:
+    - {id: pair-a, network_ports: [A, B], monitor_ports: [M1]}
+    - {id: pair-b, network_ports: [A, B], monitor_ports: [M1, spare]}
+  forwarding:
+    - {from: pair-a/A, to: pair-a/B}
+    - {from: pair-a/B, to: pair-a/A}
+    - {from: pair-b/A, to: pair-b/B}
+    - {from: pair-b/B, to: pair-b/A}
+  copies:
+    - {from: pair-a/A, to: pair-a/B, output: pair-a/M1}
+    - {from: pair-a/A, to: pair-a/B, output: pair-b/M1}
+    - {from: pair-b/B, to: pair-b/A, output: pair-b/M1}
+  aggregate_ports: [pair-b/M1]
+```
+
+For cable endpoints, use a NetOrbit device key or a unique inventory identifier. Prefer the reported interface name or use `if-index:24` or `bridge-port:24` to specify the identifier namespace. The diagram preserves the operator-entered endpoint when inventory cannot resolve it. See the [synthetic RC2 fixture](../tests/fixtures/atlas_rc2.json) for a complete record with both inline and capture cables.
 
 ### Zabbix monitoring
 
