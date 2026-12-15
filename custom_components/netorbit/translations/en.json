@@ -281,6 +281,20 @@
     }
   },
   "services": {
+    "query_atlas": {
+      "name": "Query Atlas",
+      "description": "Read a paginated topology dataset with opaque device and interface references.",
+      "fields": {
+        "dataset": {"name": "Dataset", "description": "Select which information to return."},
+        "device": {"name": "Device or interface reference", "description": "Copy an opaque reference from a previous Query Atlas response."},
+        "destination": {"name": "Path destination reference", "description": "A second opaque reference when reading candidate paths."},
+        "layer": {"name": "Layer", "description": "Filter by topology layer."},
+        "classification": {"name": "Classification", "description": "Filter relationship evidence by classification."},
+        "limit": {"name": "Page size", "description": "Maximum number of rows per response."},
+        "offset": {"name": "Page offset", "description": "Use next_offset from the previous response."},
+        "config_entry_id": {"name": "NetOrbit configuration", "description": "Optional instance identifier."}
+      }
+    },
     "diagnose_topology": {
       "name": "Diagnose topology",
       "description": "Review recorded topology conditions, possible failure domains and affected devices.",

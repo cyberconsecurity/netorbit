@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import manage
+from .atlas_api import AtlasRead
 from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, HUB_AP, INTERNET_KEY, ROOT_HUB_ID
 from .logic import extract_addresses, normalize_mac
 from .paths import trace_path
@@ -49,6 +50,11 @@ def candidate_paths(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
 def atlas_diagnostics(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
     changes = coord.data.topology_changes if coord.data else []
     return diagnose_topology(*atlas_inputs(coord), changes, datetime.now(UTC), **args)
+
+
+def query_atlas(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
+    read = AtlasRead(*atlas_inputs(coord), coord._atlas.changes, coord._atlas.redaction_salt)
+    return read.query(datetime.now(UTC), **args)
 
 
 async def _save(hass: HomeAssistant, entry: ConfigEntry, coord: NetOrbitCoordinator, opts: dict[str, Any]) -> None:

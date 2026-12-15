@@ -55,3 +55,6 @@ NetOrbit's **Paste a client list** screen pulls the MAC and IP addresses out of 
 - **TVs, cameras, speakers and smart home gear** stay put, so placing them once is enough.
 - Anything you place yourself, by hand or through an assistant, stays where you put it. To hand a device back to NetOrbit, choose **Automatic** for it.
 - Assistants only see what NetOrbit's tools return: hub and device names, IPs, MACs and status. Nothing leaves your network unless your assistant is a cloud service, in which case that information goes to it.
+## Atlas topology queries
+
+The optional `netorbit_query_atlas` tool and the Home Assistant **NetOrbit: Query Atlas** action expose the same read-only datasets to Home Assistant administrators. Start with `devices` or `interfaces`, then use the returned opaque references with `evidence`, `dependencies` or `paths`. Pass `next_offset` back as `offset` to fetch another page. Query responses omit names, addresses, MACs, URLs and credentials.

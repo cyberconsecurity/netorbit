@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, llm
 from homeassistant.util.json import JsonObjectType
 
-from . import actions
+from . import ATLAS_QUERY_FIELDS, actions
 from .const import DOMAIN, HUB_TYPES
 from .manage import ManageError
 
@@ -54,6 +54,8 @@ Safety:
 - Only make a change the person asked for in this conversation.
 - Changes need a Home Assistant admin. If a tool says the user isn't an admin, tell them to make the change in
   NetOrbit's settings or on the card instead.
+- For Atlas topology, use netorbit_query_atlas. It returns opaque device and interface references and structured evidence.
+  Keep protocol adjacencies, verified cables, reported monitoring and candidate paths distinct.
 """
 
 NOT_ADMIN = (
@@ -88,12 +90,14 @@ class _Tool(llm.Tool):
     integration = DOMAIN  # the integration that provides the tool; Home Assistant asks for it from 2027.10
 
     def __init__(self, name: str, description: str, parameters: vol.Schema, fn, write: bool = True,
-                 destructive: bool = False, idempotent: bool = True, open_world: bool = False) -> None:
+                 destructive: bool = False, idempotent: bool = True, open_world: bool = False,
+                 admin_read: bool = False) -> None:
         self.name = name
         self.description = description
         self.parameters = parameters
         self._fn = fn
         self.write = write
+        self.admin_read = admin_read
         annotations = getattr(llm, "ToolAnnotations", None)
         if annotations is not None:
             # What an assistant may assume about the tool (2026.10+). Left unset, Home Assistant assumes the
@@ -101,8 +105,9 @@ class _Tool(llm.Tool):
             self.annotations = annotations(read_only=not write, destructive=destructive, idempotent=idempotent, open_world=open_world)
 
     async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> llm.ToolResult | JsonObjectType:
-        if self.write and not await _is_admin(hass, llm_context):
-            return _result({"error": NOT_ADMIN}, error=True)
+        if (self.write or self.admin_read) and not await _is_admin(hass, llm_context):
+            message = NOT_ADMIN if self.write else "A Home Assistant admin is required to query Atlas topology."
+            return _result({"error": message}, error=True)
         entry, coord = _entry_coord(hass)
         try:
             result = await self._fn(hass, entry, coord, tool_input.tool_args)
@@ -121,6 +126,13 @@ def _result(data: JsonObjectType, error: bool = False) -> llm.ToolResult | JsonO
 def _tools() -> list[llm.Tool]:
     hub_type = vol.In(HUB_TYPES)
     return [
+        _Tool(
+            "netorbit_query_atlas",
+            "Read a filtered Atlas dataset. Start with devices or interfaces to get opaque IDs. "
+            "Use those IDs to filter evidence or as the two endpoints for paths. Results are paginated and redacted.",
+            vol.Schema(ATLAS_QUERY_FIELDS), lambda h, e, c, a: _sync(actions.query_atlas(c, **a)),
+            write=False, admin_read=True,
+        ),
         _Tool(
             "netorbit_get_map",
             "Get the current network map: hubs, every device with the hub it connects through and how it was placed, "

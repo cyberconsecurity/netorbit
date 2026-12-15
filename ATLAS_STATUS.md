@@ -15,10 +15,10 @@
 | Phase 8 · Lifecycle | Complete | Versioned private storage, restart recovery, configurable retention, bounded change history and reconciliation of partial, failed and successful empty reads. Full regression: 373 Python passed, 7 skipped, 63 frontend passed. |
 | Phase 9 · Path tracing | Complete | Admin read action returns bounded alternate paths, scoped route candidates, dependency direction and uncertainty. Synthetic tests cover TAP directionality, VLAN filtering, alternate links and active route prefixes. 20 targeted Python passed. |
 | Phase 10 · Diagnostics | Complete | Admin read action reports presence, link and utilization conditions, collector status, VLAN and topology changes, migrations, AP changes and monitoring visibility. 10 targeted Python passed. |
-| Phase 11 · Machine-readable and MCP access | Next | Add bounded, filtered, redacted access through existing Home Assistant actions and MCP. |
-| Phase 12 · Release candidate | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
+| Phase 11 · Machine-readable and MCP access | Complete | Admin read action and MCP tool return paginated datasets with stable opaque references and field allowlists. 19 targeted Python passed, 1 skipped. Tests cover MCP schema, authorization, redaction and reference stability. |
+| Phase 12 · Release candidate | Next | Run release validation in isolation, measure representative performance and prepare the candidate package. |
 
-**Resume here.** Expose bounded Atlas queries through the existing authenticated service and LLM/MCP API. Keep credentials, addresses, names and raw infrastructure records out of the new external responses.
+**Resume here.** Validate the complete candidate across every layer, including restart and rollback behavior. Prepare the candidate archive and record remaining live acceptance checks.
 
 **Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 

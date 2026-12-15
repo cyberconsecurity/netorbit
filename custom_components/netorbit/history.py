@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import json
+from secrets import token_hex
 from typing import Any
 
 HISTORY_VERSION = 1
@@ -119,6 +120,7 @@ class AtlasHistory:
     scopes: dict[str, str] = field(default_factory=dict)
     changes: list[dict] = field(default_factory=list)
     baseline: bool = False
+    redaction_salt: str = field(default_factory=lambda: token_hex(32), repr=False)
 
     @classmethod
     def load(cls, payload: Any) -> AtlasHistory:
@@ -138,11 +140,14 @@ class AtlasHistory:
                 "collections": {s: status for s, status in statuses.items() if isinstance(status, dict)}
                 if isinstance(statuses, dict) else {},
             })
+        salt = payload.get("redaction_salt")
+        valid_salt = isinstance(salt, str) and len(salt) == 64 and all(char in "0123456789abcdef" for char in salt)
         return cls(
             nodes,
             _clean(scopes) if isinstance(scopes, dict) else {},
             [_clean(change) for change in changes[-MAX_CHANGES:] if isinstance(change, dict)] if isinstance(changes, list) else [],
             bool(nodes),
+            salt if valid_salt else token_hex(32),
         )
 
     def reconcile(
@@ -231,7 +236,10 @@ class AtlasHistory:
             if history_budget <= 0:
                 break
             changes.append(change)
-        payload = {"version": HISTORY_VERSION, "nodes": nodes, "scopes": self.scopes, "changes": list(reversed(changes))}
+        payload = {
+            "version": HISTORY_VERSION, "nodes": nodes, "scopes": self.scopes,
+            "changes": list(reversed(changes)), "redaction_salt": self.redaction_salt,
+        }
         remaining -= len(json.dumps(payload, ensure_ascii=True))
         for key, node in self.nodes.items():
             size = len(json.dumps({key: node}, ensure_ascii=True))
