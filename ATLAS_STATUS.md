@@ -14,10 +14,11 @@
 | Phase 7 · Visualization | Complete | Eight Atlas views, interface and device search, VLAN and subnet filters, expandable records, port navigation, and non-tree evidence overlays. 63 frontend tests passed. Chromium verified view selection, search, expanded evidence, port navigation and mobile width. |
 | Phase 8 · Lifecycle | Complete | Versioned private storage, restart recovery, configurable retention, bounded change history and reconciliation of partial, failed and successful empty reads. Full regression: 373 Python passed, 7 skipped, 63 frontend passed. |
 | Phase 9 · Path tracing | Complete | Admin read action returns bounded alternate paths, scoped route candidates, dependency direction and uncertainty. Synthetic tests cover TAP directionality, VLAN filtering, alternate links and active route prefixes. 20 targeted Python passed. |
-| Phase 10 · Diagnostics | Next | Correlate offline dependencies, observed changes, monitoring gaps and source failures. |
-| Phases 11–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
+| Phase 10 · Diagnostics | Complete | Admin read action reports presence, link and utilization conditions, collector status, VLAN and topology changes, migrations, AP changes and monitoring visibility. 10 targeted Python passed. |
+| Phase 11 · Machine-readable and MCP access | Next | Add bounded, filtered, redacted access through existing Home Assistant actions and MCP. |
+| Phase 12 · Release candidate | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
 
-**Resume here.** Add read-only diagnostics grounded in observations and local history. Keep possible failure domains and affected devices labeled as inferences.
+**Resume here.** Expose bounded Atlas queries through the existing authenticated service and LLM/MCP API. Keep credentials, addresses, names and raw infrastructure records out of the new external responses.
 
 **Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 

@@ -32,6 +32,12 @@ trace_path:
     vdom: {selector: {text: {}}}
     config_entry_id: {selector: {config_entry: {integration: netorbit}}}
 
+diagnose_topology:
+  fields:
+    hours: {default: 24, selector: {number: {min: 1, max: 168, unit_of_measurement: h, mode: box}}}
+    limit: {default: 50, selector: {number: {min: 1, max: 100, mode: box}}}
+    config_entry_id: {selector: {config_entry: {integration: netorbit}}}
+
 assign_device:
   fields:
     device: {required: true, example: "Living Room TV", selector: {text: {multiple: true}}}

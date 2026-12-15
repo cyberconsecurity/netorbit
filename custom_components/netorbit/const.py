@@ -123,6 +123,7 @@ SERVICE_CONFIRM_HUB: Final = "confirm_hub"
 SERVICE_DISMISS_HUB: Final = "dismiss_hub"
 SERVICE_RESET: Final = "reset_placement"
 SERVICE_TRACE_PATH: Final = "trace_path"
+SERVICE_DIAGNOSE_TOPOLOGY: Final = "diagnose_topology"
 
 # Frontend
 CARD_URL: Final = f"/{DOMAIN}/netorbit-card.js"

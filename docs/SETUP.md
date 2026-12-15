@@ -137,6 +137,8 @@ NetOrbit correlates configured Zabbix addresses, DNS names and inventory MACs ag
 
 Run **NetOrbit: Trace candidate path** in Home Assistant Developer Tools → Actions. Supply device names, addresses or a `device/interface` reference. Switch to **Physical** to use cabling, inline forwarding and protocol adjacency observations. The combined view also considers reachability, virtual and wireless evidence. Use VLAN or VDOM filters to narrow the candidates. The response includes the hops, their sources, unknowns and possible dependents. Firewall policy reachability requires separate verification.
 
+Use **NetOrbit: Diagnose topology** to review link failures, collector status, monitoring gaps, changes and likely upstream dependencies. The response labels observations, inferences and unknowns and identifies systems that may depend on the affected device or link.
+
 ## 3. Finish the rest by hand (about a minute)
 
 Whatever NetOrbit couldn't work out, you can place yourself. Three ways, use whichever is quickest:

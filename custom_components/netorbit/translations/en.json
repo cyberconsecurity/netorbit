@@ -281,6 +281,15 @@
     }
   },
   "services": {
+    "diagnose_topology": {
+      "name": "Diagnose topology",
+      "description": "Review recorded topology conditions, possible failure domains and affected devices.",
+      "fields": {
+        "hours": {"name": "Change history window", "description": "How many hours back to consider recorded changes."},
+        "limit": {"name": "Finding limit", "description": "Maximum number of findings to return."},
+        "config_entry_id": {"name": "NetOrbit configuration", "description": "Optional instance identifier."}
+      }
+    },
     "trace_path": {
       "name": "Trace candidate path",
       "description": "Trace paths supported by collected evidence. Returns hop sources, freshness, uncertainty and possible dependents.",

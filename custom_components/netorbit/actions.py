@@ -5,6 +5,7 @@ Each returns a small dict describing what happened, in words an assistant can re
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,7 @@ from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, HUB_AP, INTERNET_KEY, 
 from .logic import extract_addresses, normalize_mac
 from .paths import trace_path
 from .topology import verified_cabling
+from .topology_diagnostics import diagnose_topology
 
 if TYPE_CHECKING:
     from .coordinator import NetOrbitCoordinator
@@ -33,7 +35,7 @@ def atlas_inputs(coord: NetOrbitCoordinator) -> tuple[dict[str, dict], list[dict
         key: {
             "name": n.name, "kind": n.kind, "ip": n.ip, "mac": n.mac, "hostname": n.hostname, "fqdn": n.fqdn,
             "role": n.topology_role, "link": f"hub:{n.link}" if n.link else None, "status": n.status,
-            "interfaces": n.interfaces, "collections": n.topology_collections,
+            "interfaces": n.interfaces, "collections": n.topology_collections, "last_seen": n.last_seen, "sleepy": n.sleepy,
         }
         for key, n in nodes.items()
     }
@@ -42,6 +44,11 @@ def atlas_inputs(coord: NetOrbitCoordinator) -> tuple[dict[str, dict], list[dict
 
 def candidate_paths(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
     return trace_path(*atlas_inputs(coord), **args)
+
+
+def atlas_diagnostics(coord: NetOrbitCoordinator, **args: Any) -> dict[str, Any]:
+    changes = coord.data.topology_changes if coord.data else []
+    return diagnose_topology(*atlas_inputs(coord), changes, datetime.now(UTC), **args)
 
 
 async def _save(hass: HomeAssistant, entry: ConfigEntry, coord: NetOrbitCoordinator, opts: dict[str, Any]) -> None:

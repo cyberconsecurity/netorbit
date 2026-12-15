@@ -32,6 +32,7 @@ from .const import (
     SERVICE_SCAN,
     SERVICE_TRACK,
     SERVICE_TRACE_PATH,
+    SERVICE_DIAGNOSE_TOPOLOGY,
     SERVICE_UPDATE_DEVICE,
     SERVICE_UPDATE_HUB,
     SERVICE_EXPORT,
@@ -56,6 +57,10 @@ PATH_FIELDS = {
     vol.Optional("vlan"): vol.All(vol.Coerce(int), vol.Range(min=1, max=4094)),
     vol.Optional("vdom"): vol.All(cv.string, vol.Length(min=1, max=31)),
 }
+DIAGNOSTIC_FIELDS = {
+    vol.Optional("hours", default=24): vol.All(vol.Coerce(int), vol.Range(min=1, max=168)),
+    vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+}
 DEVICE_LIST = vol.All(cv.ensure_list, [cv.string])
 # Free text per hub or device: {label: value}; a null or empty value removes that label.
 FIELDS = vol.Schema({cv.string: vol.Any(None, cv.string)})
@@ -70,6 +75,7 @@ SCHEMAS: dict[str, vol.Schema] = {
                                 vol.Optional("device"): cv.string}),
     SERVICE_SCAN: vol.Schema(ENTRY),
     SERVICE_TRACE_PATH: vol.Schema({**ENTRY, **PATH_FIELDS}),
+    SERVICE_DIAGNOSE_TOPOLOGY: vol.Schema({**ENTRY, **DIAGNOSTIC_FIELDS}),
     SERVICE_ASSIGN: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST, vol.Required("hub"): cv.string}),
     SERVICE_RESET: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST}),
     SERVICE_ADD_HUB: vol.Schema({**ENTRY, vol.Optional("name"): cv.string, vol.Optional("type", default="access_point"): vol.In(HUB_TYPES),
@@ -118,11 +124,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _trace(entry, coord, args):
         return actions.candidate_paths(coord, **args)
 
+    async def _diagnose(entry, coord, args):
+        return actions.atlas_diagnostics(coord, **args)
+
     table = {
         SERVICE_TRACK: lambda e, c, a: actions.track(hass, e, c, **a),
         SERVICE_IGNORE: lambda e, c, a: actions.ignore(hass, e, c, **a),
         SERVICE_SCAN: _scan,
         SERVICE_TRACE_PATH: _trace,
+        SERVICE_DIAGNOSE_TOPOLOGY: _diagnose,
         SERVICE_ASSIGN: lambda e, c, a: actions.assign(hass, e, c, a["device"], a["hub"]),
         SERVICE_RESET: lambda e, c, a: actions.reset(hass, e, c, a["device"]),
         SERVICE_ADD_HUB: lambda e, c, a: actions.add_hub(hass, e, c, a.get("name"), a.get("type"), a.get("parent"), a.get("ip"), a.get("mac"), a.get("device")),
