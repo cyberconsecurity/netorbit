@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -160,6 +161,63 @@ def client_access_points(hass: HomeAssistant) -> dict[str, str]:
 
 # A client the controller hasn't heard from in this long is treated as gone, as UniFi's own trackers do by default.
 UNIFI_CLIENT_FRESH = 300
+MAX_UNIFI_ASSOCIATIONS = 4096
+
+
+@dataclass(frozen=True)
+class UnifiAssociation:
+    client_mac: str
+    ap_mac: str
+    bssid: str | None
+    ssid: str | None
+    vlan_id: int | None
+    signal_dbm: int | None
+    tx_rate_kbps: int | None
+    rx_rate_kbps: int | None
+    seen_at: float | None
+    previous_ap_mac: str | None = None
+    previous_seen_at: float | None = None
+    ap_change_observed_at: float | None = None
+
+
+def unifi_wireless(hass: HomeAssistant, now: float) -> dict[str, list[UnifiAssociation] | None]:
+    """Read association evidence from the locally loaded UniFi entries."""
+    out = {}
+    for entry in hass.config_entries.async_entries("unifi"):
+        api = getattr(getattr(entry, "runtime_data", None), "api", None)
+        handler = getattr(api, "clients", None)
+        out[entry.entry_id] = None
+        if handler is None:
+            continue
+        try:
+            raw_clients = _unifi_raw(handler)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("NetOrbit couldn't read UniFi associations: %s", type(err).__name__)
+            continue
+        if len(raw_clients) > MAX_UNIFI_ASSOCIATIONS:
+            continue
+        rows = []
+        for raw in raw_clients:
+            client, ap = normalize_mac(raw.get("mac")), normalize_mac(raw.get("ap_mac"))
+            if not client or not ap or raw.get("is_wired"):
+                continue
+            seen = raw.get("last_seen")
+            if type(seen) not in (int, float) or not math.isfinite(seen):
+                seen = None
+            elif seen < now - UNIFI_CLIENT_FRESH or seen > now + 30:
+                continue
+            vlan, signal = raw.get("vlan"), raw.get("signal")
+            ssid = raw.get("essid")
+            tx, rx = raw.get("tx_rate"), raw.get("rx_rate")
+            rows.append(UnifiAssociation(
+                client, ap, normalize_mac(raw.get("bssid")), ssid[:255] if isinstance(ssid, str) and ssid else None,
+                vlan if type(vlan) is int and 1 <= vlan <= 4094 else None,
+                signal if type(signal) is int and -127 <= signal <= 0 else None,
+                tx if type(tx) is int and tx > 0 else None, rx if type(rx) is int and rx > 0 else None,
+                seen,
+            ))
+        out[entry.entry_id] = sorted(rows, key=lambda row: row.client_mac)
+    return out
 
 
 def unifi_network(hass: HomeAssistant, now: float | None = None) -> tuple[dict[str, str], dict[str, str]]:

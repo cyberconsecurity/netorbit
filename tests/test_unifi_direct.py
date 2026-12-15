@@ -28,13 +28,14 @@ class _Handler(dict):
     """Stands in for an aiounifi API handler: iterate keys, look items up by key."""
 
 
-def _unifi(hass: HomeAssistant, clients: list[dict], devices: list[dict]) -> None:
+def _unifi(hass: HomeAssistant, clients: list[dict], devices: list[dict]) -> MockConfigEntry:
     entry = MockConfigEntry(domain="unifi", title="UniFi")
     entry.add_to_hass(hass)
     entry.runtime_data = SimpleNamespace(api=SimpleNamespace(
         clients=_Handler({c["mac"]: SimpleNamespace(raw=c) for c in clients}),
         devices=_Handler({d["mac"]: SimpleNamespace(raw=d) for d in devices}),
     ))
+    return entry
 
 
 async def test_reads_the_unifi_client_list(hass: HomeAssistant) -> None:
@@ -60,6 +61,48 @@ async def test_nothing_breaks_without_unifi_or_with_an_unloaded_entry(hass: Home
     assert unifi_network(hass) == ({}, {})
     MockConfigEntry(domain="unifi").add_to_hass(hass)  # set up but not loaded: no runtime_data
     assert unifi_network(hass) == ({}, {})
+
+
+async def test_wireless_evidence_records_metrics_ap_change_and_source_failure(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    now = time.time()
+    raw = {
+        "mac": TV_MAC, "ap_mac": AP_MAC, "is_wired": False, "last_seen": now - 30, "essid": "Test WLAN",
+        "bssid": AP2_RADIO, "vlan": 17, "signal": -65, "tx_rate": 300_000, "rx_rate": 260_000,
+    }
+    unifi = _unifi(hass, [raw], [])
+    entry = _entry("auto")
+    await _setup(hass, entry)
+
+    def association():
+        return next(r for r in _node_states(hass)["living-room-tv"].attributes["relationship_evidence"]
+                    if r["relationship_type"] == "wireless_association")
+
+    async def refresh():
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    first = association()
+    assert first["classification"] == "confirmed" and first["remote_device"] == "hub:u6_lite_hall"
+    assert first["remote_interface"] == AP2_RADIO
+    assert first["context"]["layer"] == "wireless" and first["context"]["vlan_id"] == 17
+    assert first["context"]["signal_dbm"] == -65 and first["context"]["tx_rate_kbps"] == 300_000
+    assert first["context"]["ssid"] == "Test WLAN"
+
+    raw.update(ap_mac=AP2_MAC, last_seen=now - 5)
+    await refresh()
+    moved = association()
+    assert moved["remote_device"] == AP2_MAC
+    assert moved["context"]["previous_ap_mac"] == AP_MAC and moved["context"]["ap_change_observed_at"] == now - 5
+    unifi.runtime_data.api.clients = None
+    await refresh()
+    assert association() == {**moved, "freshness": "stale"}
+    assert _node_states(hass)["Router"].attributes["topology_collections"][moved["source"]]["status"] == "failed"
+
+    unifi.runtime_data.api.clients = _Handler()
+    await refresh()
+    assert _node_states(hass)["living-room-tv"].attributes["relationship_evidence"] is None
+    assert _node_states(hass)["Router"].attributes["topology_collections"][moved["source"]]["status"] == "success"
 
 
 async def test_two_aps_on_one_port_are_told_apart_by_unifi(hass: HomeAssistant, fake_net) -> None:

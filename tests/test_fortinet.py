@@ -417,7 +417,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
     }
     scoped = {
         ("fortigate_interface_config", "lab"): [
-            {"name": "uplink", "type": "aggregate", "fortilink": "enable", "member": [{"name": "port1"}]},
+            {"name": "uplink", "type": "aggregate", "role": "wan", "fortilink": "enable", "member": [{"name": "port1"}]},
             {"name": "tenant", "interface": "uplink", "type": "vlan", "vlanid": 120,
              "ip": "198.51.100.1 255.255.255.0", "private-password": "omit-me"},  # example-ok: IPv4 netmask
         ],
@@ -452,6 +452,8 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert active["context"]["default_route"] and active["context"]["configured"] is False
         assert active["remote_device"] == "192.0.2.254" and active["context"]["vrf"] == 2
         assert active["local_port"] is None and active["context"]["vdom"] == "lab"
+        wan = next(r for r in rows if r["relationship_type"] == "wan_next_hop")
+        assert wan["classification"] == "inferred" and wan["remote_device"] == "192.0.2.254"
         svi = next(r for r in rows if r["source"] == "fortigate_interface_config:lab" and r["local_interface"] == "tenant")
         assert svi["context"]["parent_interface"] == "uplink" and svi["context"]["subnet"] == "198.51.100.0/24"
         assert "omit-me" not in str(svi)
@@ -470,6 +472,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert next(r for r in attrs()["relationship_evidence"] if r["source"] == active["source"]) == {
             **active, "freshness": "stale",
         }
+        assert all(r["relationship_type"] != "wan_next_hop" for r in attrs()["relationship_evidence"])
         assert attrs()["topology_collections"]["fortigate_zones:lab"]["status"] == "success"
         assert all(r["relationship_type"] != "zone_membership" for r in attrs()["relationship_evidence"])
 

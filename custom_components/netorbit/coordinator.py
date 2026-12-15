@@ -6,7 +6,7 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 import ipaddress
 import logging
@@ -98,6 +98,8 @@ from .logic import (
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
 from .sources import (
+    UNIFI_CLIENT_FRESH,
+    UnifiAssociation,
     client_access_points,
     ping_names_by_ip,
     registry_by_mac,
@@ -106,6 +108,7 @@ from .sources import (
     unifi_client_ips,
     unifi_network,
     unifi_online_macs,
+    unifi_wireless,
 )
 from .fortinet import (
     ARP_PATHS,
@@ -281,6 +284,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._topology = Topology()
         self._controller_ap: dict[str, str] = {}
         self._controller_ips: dict[str, str] = {}  # network device mac -> IP, from the UniFi integration
+        self._unifi_wireless: dict[str, ObservationSnapshot[list[UnifiAssociation]]] = {}
         self._ap_clients: dict[str, str] = {}  # client MAC -> hub id, from the AP's own SNMP client table
         self._suggestions: list[dict[str, Any]] = []
         self._community_asked: set[str] = set()  # IPs already asked with the custom SNMP community
@@ -428,6 +432,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 rec["ip"] = ip
         self._controller_ap = client_access_points(self.hass)
         self._controller_ips = unifi_network(self.hass)[1]
+        self._refresh_unifi_wireless(dt_util.utcnow())
         self._save()
         self._alive_keys = {k for k, _ in alive}
         data = self._build(now, self._alive_keys)
@@ -1689,6 +1694,18 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             classification="confirmed", layer="logical", configured=configured,
                             default_route=default_route, **row,
                         )
+                        if not configured and default_route and row["gateway"] and snapshot.status.status == "success":
+                            interface_config = self._forti_logical_reads.get(("fortigate_interface_config", vdom))
+                            if interface_config and interface_config.status.status == "success" and any(
+                                info["name"] == row["interface"] and info["vdom"] == row["vdom"]
+                                and info["role"] == "wan"
+                                for info in interface_config.data
+                            ):
+                                record(
+                                    scope, "wan_next_hop", row["interface"], None, row["gateway"],
+                                    classification="inferred", layer="logical", vdom=row["vdom"], vrf=row["vrf"],
+                                    subnet=row["subnet"], interface_role="wan",
+                                )
 
             for record_data in verified_cabling(hub.get("verified_cabling")):
                 interface = record_data["local_interface"]
@@ -1706,6 +1723,77 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             )
             node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
+        self._attach_unifi_wireless(nodes)
+
+    def _refresh_unifi_wireless(self, now: datetime) -> None:
+        snapshots = {}
+        now_epoch = now.timestamp()
+        for entry_id, rows in unifi_wireless(self.hass, now_epoch).items():
+            previous = self._unifi_wireless.get(entry_id, ObservationSnapshot())
+            if rows is not None:
+                by_mac = {row.client_mac: row for row in previous.data or ()}
+                updated = []
+                for row in rows:
+                    old = by_mac.get(row.client_mac)
+                    if old and old.seen_at is not None and row.seen_at is not None:
+                        if old.seen_at > row.seen_at:
+                            if now_epoch - old.seen_at <= UNIFI_CLIENT_FRESH:
+                                row = old
+                        elif old.ap_mac != row.ap_mac and 0 < row.seen_at - old.seen_at <= UNIFI_CLIENT_FRESH:
+                            row = replace(
+                                row, previous_ap_mac=old.ap_mac, previous_seen_at=old.seen_at,
+                                ap_change_observed_at=row.seen_at,
+                            )
+                        elif (
+                            old.ap_mac == row.ap_mac and old.ap_change_observed_at is not None
+                            and now_epoch - old.ap_change_observed_at <= UNIFI_CLIENT_FRESH
+                        ):
+                            row = replace(
+                                row, previous_ap_mac=old.previous_ap_mac, previous_seen_at=old.previous_seen_at,
+                                ap_change_observed_at=old.ap_change_observed_at,
+                            )
+                    updated.append(row)
+                rows = updated
+            snapshots[entry_id] = previous.with_result(rows, now.isoformat())
+        self._unifi_wireless = snapshots
+
+    def _attach_unifi_wireless(self, nodes: dict[str, Node]) -> None:
+        if not self._unifi_wireless:
+            return
+        by_mac: dict[str, list[Node]] = {}
+        ap_by_ip: dict[str, list[Node]] = {}
+        for node in nodes.values():
+            if node.mac:
+                by_mac.setdefault(node.mac.lower(), []).append(node)
+            if node.ip and node.hub_type in (HUB_AP, HUB_MESH):
+                ap_by_ip.setdefault(node.ip, []).append(node)
+        root = nodes[f"hub:{ROOT_HUB_ID}"]
+        for entry_id, snapshot in self._unifi_wireless.items():
+            status = snapshot.status
+            collection = f"unifi_wireless:{entry_id}"
+            if root.topology_collections is None:
+                root.topology_collections = {}
+            root.topology_collections[collection] = asdict(status)
+            for row in snapshot.data or ():
+                clients = by_mac.get(row.client_mac, ())
+                client = clients[0] if len(clients) == 1 else None
+                aps = [node for node in by_mac.get(row.ap_mac, ()) if node.hub_type in (HUB_AP, HUB_MESH)]
+                if not aps and (ip := self._controller_ips.get(row.ap_mac)):
+                    aps = ap_by_ip.get(ip, [])
+                ap = aps[0] if len(aps) == 1 else None
+                owner = client or ap
+                if owner is None:
+                    continue
+                if owner.relationship_evidence is None:
+                    owner.relationship_evidence = []
+                observed = dt_util.utc_from_timestamp(row.seen_at).isoformat() if row.seen_at is not None else None
+                freshness = "stale" if status.status == "failed" else "current" if observed else "unknown"
+                evidence = RelationshipEvidence(
+                    client.key if client else row.client_mac, None, None, "wireless_association", collection,
+                    observed, freshness, "confirmed" if observed else "unknown", ap.key if ap else row.ap_mac, row.bssid,
+                    {"layer": "wireless", **asdict(row)},
+                )
+                owner.relationship_evidence.append(asdict(evidence))
 
     def _fgt_port_of(self, ip: str | None) -> str | None:
         """The FortiGate physical port an address sits behind, when it is on a port with a subnet of its own."""
