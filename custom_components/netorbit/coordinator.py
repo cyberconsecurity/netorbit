@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -93,7 +94,7 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .snmp import ForwardingTable, PortInfo, SnmpClient, is_grandstream
+from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, PortInfo, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
 from .sources import (
     client_access_points,
@@ -171,6 +172,7 @@ class Node:
     port_speed: int | None = None  # that port's link speed in Mb/s, when the switch reports it
     relationship_evidence: list[dict[str, Any]] | None = None
     topology_collections: dict[str, Any] | None = None
+    interfaces: list[dict[str, Any]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -253,6 +255,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._port_info: dict[str, dict[int, Any]] = {}  # switch hub id -> {bridge port: PortInfo}
         self._snmp_fdb: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
         self._snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
+        self._snmp_interfaces: dict[tuple[str, str], ObservationSnapshot[InterfaceInventory]] = {}
+        self._snmp_lldp: dict[tuple[str, str], ObservationSnapshot[list[LldpNeighbor]]] = {}
         self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
@@ -897,35 +901,46 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._community_asked |= {ip for ip in targets if ip in trusted}
 
     async def _read_tables(self) -> dict[str, dict[str, int]]:
-        """Keep the last forwarding snapshot for each configured bridge on a failed read."""
+        """Read authorized SNMP hubs, keeping each source's last complete result."""
         tables: dict[str, dict[str, int]] = {}
         snapshots: dict[tuple[str, str], ObservationSnapshot[ForwardingTable]] = {}
         port_info: dict[str, dict[int, Any]] = {}
         snmp_ports: dict[tuple[str, str], dict[int, PortInfo]] = {}
+        interfaces: dict[tuple[str, str], ObservationSnapshot[InterfaceInventory]] = {}
+        neighbors: dict[tuple[str, str], ObservationSnapshot[list[LldpNeighbor]]] = {}
         for hub in self.opts[CONF_HUBS] if self.opts[CONF_SNMP_ENABLED] else ():
             host = hub.get("host")
             info = self._snmp_info(hub)
             key = (hub["id"], host)
             snapshot = self._snmp_fdb.get(key)
-            if not host or (info and not info.get("bridge")) or (not info and snapshot is None):
+            if not host or (not info and snapshot is None and key not in self._snmp_interfaces):
                 continue
-            snapshot = ObservationSnapshot(snapshot.data, snapshot.status) if snapshot else ObservationSnapshot()
-            snapshots[key] = snapshot
-            previous = snapshot.data.qbridge if snapshot.data is not None else None
             custom = (info or {}).get("community") == "custom"
             comm = self._communities()[0] if custom else SNMP_DEFAULT_COMMUNITY
+            now = dt_util.utcnow().isoformat()
+            inventory = self._snmp_interfaces.get(key, ObservationSnapshot())
+            lldp = self._snmp_lldp.get(key, ObservationSnapshot())
+            inventory_data, lldp_data = await asyncio.gather(
+                self._snmp.interface_inventory(host, comm), self._snmp.lldp_neighbors(host, comm),
+            )
+            interfaces[key] = inventory = inventory.with_result(inventory_data, now)
+            neighbors[key] = lldp.with_result(lldp_data, now)
+            if info is not None and not info.get("bridge"):
+                continue
+            snapshot = snapshot or ObservationSnapshot()
+            previous = snapshot.data.qbridge if snapshot.data is not None else None
             table = await self._snmp.forwarding_table(host, comm, previous)
-            snapshot.update(table, dt_util.utcnow().isoformat())
-            ports = None
-            if table is not None:
-                ports = await self._snmp.port_info(host, comm)
-            snmp_ports[key] = ports or self._snmp_ports.get(key, {})
+            snapshots[key] = snapshot = snapshot.with_result(table, now)
+            if inventory.data is not None:
+                snmp_ports[key] = inventory.data.legacy_ports()
+            if snapshot.data is not None or snmp_ports.get(key):
+                port_info[hub["id"]] = snmp_ports.get(key, {})
             if snapshot.data is not None:
                 legacy = snapshot.data.legacy_table()
                 if legacy:
                     tables[hub["id"]] = legacy
-                port_info[hub["id"]] = snmp_ports[key]
         self._snmp_fdb, self._snmp_ports, self._port_info = snapshots, snmp_ports, port_info
+        self._snmp_interfaces, self._snmp_lldp = interfaces, neighbors
         return tables
 
     async def _read_ap_clients(self) -> dict[str, str]:
@@ -1419,6 +1434,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def _attach_relationship_evidence(self, nodes: dict[str, Node]) -> None:
         """Expose the observations independently of which neighbors the map draws."""
         by_mac = {n.mac.lower(): n.key for n in nodes.values() if n.mac}
+        mac_counts = Counter(n.mac.lower() for n in nodes.values() if n.mac)
         serials = {h["id"]: h["forti_serial"] for h in self.opts[CONF_HUBS] if h.get("forti_serial")}
         by_serial = {serial.casefold(): f"hub:{key}" for key, serial in serials.items()}
         orphaned = {}
@@ -1441,8 +1457,65 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 ))
 
             key = (hub_id, node.ip)
-            fdb = self._snmp_fdb.get(key) if self.opts[CONF_SNMP_ENABLED] else None
+            enabled = self.opts[CONF_SNMP_ENABLED]
+            fdb = self._snmp_fdb.get(key) if enabled else None
+            inventory = self._snmp_interfaces.get(key) if enabled else None
+            lldp = self._snmp_lldp.get(key) if enabled else None
             serial = serials.get(hub_id)
+            uses_snmp_ports = not serial and not (hub_id == ROOT_HUB_ID and self._fgt_ports)
+            interface_ids = {}
+            if inventory and inventory.status:
+                collections["snmp_interfaces"] = inventory.status
+                if inventory.data is not None:
+                    by_index = inventory.data.interfaces
+                    counts = Counter(info.name for info in by_index.values() if info.name)
+                    interface_ids = {
+                        index: f"if-name:{info.name}" if counts[info.name] == 1 else f"if-index:{index}"
+                        for index, info in by_index.items()
+                    }
+                    bridge_ports: dict[int, list[int]] = {}
+                    for port, index in inventory.data.bridge_ports.items():
+                        bridge_ports.setdefault(index, []).append(port)
+                    node.interfaces = [
+                        {
+                            **asdict(info), "id": interface_ids[index], "if_index": index,
+                            "bridge_ports": bridge_ports.get(index, []), "source": "snmp_interfaces",
+                            "observed_at": inventory.status.last_success_at,
+                            "freshness": "current" if inventory.status.status == "success" else "stale",
+                        }
+                        for index, info in by_index.items()
+                    ]
+            if lldp and lldp.status:
+                collections["snmp_lldp"] = lldp.status
+                # An ifIndex can be reused. Join observations from the same sweep.
+                mapping = (
+                    inventory.data if inventory and inventory.status
+                    and inventory.status.last_success_at == lldp.status.last_success_at else None
+                )
+                info = self._snmp_info(hub)
+                bridge = info.get("bridge") if info else None
+                for nb in lldp.data or ():
+                    index = _lldp_interface(nb, mapping, bridge)
+                    port = nb.local_port_number
+                    local_port = (
+                        port if uses_snmp_ports and mapping and index is not None
+                        and mapping.bridge_ports.get(port) == index and port in ports else None
+                    )
+                    chassis_mac = parse_mac(nb.chassis_id) if nb.chassis_subtype == 4 else None
+                    matched = by_mac.get(chassis_mac) if mac_counts[chassis_mac] == 1 else None
+                    peer = matched or chassis_mac or (
+                        f"lldp-chassis:{nb.chassis_subtype}:{nb.chassis_id}" if nb.chassis_id else None
+                    )
+                    name = mapping.interfaces[index].name if index is not None else None
+                    record(
+                        "snmp_lldp", "protocol_adjacency", name or nb.local_id, local_port, peer, nb.remote_id,
+                        classification="confirmed" if peer and nb.remote_id else "unknown",
+                        protocol="lldp", node_key=matched, if_index=index, interface_id=interface_ids.get(index),
+                        lldp_local_port_number=port, lldp_local_id=nb.local_id,
+                        lldp_local_subtype=nb.local_subtype, lldp_remote_subtype=nb.remote_subtype,
+                        lldp_remote_index=nb.remote_index, lldp_time_mark=nb.time_mark,
+                        chassis_id=nb.chassis_id, chassis_subtype=nb.chassis_subtype, system_name=nb.system_name,
+                    )
             if fdb and fdb.status:
                 collections["snmp_fdb"] = fdb.status
                 if fdb.data is not None:
@@ -1452,7 +1525,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         name = info.get("name") if if_index is not None else None
                         record(
                             "snmp_fdb", "mac_reachability", name or row.port,
-                            row.port if not serial and not (hub_id == ROOT_HUB_ID and self._fgt_ports) else None,
+                            row.port if uses_snmp_ports else None,
                             by_mac.get(row.mac, row.mac), classification="inferred", mac=row.mac,
                             bridge_port=row.port, if_index=if_index, fdb_id=row.fdb_id,
                             vlan_indices=fdb.data.vlan_indices.get(row.fdb_id, []),
@@ -1787,6 +1860,23 @@ def _reverse_dns(ip: str) -> str | None:
 
 def _ip_sort(ip: str) -> tuple[int, ...]:
     return tuple(int(p) for p in ip.split("."))
+
+
+def _lldp_interface(
+    neighbor: LldpNeighbor, inventory: InterfaceInventory | None, bridge: bool | None,
+) -> int | None:
+    if inventory is None:
+        return None
+    port = neighbor.local_port_number
+    index = inventory.bridge_ports.get(port) if bridge else port if bridge is False else None
+    field = {1: "alias", 5: "name"}.get(neighbor.local_subtype)
+    named = [
+        candidate for candidate, info in inventory.interfaces.items()
+        if getattr(info, field) == neighbor.local_id
+    ] if field and neighbor.local_id else []
+    if index in inventory.interfaces:
+        return index if not named or index in named else None
+    return named[0] if len(named) == 1 else None
 
 
 def _port_dict(info: Any) -> dict[str, Any]:

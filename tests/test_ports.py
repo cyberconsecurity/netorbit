@@ -7,16 +7,115 @@ from unittest.mock import patch
 from homeassistant.core import HomeAssistant
 
 from custom_components.netorbit.snmp import (
+    OID_BASE_PORT_IFINDEX, OID_IF_ADMIN_STATUS, OID_IF_DESCR, OID_IF_DUPLEX, OID_IF_HIGH_SPEED,
+    OID_IF_NAME, OID_IF_OPER_STATUS, OID_IF_SPEED,
     OID_FDB_PORT, OID_Q_FDB_PORT, OID_VLAN_FDB_ID, FdbObservation, ForwardingTable, PortInfo, build_port_info,
+    OID_LLDP_LOC_ID, OID_LLDP_LOC_SUBTYPE, OID_LLDP_REM_CHASSIS_ID, OID_LLDP_REM_CHASSIS_SUBTYPE,
+    OID_LLDP_REM_PORT_ID, OID_LLDP_REM_PORT_SUBTYPE, InterfaceInfo, InterfaceInventory, LldpNeighbor,
 )
 from custom_components.netorbit.topology import switch_ports
 
 from .test_auto_and_tools import AP_MAC, GW_MAC, NAS_MAC, SW_MAC, TV_MAC, _network
-from .test_grandstream import _client, _mac_tuple, _tuple
+from .test_grandstream import Octets, _client, _mac_tuple, _tuple
 from .test_integration import _entry, _node_states, _setup
 
 PC_MAC = "00:00:5e:00:53:40"
 PHONE_MAC = "00:00:5e:00:53:41"
+
+
+async def test_interface_inventory_separates_bridge_ports_and_ifindex() -> None:
+    def row(oid, index, value):
+        return [(_tuple(oid) + (index,), value)]
+
+    client = _client({
+        OID_BASE_PORT_IFINDEX: row(OID_BASE_PORT_IFINDEX, 2, 102),
+        OID_IF_NAME: row(OID_IF_NAME, 102, "Gi1/0/2"),
+        OID_IF_DESCR: row(OID_IF_DESCR, 102, "Gigabit Ethernet"),
+        OID_IF_ADMIN_STATUS: row(OID_IF_ADMIN_STATUS, 102, 1),
+        OID_IF_OPER_STATUS: row(OID_IF_OPER_STATUS, 102, 2),
+        OID_IF_DUPLEX: row(OID_IF_DUPLEX, 102, 3),
+        OID_IF_HIGH_SPEED: row(OID_IF_HIGH_SPEED, 102, 0),
+        OID_IF_SPEED: row(OID_IF_SPEED, 102, 1_000_000_000),
+    })
+    assert await client.interface_inventory("192.0.2.2", "public") == InterfaceInventory({
+        102: InterfaceInfo(name="Gi1/0/2", description="Gigabit Ethernet", admin_status=1,
+                           oper_status=2, duplex="full", speed_mbps=1000),
+    }, {2: 102})
+    assert await client.port_info("192.0.2.2", "public") == {2: PortInfo(name="Gi1/0/2", up=False, if_index=102)}
+    assert await _client({}).interface_inventory("192.0.2.2", "public") == InterfaceInventory()
+    assert await _client({OID_IF_OPER_STATUS: "error"}).interface_inventory("192.0.2.2", "public") is None
+
+
+async def test_lldp_walk_keeps_full_index_and_distinguishes_failure_from_empty() -> None:
+    a, b = (5, 1, 1), (5, 2, 1)
+
+    def column(oid, first, second):
+        return [(_tuple(oid) + a, first), (_tuple(oid) + b, second)]
+
+    rows = {
+        OID_LLDP_LOC_ID: [(_tuple(OID_LLDP_LOC_ID) + (1,), Octets(b"Gi/1"))],
+        OID_LLDP_LOC_SUBTYPE: [(_tuple(OID_LLDP_LOC_SUBTYPE) + (1,), 5)],
+        OID_LLDP_REM_CHASSIS_SUBTYPE: column(OID_LLDP_REM_CHASSIS_SUBTYPE, 4, 7),
+        OID_LLDP_REM_CHASSIS_ID: column(OID_LLDP_REM_CHASSIS_ID, Octets(bytes(_mac_tuple(AP_MAC))), Octets(b"peer")),
+        OID_LLDP_REM_PORT_SUBTYPE: column(OID_LLDP_REM_PORT_SUBTYPE, 5, 7),
+        OID_LLDP_REM_PORT_ID: column(OID_LLDP_REM_PORT_ID, Octets(b"eth0"), Octets(b"3")),
+    }
+    assert await _client(rows).lldp_neighbors("192.0.2.2", "public") == [
+        LldpNeighbor(5, 1, 1, "Gi/1", 5, AP_MAC, 4, "eth0", 5, None),
+        LldpNeighbor(5, 2, 1, None, None, "peer", 7, "3", 7, None),
+    ]
+    assert await _client({}).lldp_neighbors("192.0.2.2", "public") == []
+    for bad in ("error", rows[OID_LLDP_REM_PORT_ID][:1]):
+        assert await _client({**rows, OID_LLDP_REM_PORT_ID: bad}).lldp_neighbors("192.0.2.2", "public") is None
+
+
+async def test_snmp_lldp_is_independent_of_fdb_and_keeps_unmapped_peers(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    host = "192.0.2.2"
+    fake_net.interfaces[host] = InterfaceInventory({
+        2: InterfaceInfo(name="eth2", oper_status=1),
+        101: InterfaceInfo(name="Gi1/0/1", oper_status=1),
+    }, {1: 101})
+    fake_net.forwarding[host] = None
+    fake_net.lldp[host] = [
+        LldpNeighbor(1, 1, 1, "Gi1/0/1", 5, AP_MAC, 4, "eth0", 5, "ap"),
+        LldpNeighbor(1, 1, 2, "Gi1/0/1", 5, "other", 7, "lan", 5, "other"),
+        LldpNeighbor(1, 2, 1, "2", 7, AP_MAC, 4, "eth1", 5, "ap"),
+    ]
+    entry = _entry("auto")
+    await _setup(hass, entry)
+
+    def attrs():
+        return _node_states(hass)["core-switch"].attributes
+
+    async def sweep():
+        entry.runtime_data.request_sweep(probe=True)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    def neighbors():
+        return [row for row in attrs()["relationship_evidence"] or [] if row["source"] == "snmp_lldp"]
+
+    assert attrs()["interfaces"][1]["id"] == "if-name:Gi1/0/1"
+    assert attrs()["topology_collections"]["snmp_fdb"]["status"] == "failed"
+    rows = neighbors()
+    assert [(r["local_port"], r["classification"], r["remote_interface"]) for r in rows] == [
+        (1, "conflicting", "eth0"), (1, "conflicting", "lan"), (None, "confirmed", "eth1"),
+    ]
+    assert rows[0]["context"]["interface_id"] == "if-name:Gi1/0/1"
+    assert rows[2]["local_interface"] == "2" and rows[2]["context"]["if_index"] is None
+
+    fake_net.interfaces[host] = None
+    fake_net.lldp[host] = None
+    await sweep()
+    assert neighbors() == [{**row, "freshness": "stale"} for row in rows]
+    assert attrs()["interfaces"][1]["freshness"] == "stale"
+
+    fake_net.interfaces[host] = InterfaceInventory()
+    fake_net.lldp[host] = []
+    await sweep()
+    assert attrs()["interfaces"] == [] and neighbors() == []
+    assert attrs()["topology_collections"]["snmp_lldp"]["status"] == "success"
 
 
 async def test_fdb_walk_uses_the_vlan_mapping_and_rejects_partial_walks() -> None:

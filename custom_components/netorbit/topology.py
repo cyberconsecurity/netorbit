@@ -43,6 +43,11 @@ class ObservationSnapshot(Generic[_T]):
         else:
             self.status = CollectionStatus("failed", now, self.status.last_success_at if self.status else None)
 
+    def with_result(self, data: _T | None, now: str) -> ObservationSnapshot[_T]:
+        result = ObservationSnapshot(self.data, self.status)
+        result.update(data, now)
+        return result
+
 
 @dataclass(frozen=True)
 class RelationshipEvidence:
@@ -70,6 +75,12 @@ def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvi
             # Compare protocol peers within a source. Compare manual and protocol records where
             # both identify a map node and are associated with the same port.
             local = row.local_port if row.local_port is not None else row.local_interface
+            if row.source == "snmp_lldp" and row.local_port is None and row.context.get("if_index") is None:
+                # Unmapped LLDP IDs can repeat. The local LLDP number scopes these rows within
+                # their source even when a local interface name was not advertised.
+                key = (row.local_device, row.context["lldp_local_port_number"], row.freshness, row.source, "lldp")
+                peers.setdefault(key, []).append(i)
+                continue
             if local is None:
                 continue
             key = (row.local_device, local, row.freshness)

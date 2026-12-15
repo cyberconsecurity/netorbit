@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from custom_components.netorbit.snmp import FdbObservation, ForwardingTable
+from custom_components.netorbit.snmp import FdbObservation, ForwardingTable, InterfaceInfo, InterfaceInventory
 
 pytest_plugins = "pytest_homeassistant_custom_component"
 
@@ -41,6 +41,8 @@ class FakeNet:
         self.tables: dict[str, dict[str, int]] = {}
         self.forwarding: dict[str, ForwardingTable | None] = {}
         self.ports: dict[str, dict] = {}  # ip -> {bridge port: PortInfo} a switch reports (missing: unreadable)
+        self.interfaces: dict[str, InterfaceInventory | None] = {}
+        self.lldp: dict[str, list | None] = {}
         self.wifi: dict[str, object] = {}  # ip -> set of Wi-Fi client MACs a Grandstream AP lists (or None: unreadable)
         self.dns: dict[str, str] = {}
         self.probed: list[tuple[str, str]] = []  # every (ip, community) NetOrbit asked
@@ -64,9 +66,23 @@ class FakeNet:
 
     async def snmp_ports(self, _client, ip, community):
         entry = self.snmp.get(ip)
-        if entry and entry[0] == community and ip in self.ports:
-            return dict(self.ports[ip])
-        return None
+        if not entry or entry[0] != community:
+            return None
+        if ip in self.interfaces:
+            return self.interfaces[ip]
+        if ip not in self.ports:
+            return None
+        info = self.ports[ip]
+        return InterfaceInventory({
+            p.if_index or port: InterfaceInfo(
+                name=p.name, alias=p.alias, speed_mbps=p.speed,
+                oper_status={True: 1, False: 2}.get(p.up),
+            ) for port, p in info.items()
+        }, {port: p.if_index for port, p in info.items() if p.if_index is not None})
+
+    async def snmp_lldp(self, _client, ip, community):
+        entry = self.snmp.get(ip)
+        return self.lldp.get(ip) if entry and entry[0] == community else None
 
     async def snmp_wifi(self, _client, ip, community):
         entry = self.snmp.get(ip)
@@ -101,7 +117,8 @@ def fake_net():
         patch("aiooui.get_vendor", side_effect=lambda prefix: net.vendors.get(prefix)),
         patch("custom_components.netorbit.snmp.SnmpClient.probe", autospec=True, side_effect=net.snmp_probe),
         patch("custom_components.netorbit.snmp.SnmpClient.forwarding_table", autospec=True, side_effect=net.snmp_table),
-        patch("custom_components.netorbit.snmp.SnmpClient.port_info", autospec=True, side_effect=net.snmp_ports),
+        patch("custom_components.netorbit.snmp.SnmpClient.interface_inventory", autospec=True, side_effect=net.snmp_ports),
+        patch("custom_components.netorbit.snmp.SnmpClient.lldp_neighbors", autospec=True, side_effect=net.snmp_lldp),
         patch("custom_components.netorbit.snmp.SnmpClient.wireless_clients", autospec=True, side_effect=net.snmp_wifi),
     ):
         yield net

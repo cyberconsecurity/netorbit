@@ -788,7 +788,8 @@ function netorbitPortView(sw, all, hubs) {
 }
 
 const NO_TOPOLOGY_SOURCE = {
-  snmp_fdb: "SNMP FDB", fortigate_interfaces: "FortiGate interfaces", fortigate_lldp: "FortiGate LLDP",
+  snmp_fdb: "SNMP FDB", snmp_interfaces: "SNMP interfaces", snmp_lldp: "SNMP LLDP",
+  fortigate_interfaces: "FortiGate interfaces", fortigate_lldp: "FortiGate LLDP",
   fortigate_arp: "FortiGate ARP", fortiswitch_status: "FortiSwitch status",
   fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
 };
@@ -815,7 +816,8 @@ function noPortEvidence(rows, all, showLocal = false) {
     for (const index of c.vlan_indices || []) context.push(index > 4094 ? `VLAN index ${index}` : `VLAN ${index}`);
     if (r.freshness === "stale") context.push("Stale · last known");
     if (r.observed_at) context.push(new Date(r.observed_at).toLocaleString());
-    const local = showLocal && r.local_interface != null ? `Interface ${r.local_interface} · ` : "";
+    const local = showLocal && r.local_interface != null ? `Interface ${r.local_interface} · `
+      : showLocal && c.lldp_local_port_number != null ? `LLDP port ${c.lldp_local_port_number} · ` : "";
     return `<div><b>${noEsc(local + label)}</b>${peer ? ` · ${noEsc(peer)}` : ""}${endpoint ? ` · ${noEsc(endpoint)}` : ""}` +
       `<div class="muted">${noEsc([NO_TOPOLOGY_SOURCE[r.source], ...context].filter(Boolean).join(" · "))}</div></div>`;
   }).join("");

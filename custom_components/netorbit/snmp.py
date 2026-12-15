@@ -24,6 +24,17 @@ OID_IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"  # ifAlias.<ifIndex> (the port descript
 OID_IF_HIGH_SPEED = "1.3.6.1.2.1.31.1.1.1.15"  # ifHighSpeed.<ifIndex>, Mb/s
 OID_IF_SPEED = "1.3.6.1.2.1.2.2.1.5"  # ifSpeed.<ifIndex>, b/s (older switches without ifHighSpeed)
 OID_IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"  # ifOperStatus.<ifIndex>: 1 up, 2 down, ...
+OID_IF_ADMIN_STATUS = "1.3.6.1.2.1.2.2.1.7"
+OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
+OID_IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
+OID_IF_DUPLEX = "1.3.6.1.2.1.10.7.2.1.19"
+OID_LLDP_LOC_SUBTYPE = "1.0.8802.1.1.2.1.3.7.1.2"
+OID_LLDP_LOC_ID = "1.0.8802.1.1.2.1.3.7.1.3"
+OID_LLDP_REM_CHASSIS_SUBTYPE = "1.0.8802.1.1.2.1.4.1.1.4"
+OID_LLDP_REM_CHASSIS_ID = "1.0.8802.1.1.2.1.4.1.1.5"
+OID_LLDP_REM_PORT_SUBTYPE = "1.0.8802.1.1.2.1.4.1.1.6"
+OID_LLDP_REM_PORT_ID = "1.0.8802.1.1.2.1.4.1.1.7"
+OID_LLDP_REM_NAME = "1.0.8802.1.1.2.1.4.1.1.9"
 MAX_PORTS = 256
 
 # Grandstream GWN access points list their Wi-Fi clients in GRANDSTREAM-GWN-MIB (gwnClientTable).
@@ -58,6 +69,50 @@ class PortInfo:
     speed: int | None = None  # Mb/s, only while the link is up
     up: bool | None = None
     if_index: int | None = None  # only when dot1dBasePortIfIndex supplies the mapping
+
+
+@dataclass(frozen=True)
+class InterfaceInfo:
+    """An IF-MIB interface keyed by ifIndex within a collection."""
+
+    name: str | None = None
+    alias: str | None = None
+    description: str | None = None
+    if_type: int | None = None
+    admin_status: int | None = None
+    oper_status: int | None = None
+    duplex: str | None = None
+    speed_mbps: int | None = None
+
+
+@dataclass
+class InterfaceInventory:
+    interfaces: dict[int, InterfaceInfo] = field(default_factory=dict)
+    bridge_ports: dict[int, int] = field(default_factory=dict)
+
+    def legacy_ports(self) -> dict[int, PortInfo]:
+        return build_port_info(
+            self.bridge_ports,
+            {index: info.name for index, info in self.interfaces.items()},
+            {index: info.alias for index, info in self.interfaces.items()},
+            {index: info.speed_mbps for index, info in self.interfaces.items()},
+            {},
+            {index: info.oper_status for index, info in self.interfaces.items() if info.oper_status is not None},
+        ) or {}
+
+
+@dataclass(frozen=True)
+class LldpNeighbor:
+    time_mark: int
+    local_port_number: int
+    remote_index: int
+    local_id: str | None
+    local_subtype: int | None
+    chassis_id: str | None
+    chassis_subtype: int | None
+    remote_id: str | None
+    remote_subtype: int | None
+    system_name: str | None
 
 
 @dataclass(frozen=True)
@@ -101,11 +156,7 @@ def build_port_info(
     for port, ifx in sorted(ports.items())[:MAX_PORTS]:
         state = oper.get(ifx)
         up = None if not isinstance(state, int) else state == 1
-        speed = high.get(ifx)
-        if not isinstance(speed, int) or speed <= 0:
-            raw = low.get(ifx)
-            # ifSpeed tops out at 4.29 Gb/s; a value that high means "look at ifHighSpeed", which isn't there.
-            speed = raw // 1_000_000 if isinstance(raw, int) and 0 < raw < 4_294_967_295 else None
+        speed = _speed_mbps(high.get(ifx), low.get(ifx))
         name = names.get(ifx)
         alias = aliases.get(ifx)
         out[port] = PortInfo(
@@ -116,6 +167,31 @@ def build_port_info(
             if_index=ifx if to_if else None,
         )
     return out
+
+
+def _speed_mbps(high: object, low: object) -> int | None:
+    if isinstance(high, int) and high > 0:
+        return high
+    # Saturation means the speed cannot be represented in ifSpeed.
+    return low // 1_000_000 or None if isinstance(low, int) and 0 < low < 4_294_967_295 else None
+
+
+def _text(value: Any, limit: int = 255) -> str | None:
+    if hasattr(value, "asOctets"):
+        value = bytes(value.asOctets())
+    if isinstance(value, bytes):
+        try:
+            decoded = value.decode("utf-8")
+            value = decoded if not decoded or decoded.isprintable() else "0x" + value.hex()
+        except UnicodeDecodeError:
+            value = "0x" + value.hex()
+    return (value.strip()[:limit] or None) if isinstance(value, str) else None
+
+
+def _identifier(value: Any, subtype: int | None, mac_subtype: int) -> str | None:
+    if subtype == mac_subtype:
+        return parse_mac(value) or _text(value)
+    return _text(value)
 
 
 def is_grandstream(object_id: str | None, descr: str | None = None) -> bool:
@@ -243,12 +319,14 @@ class SnmpClient:
             vlan_indices: dict[int, list[int]] = {}
             try:
                 async with asyncio.timeout(WALK_DEADLINE):
-                    mapping = await self._walk_column(host, community, OID_VLAN_FDB_ID, index_size=2)
+                    mapping = await self._walk_indexed_column(host, community, OID_VLAN_FDB_ID, index_size=2)
             except TimeoutError:
                 mapping = {}
-            for index, fdb_id in sorted(mapping.items()):
+            for (_, index), fdb_id in sorted((mapping or {}).items()):
                 if isinstance(fdb_id, int):
-                    vlan_indices.setdefault(fdb_id, []).append(index)
+                    indices = vlan_indices.setdefault(fdb_id, [])
+                    if index not in indices:
+                        indices.append(index)
             return ForwardingTable(rows, qbridge=True, vlan_indices=vlan_indices)
         if previous_qbridge and rows is None:
             return None
@@ -264,32 +342,92 @@ class SnmpClient:
         return None
 
     async def port_info(self, host: str, community: str) -> dict[int, PortInfo] | None:
-        """{bridge port: PortInfo} with each port's name, speed and link state, or None when unreadable.
+        """The switch's legacy port view."""
+        inventory = await self.interface_inventory(host, community)
+        return (inventory.legacy_ports() or None) if inventory is not None else None
 
-        Bridge port numbers are what the MAC table reports, so they are mapped to interfaces through
-        dot1dBasePortIfIndex first. A switch that doesn't publish that map is read as if bridge port n
-        were interface n, which is true of most small switches.
-        """
+    async def interface_inventory(self, host: str, community: str) -> InterfaceInventory | None:
+        """Read IF-MIB and the bridge-port map as separate namespaces."""
+        if not await self._ensure():
+            return None
+        oids = {
+            "oper_status": OID_IF_OPER_STATUS, "name": OID_IF_NAME, "alias": OID_IF_ALIAS,
+            "description": OID_IF_DESCR, "if_type": OID_IF_TYPE, "admin_status": OID_IF_ADMIN_STATUS,
+            "duplex": OID_IF_DUPLEX, "high": OID_IF_HIGH_SPEED, "low": OID_IF_SPEED,
+            "bridge": OID_BASE_PORT_IFINDEX,
+        }
+        try:
+            async with asyncio.timeout(WALK_DEADLINE):
+                results = await asyncio.gather(*(
+                    self._walk_indexed_column(host, community, oid, raw=field in ("name", "alias", "description"))
+                    for field, oid in oids.items()
+                ))
+        except TimeoutError:
+            return None
+        columns = dict(zip(oids, results, strict=True))
+        if columns["oper_status"] is None:
+            return None
+        bridge = {
+            key[0]: val for key, val in (columns.pop("bridge") or {}).items()
+            if key[0] > 0 and isinstance(val, int) and val > 0
+        }
+        indices = sorted({key[0] for col in columns.values() if col for key in col if key[0] > 0})
+        interfaces = {}
+        for index in indices[:MAX_PORTS]:
+            row = {field: (col or {}).get((index,)) for field, col in columns.items()}
+            interfaces[index] = InterfaceInfo(
+                name=_text(row["name"]), alias=_text(row["alias"]), description=_text(row["description"]),
+                if_type=_integer(row["if_type"]), admin_status=_integer(row["admin_status"]),
+                oper_status=_integer(row["oper_status"]),
+                duplex={1: "unknown", 2: "half", 3: "full"}.get(_integer(row["duplex"])),
+                speed_mbps=_speed_mbps(row["high"], row["low"]),
+            )
+        return InterfaceInventory(interfaces, bridge)
+
+    async def lldp_neighbors(self, host: str, community: str) -> list[LldpNeighbor] | None:
+        """Read LLDP neighbors with the complete (time mark, local port, remote index) key."""
         if not await self._ensure():
             return None
         try:
             async with asyncio.timeout(WALK_DEADLINE):
-                to_if = await self._walk_column(host, community, OID_BASE_PORT_IFINDEX)
-                names = await self._walk_column(host, community, OID_IF_NAME)
-                aliases = await self._walk_column(host, community, OID_IF_ALIAS)
-                high = await self._walk_column(host, community, OID_IF_HIGH_SPEED)
-                low = {} if high else await self._walk_column(host, community, OID_IF_SPEED)
-                oper = await self._walk_column(host, community, OID_IF_OPER_STATUS)
+                chassis, chassis_type, remote, remote_type, names, local, local_type = await asyncio.gather(
+                    *(self._walk_indexed_column(host, community, oid, index_size=3, raw=raw) for oid, raw in (
+                        (OID_LLDP_REM_CHASSIS_ID, True), (OID_LLDP_REM_CHASSIS_SUBTYPE, False),
+                        (OID_LLDP_REM_PORT_ID, True), (OID_LLDP_REM_PORT_SUBTYPE, False),
+                        (OID_LLDP_REM_NAME, True),
+                    )),
+                    self._walk_indexed_column(host, community, OID_LLDP_LOC_ID, raw=True),
+                    self._walk_indexed_column(host, community, OID_LLDP_LOC_SUBTYPE),
+                )
         except TimeoutError:
-            _LOGGER.debug("SNMP port walk of %s took longer than %ss", host, WALK_DEADLINE)
             return None
-        return build_port_info(to_if, names, aliases, high, low, oper)
+        if any(column is None for column in (chassis, chassis_type, remote, remote_type)):
+            return None
+        # Each remote row has all four mandatory columns. A table change during the walks
+        # can yield inconsistent rows, so preserve the previous snapshot in that case.
+        if not chassis.keys() == chassis_type.keys() == remote.keys() == remote_type.keys():
+            return None
+        neighbors = []
+        for index in sorted(chassis):
+            mark, port, peer = index
+            local_key = (port,)
+            own_type = _integer((local_type or {}).get(local_key))
+            peer_type = _integer(remote_type[index])
+            ch_type = _integer(chassis_type[index])
+            neighbors.append(LldpNeighbor(
+                mark, port, peer, _identifier((local or {}).get(local_key), own_type, 3), own_type,
+                _identifier(chassis[index], ch_type, 4), ch_type,
+                _identifier(remote[index], peer_type, 3), peer_type, _text((names or {}).get(index)),
+            ))
+        return neighbors
 
-    async def _walk_column(self, host: str, community: str, base: str, index_size: int = 1) -> dict[int, Any]:
-        """{last index number: value} for one table column. Empty when the switch doesn't have it."""
+    async def _walk_indexed_column(
+        self, host: str, community: str, base: str, *, index_size: int = 1, raw: bool = False,
+    ) -> dict[tuple[int, ...], Any] | None:
+        """Return a complete table column or None on failure or truncation."""
         m = self._mod
         base_t = tuple(int(x) for x in base.split("."))
-        out: dict[int, Any] = {}
+        out: dict[tuple[int, ...], Any] = {}
         try:
             target = await self._target(host, WALK_TIMEOUT)
             async for err_ind, err_stat, _idx, binds in m.bulk_walk_cmd(
@@ -297,18 +435,24 @@ class SnmpClient:
                 0, 40, m.ObjectType(m.ObjectIdentity(base)), lexicographicMode=False,
             ):
                 if err_ind or err_stat:
-                    return out
+                    return None
                 for name, val in binds:
                     oid = tuple(name)
-                    if oid[: len(base_t)] != base_t or len(oid) != len(base_t) + index_size:
+                    if oid[: len(base_t)] != base_t:
                         continue
-                    value = _value(val)
+                    kind = val.__class__.__name__
+                    if kind in ("NoSuchObject", "NoSuchInstance"):
+                        return None
+                    if kind in ("EndOfMibView", "Null") or len(oid) != len(base_t) + index_size:
+                        continue
+                    value = val if raw else _value(val)
                     if value is not None:
-                        out[int(oid[-1])] = value
-                    if len(out) >= MAX_TABLE:
-                        return out
+                        out[oid[len(base_t):]] = value
+                    if len(out) > MAX_TABLE:
+                        return None
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("SNMP walk of %s %s failed: %s", host, base, err)
+            return None
         return out
 
     async def wireless_clients(self, host: str, community: str) -> set[str] | None:
@@ -426,6 +570,8 @@ def _oid_text(val: Any) -> str | None:
 
 
 def _value(val: Any) -> Any:
+    if isinstance(val, (bytes, str)):
+        return val
     try:
         if val.__class__.__name__ in ("NoSuchObject", "NoSuchInstance", "EndOfMibView", "Null"):
             return None
@@ -437,3 +583,7 @@ def _value(val: Any) -> Any:
             return val.prettyPrint()
         except Exception:  # noqa: BLE001
             return None
+
+
+def _integer(value: Any) -> int | None:
+    return value if isinstance(value, int) else None
