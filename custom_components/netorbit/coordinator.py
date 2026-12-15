@@ -34,6 +34,7 @@ from .const import (
     CONF_IGNORED,
     CONF_MODE,
     CONF_PING_INTERVAL,
+    CONF_PROXMOX_CLUSTERS,
     CONF_PREFER_DNS,
     CONF_SNMP_COMMUNITY,
     CONF_SNMP_ENABLED,
@@ -127,6 +128,7 @@ from .fortinet import (
     parse_vdoms,
     valid_monitor_response,
 )
+from .proxmox import ProxmoxSnapshot, collect_proxmox, proxmox_connections, proxmox_get, proxmox_evidence
 from .topology import (
     CollectionStatus, ObservationSnapshot, RelationshipEvidence, Topology,
     classify_conflicts, infer, macs_close, switch_ports, verified_cabling,
@@ -217,6 +219,8 @@ def options_with_defaults(entry: ConfigEntry) -> dict[str, Any]:
     opts.setdefault(CONF_FGT_HOST, "")
     opts.setdefault(CONF_FGT_TOKEN, "")
     opts.setdefault(CONF_FGT_VERIFY, False)
+    if not isinstance(opts.get(CONF_PROXMOX_CLUSTERS), dict):
+        opts[CONF_PROXMOX_CLUSTERS] = {}
     try:
         opts[CONF_FGT_VDOMS] = parse_vdoms(opts.get(CONF_FGT_VDOMS) or [])
     except ValueError:
@@ -273,6 +277,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._snmp_evidence_interfaces: dict[tuple[str, str], dict[str, InterfaceInventory]] = {}
         self._forti_reads: dict[str, ObservationSnapshot[Any]] = {}
         self._forti_logical_reads: dict[tuple[str, str | None], ObservationSnapshot[list[dict[str, Any]]]] = {}
+        self._proxmox: dict[str, ProxmoxSnapshot] = {}
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
         self._forti_warned = False
@@ -330,6 +335,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         old_comm = self.opts.get(CONF_SNMP_COMMUNITY)
         old_fgt_host = self.opts.get(CONF_FGT_HOST)
         old_fgt_vdoms = self.opts[CONF_FGT_VDOMS]
+        old_proxmox = self.opts[CONF_PROXMOX_CLUSTERS]
         self.opts = options_with_defaults(entry)
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
@@ -340,6 +346,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         elif old_fgt_vdoms != self.opts[CONF_FGT_VDOMS]:
             scopes = self.opts[CONF_FGT_VDOMS] or [None]
             self._forti_logical_reads = {key: snap for key, snap in self._forti_logical_reads.items() if key[1] in scopes}
+            self._force_sweep = True
+        if old_proxmox != self.opts[CONF_PROXMOX_CLUSTERS]:
+            self._proxmox = {
+                name: snapshot for name, snapshot in self._proxmox.items()
+                if old_proxmox.get(name) == self.opts[CONF_PROXMOX_CLUSTERS].get(name)
+            }
             self._force_sweep = True
 
     def request_sweep(self, probe: bool = False) -> None:
@@ -543,7 +555,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     await self._detect_hubs()
             # Read tables after detection so switches found in this sweep count straight away.
             self._tables = await self._read_tables()
-            await self._read_fortigate()
+            await asyncio.gather(self._read_fortigate(), self._read_proxmox())
             self._ap_clients = await self._read_ap_clients() if self.opts[CONF_SNMP_ENABLED] else {}
             self.set_scan(phase="layout")
             self._infer_layout(now)
@@ -691,6 +703,26 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._forti_reads.clear()
         self._forti_logical_reads.clear()
         self._fgt_arp_path = None
+
+    async def _read_proxmox(self) -> None:
+        connections = proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS])
+        if not connections:
+            self._proxmox = {}
+            return
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession  # noqa: PLC0415
+
+        session = async_get_clientsession(self.hass, verify_ssl=True)
+        now = dt_util.utcnow().isoformat()
+
+        async def collect(name, connection):
+            async def get(path):
+                return await proxmox_get(session, connection, path)
+
+            return await collect_proxmox(get, self._proxmox.get(name, ProxmoxSnapshot()), now)
+
+        results = await asyncio.gather(*(collect(name, connection) for name, connection in connections.items()))
+        if connections == proxmox_connections(self.opts[CONF_PROXMOX_CLUSTERS]):
+            self._proxmox = dict(zip(connections, results, strict=True))
 
     async def _read_fortigate_endpoint(self, path: str, result_type: type) -> Any:
         try:
@@ -1724,6 +1756,22 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
         self._attach_unifi_wireless(nodes)
+        if self._proxmox:
+            root = nodes[f"hub:{ROOT_HUB_ID}"]
+            reachability: dict[str, list[dict[str, Any]]] = {}
+            for node in nodes.values():
+                for row in node.relationship_evidence or ():
+                    mac = row["context"].get("mac")
+                    if row["relationship_type"] == "mac_reachability" and mac:
+                        paths = reachability.setdefault(mac, [])
+                        if len(paths) < 8:
+                            paths.append({key: row[key] for key in (
+                                "local_device", "local_interface", "source", "observed_at", "freshness", "classification",
+                            )})
+            for name, snapshot in self._proxmox.items():
+                rows, statuses = proxmox_evidence(name, snapshot, reachability)
+                root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
+                root.topology_collections = {**(root.topology_collections or {}), **statuses}
 
     def _refresh_unifi_wireless(self, now: datetime) -> None:
         snapshots = {}

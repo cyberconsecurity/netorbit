@@ -43,7 +43,19 @@
           "add_device": "Track a device",
           "edit_device": "Edit, move or stop tracking a device",
           "review_new": "Review new devices",
-          "settings": "Settings"
+          "settings": "Settings",
+          "proxmox": "Proxmox clusters"
+        }
+      },
+      "proxmox": {
+        "title": "Proxmox clusters",
+        "description": "Configured clusters: {clusters}. Enter a cluster name to add or update its connection. Use a dedicated read-only API token and an HTTPS address with a certificate Home Assistant trusts.",
+        "data": {
+          "cluster": "Cluster identifier",
+          "url": "HTTPS address",
+          "token_id": "API token ID",
+          "token_secret": "API token secret",
+          "remove": "Remove this cluster"
         }
       },
       "settings": {
@@ -202,6 +214,10 @@
       "invalid_subnet": "Enter subnets like 192.0.2.0/24, separated by commas.",
       "subnet_too_large": "Each subnet can have up to 1024 addresses (a /22 or smaller).",
       "invalid_vdoms": "Enter up to four individual virtual domain names of at most 31 characters.",
+      "invalid_proxmox_cluster": "Use a cluster identifier with letters, numbers, periods, underscores or hyphens.",
+      "too_many_proxmox_clusters": "Configure up to four clusters.",
+      "invalid_proxmox_url": "Enter an HTTPS origin with a hostname and optional port.",
+      "invalid_proxmox_token": "Enter a Proxmox token ID in user@realm!token format and its token secret.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },
     "abort": {

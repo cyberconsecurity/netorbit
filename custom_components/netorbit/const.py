@@ -19,6 +19,7 @@ CONF_FGT_HOST: Final = "fortigate_host"
 CONF_FGT_TOKEN: Final = "fortigate_token"
 CONF_FGT_VERIFY: Final = "fortigate_verify_ssl"
 CONF_FGT_VDOMS: Final = "fortigate_vdoms"
+CONF_PROXMOX_CLUSTERS: Final = "proxmox_clusters"
 CONF_GATEWAY: Final = "gateway"
 
 # Options

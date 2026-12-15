@@ -30,6 +30,7 @@ from .const import (
     CONF_FGT_TOKEN,
     CONF_FGT_VDOMS,
     CONF_FGT_VERIFY,
+    CONF_PROXMOX_CLUSTERS,
     CONF_SNMP_COMMUNITY,
     CONF_SNMP_ENABLED,
     CONF_STALE_HOURS,
@@ -49,6 +50,7 @@ from .const import (
     ROOT_HUB_ID,
 )
 from .fortinet import parse_vdoms
+from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from . import manage
 from .coordinator import options_with_defaults
 from .logic import extract_addresses, normalize_mac, parse_subnets, validate_subnet
@@ -206,8 +208,48 @@ class NetOrbitOptionsFlow(OptionsFlow):
         menu += ["paste_list", "add_hub", "edit_hub", "add_device", "edit_device"]
         if self._untracked_choices():
             menu.append("review_new")
-        menu.append("settings")
+        menu += ["settings", "proxmox"]
         return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_proxmox(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        connections = self.opts[CONF_PROXMOX_CLUSTERS]
+        errors = {}
+        if user_input is not None:
+            name = user_input["cluster"].strip()
+            old = connections.get(name, {})
+            if not isinstance(old, dict):
+                old = {}
+            if not valid_cluster_key(name):
+                errors["cluster"] = "invalid_proxmox_cluster"
+            elif user_input.get("remove"):
+                connections.pop(name, None)
+                return self._save()
+            elif name not in connections and len(connections) >= MAX_CLUSTERS:
+                errors["cluster"] = "too_many_proxmox_clusters"
+            else:
+                url = (user_input.get("url") or old.get("url", "")).strip().rstrip("/")
+                token_id = (user_input.get("token_id") or old.get("token_id", "")).strip()
+                token_secret = user_input.get("token_secret") or ""
+                if not token_secret and (url, token_id) == (old.get("url"), old.get("token_id")):
+                    token_secret = old.get("token_secret", "")
+                try:
+                    proxmox_connection(url, token_id, token_secret)
+                except ValueError as err:
+                    errors["base"] = "invalid_proxmox_token" if str(err) == "invalid_proxmox_token" else "invalid_proxmox_url"
+                else:
+                    connections[name] = {"url": url, "token_id": token_id, "token_secret": token_secret}
+                    return self._save()
+        schema = vol.Schema({
+            vol.Required("cluster", description={"suggested_value": (user_input or {}).get("cluster")}): str,
+            vol.Optional("url"): str,
+            vol.Optional("token_id"): str,
+            vol.Optional("token_secret"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
+            vol.Optional("remove", default=False): bool,
+        })
+        return self.async_show_form(
+            step_id="proxmox", data_schema=schema, errors=errors,
+            description_placeholders={"clusters": ", ".join(sorted(connections)) or "—"},
+        )
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
