@@ -11,10 +11,11 @@
 | Phase 4 · Proxmox | Complete for synthetic validation | TLS-verified read-only cluster, host, bridge, bond and guest inventory. VM and LXC configuration, VLAN tags, stable placement, migration observations and scoped stale data. Full regression: 365 Python passed, 7 skipped, 62 frontend passed. |
 | Phase 5 · Garland TAP and monitoring | Complete for manual evidence | Separate verified inline and capture paths, model references, directionality, aggregation settings and visibility gaps. Reuses authorized SNMP inventory for matching port names. 24 targeted Python passed. |
 | Phase 6 · Zabbix 8.0 | Complete for synthetic validation | Bounded polling, independent status and metadata, host and interface matching, problems and deep links, and reported traffic, utilization, errors, discards and health. Full regression: 371 Python passed, 7 skipped, 62 frontend passed. |
-| Phase 7 · Visualization | Next | Add topology views, search, filters and evidence details to the NetOrbit card. |
-| Phases 8–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
+| Phase 7 · Visualization | Complete | Eight Atlas views, interface and device search, VLAN and subnet filters, expandable records, port navigation, and non-tree evidence overlays. 63 frontend tests passed. Chromium verified view selection, search, expanded evidence, port navigation and mobile width. |
+| Phase 8 · Lifecycle | Next | Persist bounded, private last-known topology, source freshness and change history. |
+| Phases 9–12 | Pending | Follow [ATLAS_PLAN.md](ATLAS_PLAN.md). |
 
-**Resume here.** Add the Atlas views and search to the Home Assistant card. Preserve the existing overview layouts, device counters and edit/navigation actions.
+**Resume here.** Add private, versioned local topology storage and history with bounded retention and deterministic reconciliation. Preserve the existing seen-device store and confirm restore behavior across restart.
 
 **Fortinet usage.** The optional FortiGate virtual domain field accepts up to four named domains for the logical reads. Legacy physical discovery uses the existing default scope. Oversize, truncated or unreadable tables retain the last good scoped snapshot. Live acceptance must confirm the monitor response shape, permissions, WAN interfaces and default-route next hops on target firmware. [FortiOS API administration](https://docs.fortinet.com/document/fortigate/7.2.6/administration-guide/940602/using-apis) · [FortiOS routing and switch monitors](https://ansible-galaxy-fortios-docs.readthedocs.io/en/latest/fortios_monitor_fact.html)
 

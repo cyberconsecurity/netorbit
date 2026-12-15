@@ -794,6 +794,154 @@ const NO_TOPOLOGY_SOURCE = {
   fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
 };
 
+const NO_ATLAS_VIEWS = {
+  overview: "Overview", physical: "Physical", logical: "Logical", virtual: "Virtual",
+  wireless: "Wireless", monitoring: "TAP/Monitoring", performance: "Performance", security: "Security",
+};
+const NO_ATLAS_LABELS = {
+  protocol_adjacency: "Protocol adjacency", physical_cabling: "Verified cabling",
+  mac_reachability: "MAC reachability", ip_reachability: "IP reachability", unknown: "Connectivity unknown",
+  aggregate_membership: "Aggregate membership", interface_configuration: "Configured interface",
+  zone_membership: "Zone membership", route: "Route", wan_next_hop: "Candidate WAN next hop",
+  virtual_host: "Proxmox host", guest_placement: "Guest placement", virtual_host_interface: "Host interface",
+  virtual_interface: "Configured guest interface", wireless_association: "Wireless association",
+  tap_port: "TAP port", tap_forwarding: "Inline forwarding", monitor_copy: "Monitor copy",
+  monitor_cabling: "Capture cabling", visibility_gap: "Visibility gap", monitoring_host: "Zabbix host",
+  monitoring_problem: "Zabbix problem", monitoring_metric: "Zabbix metric", interface_counters: "Interface counters",
+};
+const NO_ZABBIX_SEVERITY = ["Unclassified", "Information", "Warning", "Average", "High", "Disaster"];
+
+function noAtlasSource(source) {
+  if (!source) return "";
+  if (source.startsWith("proxmox:")) return "Proxmox";
+  if (source.startsWith("unifi_wireless:")) return "UniFi";
+  if (source.startsWith("zabbix_")) return "Zabbix";
+  if (source.startsWith("tap:") || source === "manual_tap") return "TAP verification";
+  return NO_TOPOLOGY_SOURCE[source] || source.replaceAll("_", " ");
+}
+
+function netorbitAtlasRows(entities, view, filters = {}, friendlyName = () => null) {
+  const nodes = new Map(entities.filter((s) => s.attributes.node_key).map((s) => [s.attributes.node_key, s]));
+  const name = (key) => {
+    const state = nodes.get(key);
+    return state ? friendlyName(state.entity_id) || state.attributes.label || state.attributes.friendly_name || key : key;
+  };
+  const query = (filters.query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const vlan = (filters.vlan || "").trim();
+  const subnet = (filters.subnet || "").trim().toLowerCase();
+  const rows = [];
+  const failures = new Map();
+  function matches(fields, vlans = [], subnets = []) {
+    const text = fields.filter((v) => v != null).join(" ").toLowerCase();
+    return query.every((term) => text.includes(term)) && (!vlan || vlans.map(String).includes(vlan))
+      && (!subnet || subnets.some((value) => typeof value === "string" && value.toLowerCase().includes(subnet)));
+  }
+  function includes(row) {
+    const layer = row.context?.layer || "physical";
+    if (view === "overview") return query.length > 0;
+    if (view === "security") return row.classification === "conflicting" || row.relationship_type === "monitoring_problem";
+    if (view === "performance") return layer === "performance" || row.relationship_type === "monitoring_metric";
+    if (view === "monitoring") return layer === "monitoring" || row.context?.tap_id;
+    return layer === view;
+  }
+  for (const [key, state] of nodes) {
+    const a = state.attributes;
+    const device = [name(key), a.hostname, a.fqdn, a.ip, a.mac, a.topology_role, key];
+    if (view === "overview" && matches(device)) {
+      rows.push({ id: key, kind: "device", title: name(key), node: key, detail: [a.fqdn || a.hostname, a.ip].filter(Boolean).join(" · "), state });
+    }
+    if (view === "overview" || view === "physical" || view === "performance") {
+      const interfaces = a.interfaces?.length ? a.interfaces : a.ports || [];
+      for (const iface of interfaces) {
+        if (view === "overview" && !query.length) continue;
+        if (view === "performance" && !iface.traffic && !iface.speed_mbps && !iface.speed) continue;
+        if (!matches([...device, iface.name, iface.description, iface.alias, iface.if_index, iface.port, iface.id, ...(iface.bridge_ports || [])])) continue;
+        const label = iface.name || (iface.if_index != null ? `ifIndex ${iface.if_index}` : `Port ${iface.port}`);
+        rows.push({ id: `${key}:${iface.id || iface.port}`, kind: "interface", title: `${name(key)} · ${label}`, node: key, iface, state });
+      }
+    }
+    for (const [source, observation] of Object.entries(a.topology_collections || {})) {
+      if (["failed", "partial"].includes(observation.status)) failures.set(source, observation.status);
+    }
+    for (const row of a.relationship_evidence || []) {
+      if (!includes(row)) continue;
+      const c = row.context || {};
+      const local = [name(row.local_device), row.local_interface].filter((x) => x != null).join(" · ");
+      const remote = [name(row.remote_device), row.remote_interface].filter((x) => x != null).join(" · ");
+      const label = NO_ATLAS_LABELS[row.relationship_type] || row.relationship_type;
+      const vlans = [c.vlan_id, c.native_vlan, ...(c.vlan_indices || []), ...(c.trunk_vlans || []), ...(c.allowed_vlans || [])].filter((x) => x != null);
+      const subnets = [c.subnet, c.address, ...(c.addresses || [])].filter(Boolean);
+      if (!matches([...device, local, remote, label, c.name, c.description, c.ssid, c.zone, c.model, c.if_index, c.mac, c.ip, ...subnets], vlans, subnets)) continue;
+      rows.push({
+        id: JSON.stringify([key, row.source, row.relationship_type, row.local_device, row.local_interface,
+          row.remote_device, row.remote_interface, c.event_id, c.item_id, c.subnet, c.bssid, c.observed_direction, c.fdb_id]),
+        kind: "evidence", title: c.name && row.relationship_type !== "interface_configuration" ? c.name : label,
+        detail: [local, remote].filter(Boolean).join(" → "), node: nodes.has(row.local_device) ? row.local_device : nodes.has(row.remote_device) ? row.remote_device : null,
+        row, state, vlans, subnets,
+      });
+    }
+  }
+  rows.sort((a, b) => {
+    const severity = (item) => item.row?.relationship_type === "monitoring_problem" ? (item.row.context.severity || 0) + 1 : 0;
+    return severity(b) - severity(a) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+  });
+  return { rows, failures };
+}
+
+function noAtlasDetail(item) {
+  if (item.kind === "device") return noEsc(item.state.state);
+  if (item.kind === "interface") {
+    const info = item.iface;
+    return info.if_index != null ? noInterfaceDetails(info)
+      : noEsc([info.alias, info.up === true ? "Link up" : info.up === false ? "Link down" : "", noSpeedText(info.speed)].filter(Boolean).join(" · "));
+  }
+  const row = item.row, c = row.context || {};
+  const fields = [
+    row.classification, row.freshness === "stale" ? "Stale" : "", noAtlasSource(row.source),
+    row.observed_at ? new Date(row.observed_at).toLocaleString() : "", c.vdom, c.zone, c.ssid, c.description,
+    ...item.vlans.map((vlan) => `VLAN ${vlan}`), ...item.subnets, c.detail,
+    c.severity == null ? "" : NO_ZABBIX_SEVERITY[c.severity],
+    c.signal_dbm == null ? "" : `${c.signal_dbm} dBm`,
+    c.rx_rate_kbps == null ? "" : `Receive ${c.rx_rate_kbps.toLocaleString()} kb/s`,
+    c.tx_rate_kbps == null ? "" : `Transmit ${c.tx_rate_kbps.toLocaleString()} kb/s`,
+    c.previous_ap_mac ? `Previous AP ${c.previous_ap_mac}` : "", c.previous_host ? `Previous host ${c.previous_host}` : "",
+    c.value == null ? "" : `${c.value.toLocaleString()} ${c.units || ""}`,
+    c.utilization_pct == null ? "" : `${c.utilization_pct}% utilization`,
+    c.monitoring_enabled == null ? "" : c.monitoring_enabled ? "Monitoring enabled" : "Monitoring disabled",
+    ...(c.interfaces || []).map((i) => `${i.ip || i.dns || i.id} ${i.availability}`),
+    c.acknowledged ? "Acknowledged" : "", c.suppressed ? "Suppressed" : "",
+    ...["rx_bytes", "tx_bytes", "rx_errors", "tx_errors", "rx_dropped", "tx_dropped"]
+      .filter((key) => c[key] != null).map((key) => `${key.replaceAll("_", " ")} ${c[key].toLocaleString()}`),
+    c.status ? String(c.status) : "", c.route_type, c.configured != null ? (c.configured ? "Configured" : "Active table") : "",
+    c.parent_interface ? `Parent ${c.parent_interface}` : "", c.bridge ? `Bridge ${c.bridge}` : "",
+    c.parallel_interfaces > 1 ? `${c.parallel_interfaces} reported interfaces to peer` : "",
+    c.aggregation_configured ? "Aggregation configured" : "",
+  ].filter(Boolean).join(" · ");
+  const href = typeof c.url === "string" && c.url.startsWith("https://") ? c.url : null;
+  return noEsc(fields) + (href ? ` <a href="${noEsc(href)}" target="_blank" rel="noopener noreferrer">Open in Zabbix</a>` : "");
+}
+
+function noAtlasLinks(rows, positions, view) {
+  if (view !== "physical" && view !== "wireless") return "";
+  const pairs = new Map();
+  return rows.filter((item) => {
+    const row = item.row;
+    return row && ["protocol_adjacency", "physical_cabling", "wireless_association"].includes(row.relationship_type)
+      && Object.hasOwn(positions, row.local_device) && Object.hasOwn(positions, row.remote_device) && row.local_device !== row.remote_device;
+  }).slice(0, 40).map(({ row }) => {
+    const key = [row.local_device, row.remote_device].sort().join("|");
+    const step = (pairs.get(key) || 0) + 1;
+    pairs.set(key, step);
+    const a = positions[row.local_device], b = positions[row.remote_device];
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const shift = Math.min(90, 18 * step) * (row.local_device < row.remote_device ? 1 : -1);
+    const x = (a.x + b.x) / 2 + (b.y - a.y) / length * shift;
+    const y = (a.y + b.y) / 2 - (b.x - a.x) / length * shift;
+    const cls = row.freshness === "stale" ? "stale" : row.classification === "conflicting" ? "conflict" : row.relationship_type === "physical_cabling" ? "cable" : "";
+    return `<path class="${cls}" d="M${a.x},${a.y} Q${x.toFixed(1)},${y.toFixed(1)} ${b.x},${b.y}"><title>${noEsc(NO_ATLAS_LABELS[row.relationship_type])}</title></path>`;
+  }).join("");
+}
+
 function noInterfaceMatches(iface, query) {
   const fields = [iface.name, iface.alias, iface.description, iface.id, iface.if_index,
     iface.port, ...(iface.bridge_ports || [])];
@@ -1785,7 +1933,7 @@ class NetOrbitCard extends HTMLElement {
     this._full = model;
     if (this._focus && !(model.hubs || {})[this._focus]) { this._focus = null; this._view = null; }
     const sig = JSON.stringify([model.sig, this._edit, mode, this._layoutName(), this._focus]);
-    if (sig === this._sig) return;
+    if (sig === this._sig) { this._renderAtlas(); return; }
     this._sig = sig;
     // The first scan just finished: play the map in once.
     const reveal = this._mode === "takeover" && !!model.root;
@@ -1981,6 +2129,11 @@ class NetOrbitCard extends HTMLElement {
       `<button data-l="radial" class="${layout === "radial" ? "on" : ""}" title="Every device on one ring round the router">Radial</button>` +
       `<button data-l="balloon" class="${layout === "balloon" ? "on" : ""}" title="Each hub in the middle of its own devices">Balloon</button>` +
       `<button data-l="tree" class="${layout === "tree" ? "on" : ""}" title="The router at the top, each hub below the one it connects through">Tree</button></span>`;
+    const atlasView = this._atlasView || "overview";
+    const atlasControls = intro ? "" :
+      `<select class="atlas-view" aria-label="Topology view">${Object.entries(NO_ATLAS_VIEWS).map(([id, label]) =>
+        `<option value="${id}"${id === atlasView ? " selected" : ""}>${label}</option>`).join("")}</select>` +
+      `<button type="button" class="atlas-search-toggle" aria-label="Search topology" aria-expanded="false" title="Search topology"><ha-icon icon="mdi:magnify"></ha-icon></button>`;
     // A branch on show on its own: the way back up, from the whole map down to this hub.
     const fullHubs = (this._full && this._full.hubs) || hubs;
     const crumbs = model.focus && !intro
@@ -2119,6 +2272,25 @@ class NetOrbitCard extends HTMLElement {
   .lay { display:inline-flex; gap:2px; padding:2px; border-radius:999px; border:1px solid rgba(148,163,184,.25); background:rgba(148,163,184,.06); }
   .lay button { font:inherit; font-size:12px; padding:3px 10px; border:none; border-radius:999px; background:transparent; color:#94a3b8; cursor:pointer; }
   .lay button.on { background:#1e293b; color:#e2e8f0; }
+  .atlas-view, .atlas-search-toggle, .atlas input, .atlas button { color:#e2e8f0; background:#0f172a; border:1px solid #334155; border-radius:8px; font:inherit; padding:5px 8px; }
+  .atlas-view, .atlas-search-toggle { font-size:12px; }
+  .atlas-search-toggle, .atlas button { cursor:pointer; }
+  .atlas-search-toggle ha-icon { --mdc-icon-size:16px; }
+  .atlas { margin:8px 16px 0; padding:10px; border:1px solid #334155; border-radius:12px; background:#0b1220; }
+  .atlas-filters { display:flex; flex-wrap:wrap; gap:6px; }
+  .atlas-filters input { width:min(100%, 10rem); min-width:0; box-sizing:border-box; }
+  .atlas-filters .atlas-query { flex:1 1 12rem; }
+  .atlas-results { max-height:min(30vh, 18rem); overflow:auto; margin-top:8px; padding-right:4px; font-size:12.5px; }
+  .atlas-results details { padding:5px 0; border-bottom:1px solid rgba(148,163,184,.18); }
+  .atlas-results summary { cursor:pointer; color:#e2e8f0; }
+  .atlas-results .atlas-meta { color:#94a3b8; padding:3px 0 3px 15px; overflow-wrap:anywhere; }
+  .atlas-results a { color:#93c5fd; }
+  .atlas-results button { margin:4px 0 0 15px; }
+  .atlas-links { pointer-events:none; }
+  .atlas-links path { fill:none; stroke:#7dd3fc; stroke-width:2.5; stroke-dasharray:7 4; opacity:.9; vector-effect:non-scaling-stroke; }
+  .atlas-links path.cable { stroke:#5eead4; stroke-dasharray:none; }
+  .atlas-links path.conflict { stroke:#fbbf24; }
+  .atlas-links path.stale { opacity:.42; }
   .crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px; margin:6px 18px 0; font-size:13px; color:#94a3b8; }
   .crumbs .cr { font:inherit; display:inline-flex; align-items:center; gap:4px; background:none; border:none; color:#93c5fd; cursor:pointer; padding:2px 4px; border-radius:6px; }
   .crumbs .cr:hover { background:rgba(148,163,184,.1); }
@@ -2184,11 +2356,17 @@ class NetOrbitCard extends HTMLElement {
     ${takeover ? scanChip : `${chip("online")}${offline ? chip("offline") + chip("gone") : chip("recent") + chip("stale")}${counts.new ? chip("new") : ""}
     ${nSug ? `<span class="chip sug"><i style="background:${NO_SUGGEST.color}"></i>${nSug} possible hub${nSug > 1 ? "s" : ""}</span>` : ""}
     ${layoutSeg}
+    ${atlasControls}
     ${scanChip}
     ${share ? `<button class="sharebtn" title="Share an image or video of your map"><ha-icon icon="mdi:share-variant"></ha-icon>Share</button>` : ""}
     ${admin ? `<button class="editbtn ${edit ? "on" : ""}"><ha-icon icon="${edit ? "mdi:check" : "mdi:pencil"}"></ha-icon>${edit ? "Done" : "Edit layout"}</button>` : ""}`}
   </div>
   ${edit ? `<div class="banner">Drag a device onto the hub it connects through, or tap it for more options. Tap a hub to rename it, change its type, move it under another hub, or remove it.</div>` : ""}
+  ${intro ? "" : `<section class="atlas" aria-label="Topology evidence" hidden>
+    <div class="atlas-filters"><input class="atlas-query" type="search" aria-label="Search devices and interfaces" placeholder="Search devices and interfaces">
+      <input class="atlas-vlan" type="search" inputmode="numeric" aria-label="Filter by VLAN" placeholder="VLAN">
+      <input class="atlas-subnet" type="search" aria-label="Filter by subnet" placeholder="Subnet"></div>
+    <div class="atlas-results"></div></section>`}
   ${crumbs}
   <div class="wrap">
     <svg class="map" viewBox="${base.x} ${base.y} ${base.w} ${base.h}" role="img" aria-label="Network map">
@@ -2196,6 +2374,7 @@ class NetOrbitCard extends HTMLElement {
       ${takeover || mode === "reveal" ? noRadarSvg(C, mode === "reveal") : ""}
       ${D.view ? "" : `<circle class="ring" cx="${C.x}" cy="${C.y}" r="370"/>`}
       ${D.links}
+      ${intro ? "" : '<g class="atlas-links" aria-hidden="true"></g>'}
       ${D.gfx}${D.labels}
       <circle class="ghost" r="17" cx="${NO_PARK}" cy="${NO_PARK}"/>
     </svg>
@@ -2227,8 +2406,108 @@ class NetOrbitCard extends HTMLElement {
     this.shadowRoot.querySelectorAll(".lay button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.l !== layout) this._setLayout(b.dataset.l); }));
     this.shadowRoot.querySelectorAll(".crumbs .cr").forEach((b) => b.addEventListener("click", () => this._drill(b.dataset.k || null)));
     this._wire(model);
+    this._wireAtlas();
     this._wireZoom();
     this._resolveIcons();
+  }
+
+  _wireAtlas() {
+    const q = (selector) => this.shadowRoot.querySelector(selector);
+    const panel = q(".atlas");
+    if (!panel) return;
+    const selector = q(".atlas-view"), button = q(".atlas-search-toggle");
+    this._atlasFilters ||= {};
+    const update = () => { this._atlasLimit = 40; this._renderAtlas(true); };
+    selector.addEventListener("change", () => {
+      this._atlasView = selector.value;
+      update();
+    });
+    button.addEventListener("click", () => {
+      this._atlasSearch = !this._atlasSearch;
+      update();
+      if (this._atlasSearch) q(".atlas-query").focus();
+    });
+    for (const field of ["query", "vlan", "subnet"]) {
+      const input = q(`.atlas-${field}`);
+      input.value = this._atlasFilters[field] || "";
+      input.addEventListener("input", () => { this._atlasFilters[field] = input.value; update(); });
+    }
+    q(".atlas-results").addEventListener("click", (event) => {
+      if (event.target.closest("[data-atlas-more]")) {
+        this._atlasLimit = Math.min(200, (this._atlasLimit || 40) + 40);
+        this._renderAtlas(true);
+      }
+      const detail = event.target.closest("[data-atlas-node]");
+      if (!detail) return;
+      const key = detail.dataset.atlasNode;
+      const context = this._detailsCtx;
+      const node = context?.all?.[key] || this._model_?.devices.flatMap((device) => device.members || []).find((device) => device.key === key);
+      if (node && context) {
+        const { wrap, place, hubs, all, col } = context;
+        const rect = wrap.getBoundingClientRect();
+        const anchor = { clientX: rect.left + rect.width / 2, clientY: rect.top + 36 };
+        if (detail.dataset.atlasInterface) {
+          this._portsPopup(node, anchor, wrap, place, hubs, all, col);
+          const port = detail.dataset.atlasPort;
+          if (port) {
+            [...wrap.querySelectorAll("button.pt")].find((button) => button.dataset.p === port)?.click();
+          } else {
+            const input = wrap.querySelector(".iface-search");
+            if (input) {
+              input.value = detail.dataset.atlasInterface;
+              input.dispatchEvent(new Event("input"));
+            }
+          }
+        } else {
+          this._detailsPopup(node, anchor, wrap, place, hubs, all, col);
+        }
+      } else if (detail.dataset.atlasEntity) {
+        this.dispatchEvent(new CustomEvent("hass-more-info", {
+          detail: { entityId: detail.dataset.atlasEntity }, bubbles: true, composed: true,
+        }));
+      }
+    });
+    this._renderAtlas(true);
+  }
+
+  _renderAtlas(force = false) {
+    const panel = this.shadowRoot?.querySelector?.(".atlas");
+    if (!panel) return;
+    const view = this._atlasView || "overview";
+    const search = this.shadowRoot.querySelector(".atlas-search-toggle");
+    search.hidden = view !== "overview";
+    search.setAttribute("aria-expanded", String(!!this._atlasSearch));
+    panel.hidden = view === "overview" && !this._atlasSearch;
+    const links = this.shadowRoot.querySelector(".atlas-links");
+    if (panel.hidden) { links.innerHTML = ""; return; }
+    const states = this._entities();
+    if (!force && states.length === this._atlasStates?.length && states.every((state, i) => state === this._atlasStates[i])) return;
+    this._atlasStates = states;
+    const names = (entity) => this._hass.entities?.[entity]?.name;
+    const { rows, failures } = netorbitAtlasRows(states, view, this._atlasFilters, names);
+    const results = panel.querySelector(".atlas-results");
+    const opened = new Set([...results.querySelectorAll("details[open]")].map((row) => row.dataset.atlasRow));
+    const scroll = results.scrollTop;
+    const limit = this._atlasLimit || 40;
+    const failing = [...failures.entries()].filter(([source]) => view === "overview" ||
+      (view === "wireless" ? source.startsWith("unifi_wireless:") :
+        view === "virtual" ? source.startsWith("proxmox:") :
+          view === "monitoring" || view === "security" || view === "performance" ? source.startsWith("zabbix_") :
+            view === "logical" ? /^fortigate_(interface_config|zones|.*routes)/.test(source) || source.startsWith("fortiswitch_port_config") :
+              !!NO_TOPOLOGY_SOURCE[source]));
+    const status = failing.length ? `<div class="atlas-meta">${noEsc(failing.slice(0, 6).map(([source, state]) => `${noAtlasSource(source)} ${state}`).join(" · "))}</div>` : "";
+    results.innerHTML = status + (rows.length ? rows.slice(0, limit).map((item) => {
+      const summary = [item.title, item.detail].filter(Boolean).join(" · ");
+      const iface = item.iface;
+      const port = iface?.port ?? iface?.legacy_ports?.[0];
+      const target = iface ? ` data-atlas-interface="${noEsc(iface.name || iface.if_index || iface.port)}" data-atlas-port="${noEsc(port)}"` : "";
+      const button = item.node ? `<button type="button" data-atlas-node="${noEsc(item.node)}"${target} data-atlas-entity="${noEsc(item.state.attributes.node_key === item.node ? item.state.entity_id : "")}">${iface ? "Port details" : "Device details"}</button>` : "";
+      return `<details data-atlas-row="${noEsc(item.id)}"${opened.has(item.id) ? " open" : ""}>
+        <summary>${noEsc(summary)}</summary><div class="atlas-meta">${noAtlasDetail(item)}</div>${button}</details>`;
+    }).join("") : '<div class="atlas-meta">No matching records.</div>') +
+      (rows.length > limit ? `<div class="atlas-meta">Showing ${limit} of ${rows.length}</div>${limit < 200 ? '<button type="button" data-atlas-more>Show more</button>' : ""}` : "");
+    results.scrollTop = scroll;
+    links.innerHTML = noAtlasLinks(rows, this._pos || {}, view);
   }
 
   // The first scan: only the router, with the radar, until the scan finishes and the map plays in.
@@ -3570,5 +3849,5 @@ if (!window.customCards.find((c) => c.type === "netorbit-card")) {
     documentationURL: "https://github.com/cyberconsecurity/netorbit",
   });
 }
-if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields };
+if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields, netorbitAtlasRows, noAtlasDetail, noAtlasLinks };
 console.info("%c NETORBIT %c " + NETORBIT_VERSION, "color:#0b1220;background:#34d399;font-weight:700", "color:#34d399");

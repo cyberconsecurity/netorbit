@@ -993,6 +993,41 @@ test("port popup describes evidence and still highlights legacy associations", (
   assert.match(info.innerHTML, /Connectivity unknown/);
 });
 
+test("Atlas search and source views filter device, interface, VLAN and subnet evidence", () => {
+  const sensor = (key, label, attributes = {}) => ({
+    state: "online", entity_id: `sensor.${key}`, attributes: { node_key: key, label, ...attributes },
+  });
+  const link = (kind, local, remote, context) => ({
+    local_device: local, remote_device: remote, local_interface: "eth1", remote_interface: "wan",
+    relationship_type: kind, classification: "confirmed", freshness: "current", context,
+  });
+  const adjacency = link("protocol_adjacency", "switch", "router", {});
+  const learned = link("mac_reachability", "switch", "router", {});
+  const entities = [
+    sensor("switch", "Office switch", { fqdn: "switch.example.test", ip: "192.0.2.8",
+      interfaces: [{ id: "if-name:eth1", name: "eth1", if_index: 12, alias: "Lab uplink", speed_mbps: 1000 }],
+      relationship_evidence: [adjacency, learned, link("wireless_association", "switch", "router", { layer: "wireless", ssid: "<Guest>" })] }),
+    sensor("router", "Router", { relationship_evidence: [
+      link("route", "router", "upstream", { layer: "logical", vlan_id: 17, subnet: "198.51.100.0/24" }),
+      link("monitor_copy", "tap", "capture", { layer: "monitoring" }),
+      link("guest_placement", "guest", "host", { layer: "virtual" }),
+      link("monitoring_problem", "router", "zabbix", { layer: "monitoring", severity: 4, url: "https://zabbix.example.test/event" }),
+    ] }),
+  ];
+  const matching = NO.netorbitAtlasRows(entities, "overview", { query: "switch.example.test lab 12" }).rows;
+  assert.equal(matching.length, 1);
+  assert.equal(matching[0].kind, "interface");
+  assert.equal(NO.netorbitAtlasRows(entities, "logical", { vlan: "17", subnet: "198.51.100" }).rows.length, 1);
+  assert.equal(NO.netorbitAtlasRows(entities, "logical", { vlan: "18" }).rows.length, 0);
+  assert.equal(NO.netorbitAtlasRows(entities, "virtual").rows[0].title, "Guest placement");
+  assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "wireless").rows[0]), /&lt;Guest&gt;/);
+  assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "security").rows[0]), /High.*Open in Zabbix/);
+  const physical = NO.netorbitAtlasRows(entities, "physical").rows;
+  const overlay = NO.noAtlasLinks(physical, { switch: { x: 0, y: 0 }, router: { x: 100, y: 100 } }, "physical");
+  assert.equal((overlay.match(/<path /g) || []).length, 1);
+  assert.match(overlay, /Protocol adjacency/);
+});
+
 test("the separation pass keeps a moved device's label angle in step with where it went", () => {
   const pos = { a: { x: 100, y: 100, a: 0, r: 100 }, b: { x: 105, y: 100, a: 0, r: 105 } };
   const moved = NO.netorbitSeparate(pos, [{ k: "a", r: 15, w: 1 }, { k: "b", r: 15, w: 1 }], 6, { x: 0, y: 100 });
