@@ -16,7 +16,7 @@ from custom_components.netorbit import actions
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.identity import parse_interface_map, reconcile_identities
 from custom_components.netorbit.paths import trace_path
-from custom_components.netorbit.security import corroborate, utmstack_detections, zabbix_detections
+from custom_components.netorbit.security import corroborate, detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from custom_components.netorbit.tap import parse_taps, tap_evidence
 from custom_components.netorbit.topology import ObservationSnapshot
 from custom_components.netorbit.utmstack import (
@@ -252,6 +252,49 @@ async def test_detections_flag_only_endpoints_they_name(hass: HomeAssistant, fak
     assert "192.0.2.60" not in str(await async_get_config_entry_diagnostics(hass, entry))
     page = actions.query_atlas(entry.runtime_data, dataset="evidence", layer="security")
     assert page["total"] == 1 and "203.0.113.9" not in str(page) and "Example intrusion" not in str(page)
+
+
+def test_detections_locate_current_virtual_endpoints() -> None:
+    def row(kind, key, freshness="current", **context):
+        return {"relationship_type": kind, "local_device": key, "freshness": freshness, "context": context}
+
+    found = virtual_endpoints([
+        row("virtual_host", "proxmox:lab:node:one", ip="192.0.2.10"),
+        row("virtual_interface", "proxmox:lab:guest:vm:7", mac="00:00:5E:00:53:07", addresses=["192.0.2.11/24"]),
+        row("virtual_interface", "proxmox:lab:guest:vm:8", freshness="stale", addresses=["192.0.2.12/24"]),
+        row("guest_placement", "proxmox:lab:guest:vm:9", ip="192.0.2.13"),
+    ])
+    assert found == {"192.0.2.10": {"proxmox:lab:node:one"}, "00:00:5e:00:53:07": {"proxmox:lab:guest:vm:7"},
+                     "192.0.2.11": {"proxmox:lab:guest:vm:7"}}
+    record = utmstack_detections([parse_alert(_alert())])
+    rows, _limited = detection_evidence(record, {}, found)
+    assert rows[0].context["destination_node"] == "proxmox:lab:node:one"
+    rows, _limited = detection_evidence(record, {}, {"192.0.2.10": {"proxmox:lab:node:one", "hub:other"}})
+    assert rows[0].context["destination_node"] is None  # two claims on one address stay unresolved
+
+
+async def test_detection_on_a_proxmox_host_is_not_a_second_machine(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    stamp = datetime.now(UTC).isoformat()
+    cluster = {"url": "https://192.0.2.50:8006", "token_id": "atlas@pve!test", "token_secret": "synthetic"}
+    address = "192.0.2.77"
+
+    async def get(_session, _config, path):
+        if path == "/nodes":
+            return [{"node": "node-a", "status": "online"}]
+        if path == "/nodes/node-a/network":
+            return [{"iface": "vmbr0", "type": "bridge", "cidr": f"{address}/24", "active": 1}]
+        return []
+
+    async def search(_session, _config, _body):
+        return {"data": [_alert(**{"@timestamp": stamp, "target": {"ip": address, "port": 443}})], "total": 1}
+
+    with (patch("custom_components.netorbit.coordinator.proxmox_get", side_effect=get),
+          patch("custom_components.netorbit.coordinator.utmstack_search", side_effect=search)):
+        await _setup(hass, _entry("auto", proxmox_clusters={"alpha": cluster},
+                                  utmstack={"url": "https://192.0.2.60", "api_key": "example-key", "interval": 60}))
+    context = next(row for row in _evidence(hass) if row["relationship_type"] == "security_detection")["context"]
+    assert context["destination_ip"] == address and context["destination_node"] == "proxmox:alpha:node:node-a"
 
 
 async def test_zabbix_names_the_denied_method_and_the_rejected_token() -> None:

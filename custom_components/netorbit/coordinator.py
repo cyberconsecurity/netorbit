@@ -107,7 +107,7 @@ from .logic import (
 )
 from .identity import SOURCE as IDENTITY_SOURCE, guest_aliases, parse_interface_map, reconcile_identities
 from .physical import PhysicalEndpoints, identity
-from .security import detection_evidence, utmstack_detections, zabbix_detections
+from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
 from .sources import (
@@ -2041,6 +2041,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             for value in (node.ip, parse_mac(node.mac)):
                 if value and node.kind in ("hub", "device"):
                     endpoints.setdefault(value, set()).add(node.key)
+        _entries, redirects = self._physical_entries(nodes, root)
+        virtual = {**guest_aliases(root.relationship_evidence or (), self._endpoint_macs(nodes)), **redirects}
+        for value, keys in virtual_endpoints(root.relationship_evidence or ()).items():
+            # A map device already reconciled with this host or guest is the same machine, not a second match.
+            same = {virtual.get(key) for key in endpoints.get(value, ())}
+            endpoints.setdefault(value, set()).update(keys - same)
         rows, limited = detection_evidence(records, root.topology_collections or {}, endpoints)
         root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
         if limited:

@@ -2477,8 +2477,10 @@ function noGraphInspector(index, item, kind) {
   const rows = kind === "edge" ? item.observations.concat(item.passed || []) : [];
   const title = kind === "edge" ? `${item.from.label} · ${item.p.label} ${item.directional && !item.both ? "→" : "↔"} ${item.to.label} · ${item.q.label}` : item.label;
   const facts = kind === "edge" ? [NO_GRAPH_EDGE[item.kind][1].replace(" →", ""), noSentence(item.classification), item.stale ? "Stale" : "", item.speed ? noSpeedText(item.speed) : "", item.loadText]
-    : [item.role, item.address, ...item.lines.filter((line) => line !== item.address), ...new Set(item.details)];
-  return `<h3>${noEsc(title)}</h3><p>${noEsc(facts.filter(Boolean).join(" · "))}</p>` + (rows.length ? noTable(["Evidence", "Source", "Certainty", "Seen", "Details"], rows.slice(0, 20).map((row) => {
+    : [item.role, item.address, ...item.lines, ...item.details];
+  // A line can hold several facts, so compare them one by one.
+  const shown = [...new Set(facts.filter(Boolean).join(" · ").split(" · "))];
+  return `<h3>${noEsc(title)}</h3><p>${noEsc(shown.join(" · "))}</p>` + (rows.length ? noTable(["Evidence", "Source", "Certainty", "Seen", "Details"], rows.slice(0, 20).map((row) => {
     const c = row.context || {}, flow = c.observed_direction;
     return [noEsc(NO_ATLAS_LABELS[row.relationship_type]) + ((item.passed || []).includes(row) ? " <span class=\"atlas-none\">(passes through)</span>" : ""), noEsc(noAtlasSource(row.source)), noEsc(noSentence(row.classification)) + (row.freshness === "stale" ? " " + noState("warn", "Stale") : ""), noEsc(noAge(row.observed_at)),
       noEsc([flow && `Copied ${flow.from} → ${flow.to}`, c.system_name && `Neighbor name ${c.system_name}`, c.reference && `Checked in ${c.reference}`, c.vlan_id != null && `VLAN ${c.vlan_id}`, ...(c.addresses || []), c.mac && `MAC ${c.mac}`, noWords(c.verification_status), c.capture_link && `Link ${c.capture_link}`].filter(Boolean).join(" · "))];
@@ -3884,7 +3886,8 @@ class NetOrbitCard extends HTMLElement {
   .atlas-results details[data-atlas-selected] { border-left:2px solid #93c5fd; padding-left:6px; }
   .atlas-pages { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
   .atlas-status:empty { display:none; }
-  .atlas-wire { cursor:pointer; }
+  .atlas-wire { cursor:pointer; outline:none; }
+  .atlas a { color:#93c5fd; }
   .atlas-wire path { fill:none; }
   .atlas-wire .wire-line { stroke:var(--wire); stroke-width:2; pointer-events:none; }
   .atlas-graph .atlas-wire .wire-head { fill:var(--wire); stroke:none; pointer-events:none; }

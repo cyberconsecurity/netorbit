@@ -17,6 +17,10 @@ To run it on your own machine (use a throwaway instance, never your real one):
     python scripts/ci/ha_e2e.py check-log /tmp/ha-e2e/home-assistant.log
     docker rm -f ha-e2e
 
+The Atlas checks (--atlas-rc6) also need scripts/ci/atlas_fixture_server.py running at 192.0.2.200 on the same
+isolated container network. It writes its certificate to the path it is given, which must be
+/config/netorbit/certs/synthetic-proxmox.pem inside Home Assistant.
+
 `run` saves a screenshot per browser into --out. Every failed check is printed as a GitHub `::error::` line, so
 it shows up as an annotation on the run.
 """
@@ -417,6 +421,7 @@ async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
     selector = card.locator(".atlas-view")
     overview = card.locator("svg.map")
     graph = card.locator(".atlas-graph")
+    inspect = card.locator(".atlas-inspect")
     assert await overview.is_visible()
     chips = await card.locator(".head .chip").all_text_contents()
     assert chips
@@ -428,30 +433,35 @@ async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
         button = card.locator(f'.lay button[data-l="{layout}"]')
         await button.click()
         assert "on" in ((await button.get_attribute("class")) or "").split()
-        for view, kinds in [("physical", {"physical_cabling": 4, "tap_forwarding": 4}),
-                            ("monitoring", {"monitor_copy": 3, "monitor_cabling": 2})]:
-            await selector.select_option(view)
-            await graph.locator(f'svg[data-layout="{layout}"]').wait_for(state="visible", timeout=5000)
-            assert not await overview.is_visible()
-            assert await graph.locator('[data-node="tap:rc2-chassis"]').count() == 1
-            assert await graph.locator('.atlas-node[data-node*="tap_management"]').count() == 0
-            rendered = await graph.locator("[data-kind]").evaluate_all("edges => edges.map(e => e.dataset.kind)")
-            assert {kind: rendered.count(kind) for kind in set(rendered)} == kinds, (layout, view, rendered)
-            if view == "physical":
-                role = await graph.locator('[data-node="hub:gateway"] .atlas-node-info').text_content()
-                assert role == "Firewall", role
-                unresolved = graph.locator('[data-node="unresolved-uplink.example"] .atlas-node-info')
-                assert await unresolved.text_content() == "Unresolved device"
-            else:
-                unused = graph.locator('[data-port="pair-b/spare"] text')
-                assert "unused" in await unused.text_content()
-                copy = graph.locator('[data-kind="monitor_copy"][aria-label*="pair-a/A"][aria-label*="pair-b/M1"]')
-                await copy.focus()
-                await page.keyboard.press("Enter")
-                assert "Copied pair-a/A → pair-a/B" in await graph.locator(".atlas-graph-detail").inner_text()
-            if layout == "tree":
-                await page.screenshot(path=str(out / f"{engine}-{view}.png"))
-            await selector.select_option("overview")
+    # Two inline pairs. Each carries both directions on one line.
+    for view, kinds in [("physical", {"physical_cabling": 4, "tap_forwarding": 2}),
+                        ("monitoring", {"physical_cabling": 4, "monitor_copy": 3, "monitor_cabling": 2})]:
+        await selector.select_option(view)
+        await graph.locator(f'svg[data-view="{view}"]').wait_for(state="visible", timeout=5000)
+        assert not await overview.is_visible()
+        assert not await card.locator(".lay").is_visible()
+        assert await graph.locator('.atlas-node[data-node^="tap:rc2-chassis#"]').count() == 2
+        assert await graph.locator('.atlas-node[data-node*="tap_management"]').count() == 0
+        rendered = await graph.locator("[data-kind]").evaluate_all("edges => edges.map(e => e.dataset.kind)")
+        found = {kind: rendered.count(kind) for kind in set(rendered)}
+        assert {kind: found.get(kind, 0) for kind in kinds} == kinds, (view, found)
+        if view == "physical":
+            role = await graph.locator('[data-node="hub:gateway"] .atlas-node-info').first.text_content()
+            assert role == "Firewall", role
+            unresolved = graph.locator('[data-node="unresolved-uplink.example"] .atlas-node-info').first
+            assert "not on the map" in await unresolved.text_content()
+        else:
+            unused = await graph.locator(".atlas-node-label text").filter(has_text="Unused output").count()
+            assert unused == 1, (unused, await graph.locator(".atlas-node-label").all_text_contents())
+            copy = graph.locator('[data-kind="monitor_copy"][aria-label*="pair-a/A"][aria-label*="pair-b/M1"]')
+            await copy.focus()
+            await page.keyboard.press("Enter")
+            assert "Copied pair-a/A → pair-a/B" in await inspect.inner_text()
+            assert "Capture status" in await card.locator(".atlas-panels").inner_text()
+        await page.screenshot(path=str(out / f"{engine}-{view}.png"))
+        await selector.select_option("overview")
+    assert "on" in ((await card.locator('.lay button[data-l="tree"]').get_attribute("class")) or "").split()
+    await card.locator('.lay button[data-l="radial"]').click()
     assert chips == await card.locator(".head .chip").all_text_contents()
     await card.get_by_role("button", name="Edit layout").click()
     assert await card.get_by_role("button", name="Done").is_visible()
@@ -473,7 +483,8 @@ async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
     """)
     await graph.get_by_role("button", name="Actual size").click()
     await selector.select_option("overview")
-    summary.append(f"{engine}: Atlas layouts, directional graphics, search, editing and saved placement")
+    await page.set_viewport_size({"width": 1280, "height": 1100})
+    summary.append(f"{engine}: Atlas diagrams, directions, search, editing, saved layout and placement")
 
 
 async def add_proxmox_fixture(ha: HA) -> None:
@@ -518,74 +529,97 @@ async def add_zabbix_fixture(ha: HA) -> None:
     raise RuntimeError("The isolated Zabbix fixture produced no recent metric history")
 
 
-async def check_rc5_overlays(page, card, engine: str, out: pathlib.Path) -> None:
+async def add_utmstack_fixture(ha: HA) -> None:
+    entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
+    options = "/api/config/config_entries/options/flow"
+    flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
+    path = f"{options}/{flow['flow_id']}"
+    await ha.post(path, {"next_step_id": "utmstack"})
+    result = await ha.post(path, {
+        "url": "https://192.0.2.200:8443", "api_key": "synthetic-key", "interval": 60, "ca_file": "/config/netorbit/certs/synthetic-proxmox.pem",
+    })
+    assert result["type"] == "create_entry", result.get("errors")
+    for _ in range(40):
+        states = await ha.get("/api/states")
+        if any(row["relationship_type"] == "security_detection" for s in states for row in s["attributes"].get("relationship_evidence") or ()):
+            summary.append("UTMStack alerts read from an isolated HTTPS endpoint with private trust")
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("The isolated UTMStack fixture produced no detection")
+
+
+async def check_overlays(page, card, engine: str, out: pathlib.Path, detections: bool) -> None:
     selector = card.locator(".atlas-view")
-    graph = card.locator(".atlas-graph")
+    graph, inspect, panels = card.locator(".atlas-graph"), card.locator(".atlas-inspect"), card.locator(".atlas-panels")
     await selector.select_option("performance")
-    await graph.locator(".atlas-box.overlay-warning").wait_for(state="visible")
-    await card.locator(".atlas-drill > summary").click()
-    await card.get_by_role("button", name="Next", exact=True).click()
-    assert "41–" in await card.locator(".atlas-pages").inner_text()
-    await card.get_by_role("button", name="Previous", exact=True).click()
-    query = card.get_by_role("searchbox", name="Search devices and interfaces")
-    await query.fill("Example host CPU")
-    await card.locator(".atlas-results summary").first.click()
-    assert await graph.locator(".atlas-trend").is_visible()
-    await query.fill("")
+    host = graph.locator('.atlas-node-label[aria-label^="pve-lab ·"]').first
+    await graph.locator(".atlas-box.overlay-problem").first.wait_for(state="visible")
+    await host.focus()
+    await page.keyboard.press("Enter")
+    text = await inspect.inner_text()
+    assert "Example host CPU is high" in text and "93%" in text and "eno1" in text, text
+    status = await card.locator(".atlas-status").inner_text()
+    assert "history.get" not in status and "event.get" in status, status
+    await inspect.get_by_role("button", name="History").first.click()
+    await inspect.locator(".atlas-trend.wide").wait_for(state="visible", timeout=10000)
+    text = await panels.inner_text()
+    assert "Unplaced host" in text, text
+    await page.screenshot(path=str(out / f"{engine}-performance.png"), full_page=True)
     await selector.select_option("security")
-    await graph.locator(".atlas-box.overlay-security").wait_for(state="visible")
-    await graph.locator("[data-device]").first.focus()
-    await page.keyboard.press("Enter")
-    assert "Example security evidence" in await graph.locator(".atlas-graph-detail").inner_text()
-    assert await card.locator(".atlas-results").get_by_text("Example exporter health").count() == 0
-    await page.screenshot(path=str(out / f"{engine}-security.png"))
-    await selector.select_option("monitoring")
-    wire = graph.locator('[data-kind="monitor_copy"]').first
-    await wire.focus()
-    await page.keyboard.press("Enter")
-    assert await card.locator(".atlas-results details[data-atlas-selected]").count() == 1
-    assert await wire.get_attribute("aria-pressed") == "true"
+    text = await panels.inner_text()
+    assert "Example signatures are old" in text and "Example host CPU is high" not in text, text
+    if detections:
+        assert "Example exploit attempt" in text and "203.0.113.50" in text, text
+        assert "pve-lab" in await panels.locator(".atlas-end").nth(1).inner_text(), text
+    else:
+        assert "No active security detections" in text and "Not configured" in text, text
+    await page.screenshot(path=str(out / f"{engine}-security.png"), full_page=True)
+    await card.locator(".atlas-tracer > summary").click()
+    await card.locator(".atlas-from").fill("West switch")
+    await card.locator(".atlas-to").fill("hub:gateway")
+    await card.get_by_role("button", name="Trace path").click()
+    await card.locator(".atlas-trace-out ol").first.wait_for(state="visible", timeout=10000)
     await selector.select_option("overview")
-    summary.append(f"{engine}: RC5 overlays, history, pagination and synchronized relationship selection")
+    summary.append(f"{engine}: Performance, on-demand history, Security and path tracing against Home Assistant")
 
 
 async def check_virtual_graph(page, card, engine: str, out: pathlib.Path) -> None:
     selector = card.locator(".atlas-view")
     query = card.get_by_role("searchbox", name="Search devices and interfaces")
+    inspect = card.locator(".atlas-inspect")
     await selector.select_option("virtual")
     graph = card.locator(".atlas-graph")
     await graph.locator("svg").wait_for(state="visible", timeout=10000)
-    for label in ("synthetic-lab", "pve-lab", "eno1", "vmbr0", "Example VM", "Example LXC"):
+    for label in ("eno1", "vmbr0", "Example VM", "Example LXC"):
         assert await graph.locator(".atlas-node-label text:first-of-type").get_by_text(label, exact=True).count() == 1, label
+    assert await graph.locator(".atlas-lane-title").all_text_contents() == ["pve-lab"]
     assert await graph.locator("[data-kind='bridge_membership']").count() == 1
     assert await graph.locator("[data-kind='guest_network']").count() == 2
     assert await graph.locator("[data-kind='physical_cabling']").count() == 1
-    await graph.get_by_role("button", name="Collapse Example VM", exact=True).click()
-    assert await graph.locator("[data-kind='guest_network']").count() == 1
-    await graph.get_by_role("button", name="Collapse pve-lab", exact=True).click()
+    await graph.get_by_role("button", name="Hide guests of vmbr0", exact=True).click()
     assert await graph.locator("[data-kind='guest_network']").count() == 0
+    await graph.get_by_role("button", name="Show guests of vmbr0", exact=True).click()
+    await graph.get_by_role("button", name="Collapse pve-lab", exact=True).click()
+    assert await graph.locator(".atlas-box").count() == 0
     await graph.get_by_role("button", name="Expand pve-lab", exact=True).click()
-    await graph.get_by_role("button", name="Expand Example VM", exact=True).click()
     await query.fill("198.51.100.42")
     assert await graph.locator("[data-kind='guest_network']").count() == 1
-    details = graph.locator(".atlas-graph-detail")
-    await graph.get_by_role("button", name="eth0 · Guest NIC · VLAN 17", exact=True).focus()
+    await graph.get_by_role("button", name=re.compile("^Example LXC · LXC 102")).focus()
     await page.keyboard.press("Enter")
-    assert "198.51.100.42/24" in await details.inner_text()
+    text = await inspect.inner_text()
+    assert "198.51.100.42/24" in text and "VLAN 17" in text, text
     await query.fill("")
     await graph.get_by_role("button", name=re.compile("^eno1 · Physical NIC · Link up")).focus()
     await page.keyboard.press("Enter")
-    assert "1 Gb/s" in await details.inner_text()
-    await graph.get_by_role("button", name="Open Physical", exact=True).click()
+    assert "1 Gb/s" in await inspect.inner_text()
+    await page.screenshot(path=str(out / f"{engine}-virtual.png"))
+    await inspect.get_by_role("button", name="Open Physical", exact=True).click()
     assert await selector.input_value() == "physical"
-    await graph.get_by_role("button", name="pve-lab · Proxmox hypervisor", exact=True).focus()
+    await graph.get_by_role("button", name=re.compile("^pve-lab · Proxmox host")).focus()
     await page.keyboard.press("Enter")
-    await graph.get_by_role("button", name="Open Virtual", exact=True).click()
+    await inspect.get_by_role("button", name="Open Virtual", exact=True).click()
     assert await selector.input_value() == "virtual"
     await query.fill("")
-    await graph.get_by_role("button", name="Fit diagram", exact=True).click()
-    await page.screenshot(path=str(out / f"{engine}-virtual.png"))
-    await graph.get_by_role("button", name="Actual size", exact=True).click()
     await selector.select_option("overview")
     summary.append(f"{engine}: Virtual bridge and TAP uplink graph, expansion, search, evidence and cross-layer navigation")
 
@@ -703,7 +737,7 @@ async def check_share(ha: HA, card, title: str, engine: str) -> None:
         summary.append(f"{engine}: Share opens with names hidden, no addresses or names in the image")
 
 
-async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False, atlas_rc5: bool = False) -> None:
+async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False, atlas_rc5: bool = False, atlas_rc6: bool = False) -> None:
     title = f"{engine}:"
     browser = await getattr(pw, engine).launch()
     try:
@@ -754,7 +788,7 @@ async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path
             if atlas_rc2 or atlas_rc4:
                 await check_atlas_graph(page, card, engine, out)
             if atlas_rc5:
-                await check_rc5_overlays(page, card, engine, out)
+                await check_overlays(page, card, engine, out, atlas_rc6)
 
         banners = [text for _, text in console if "NETORBIT" in text]
         if not banners:
@@ -912,6 +946,8 @@ async def run(args) -> int:
                 await add_atlas_fixture(ha, virtual_uplink=args.atlas_rc4)
             if args.atlas_rc5:
                 await add_zabbix_fixture(ha)
+            if args.atlas_rc6:
+                await add_utmstack_fixture(ha)
             await make_dashboard(ha)
         except Exception as err:  # noqa: BLE001
             fail("Home Assistant setup failed", f"{type(err).__name__}: {err}")
@@ -920,9 +956,12 @@ async def run(args) -> int:
         async with async_playwright() as pw:
             for engine in args.browsers.split(","):
                 try:
-                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4, args.atlas_rc5)
+                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4, args.atlas_rc5, args.atlas_rc6)
                 except Exception as err:  # noqa: BLE001
-                    fail(f"{engine}: browser check crashed", f"{type(err).__name__}: {err}")
+                    line = err.__traceback__
+                    while line.tb_next and line.tb_next.tb_frame.f_code.co_filename == __file__:
+                        line = line.tb_next
+                    fail(f"{engine}: browser check crashed", f"line {line.tb_lineno}: {type(err).__name__}: {err}")
             if "chromium" in args.browsers:
                 try:
                     await check_scan_takeover(pw, ha, args, out)
@@ -1025,6 +1064,7 @@ def main() -> int:
     r.add_argument("--atlas-rc4", action="store_true",
                    help="check Virtual topology using the isolated HTTPS fixture and its local trust file")
     r.add_argument("--atlas-rc5", action="store_true", help="check Zabbix overlays and drill-down against the isolated HTTPS fixture")
+    r.add_argument("--atlas-rc6", action="store_true", help="also read UTMStack detections from scripts/ci/atlas_fixture_server.py")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
     args = parser.parse_args()
@@ -1034,6 +1074,8 @@ def main() -> int:
         return 0
     if args.cmd == "check-log":
         return check_log(args.paths)
+    if args.atlas_rc6:
+        args.atlas_rc5 = True
     if args.atlas_rc5:
         args.atlas_rc4 = True
     return asyncio.run(run(args))

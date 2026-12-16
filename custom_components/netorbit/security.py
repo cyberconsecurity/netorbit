@@ -8,6 +8,7 @@ from ipaddress import ip_address
 import re
 from typing import Any
 
+from .logic import normalize_mac
 from .topology import RelationshipEvidence
 
 MAX_DETECTIONS = 200
@@ -124,6 +125,20 @@ def corroborate(records: list[dict]) -> list[list[dict]]:
         else:
             home.append(record)
     return groups
+
+
+def virtual_endpoints(rows: Iterable[dict]) -> dict[str, set[str]]:
+    """Current addresses and MACs of Proxmox hosts and guests, by node key."""
+    found: dict[str, set[str]] = {}
+    for row in rows:
+        if row["relationship_type"] not in ("virtual_host", "virtual_host_interface", "virtual_interface") or row["freshness"] != "current":
+            continue
+        context = row["context"]
+        addresses = (value.split("/", 1)[0] for value in context.get("addresses") or ())
+        for value in (context.get("ip"), normalize_mac(context.get("mac")), *addresses):
+            if value:
+                found.setdefault(value, set()).add(row["local_device"])
+    return found
 
 
 def detection_evidence(
