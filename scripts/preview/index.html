@@ -9,6 +9,7 @@
 <style>body { margin:0; background:#111318; padding:24px; max-width:960px; }</style>
 <script>window.MDI = {};</script>
 <script src="scenarios.js"></script>
+<script src="atlas.js"></script>
 <script src="ha-stubs.js"></script>
 <script src="../../custom_components/netorbit/frontend/netorbit-card.js"></script>
 </head>
@@ -76,6 +77,7 @@
       window.calls.push([d, svc, data]);
       if (live) { apply(svc, data); setTimeout(() => { card.hass = Object.assign({}, hass, { states: Object.assign({}, states) }); }, 250); }
       if (window.callFail) throw new Error(window.callFail);
+      if (window.replies && window.replies[svc]) return { response: window.replies[svc](data) };
     },
     // Home Assistant's WebSocket API: a name someone set in the entity settings is changed through config/entity_registry/update.
     callWS: async (msg) => {

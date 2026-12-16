@@ -1011,7 +1011,8 @@ test("Atlas search and source views filter device, interface, VLAN and subnet ev
       link("route", "router", "upstream", { layer: "logical", vlan_id: 17, subnet: "198.51.100.0/24" }),
       link("monitor_copy", "tap", "capture", { layer: "monitoring" }),
       link("guest_placement", "guest", "host", { layer: "virtual" }),
-      link("monitoring_problem", "router", "zabbix", { layer: "monitoring", category: "security", severity: 4, url: "https://zabbix.example.test/event" }),
+      link("monitoring_problem", "router", "zabbix", { layer: "monitoring", category: "operational", severity: 4, url: "https://zabbix.example.test/event" }),
+      link("security_detection", "router", null, { layer: "security", name: "Port scan", severity_label: "high", severity_rank: 3, source_ip: "203.0.113.9", destination_ip: "192.0.2.8", destination_port: 22, protocol: "TCP" }),
     ] }),
   ];
   const matching = NO.netorbitAtlasRows(entities, "overview", { query: "switch.example.test lab 12" }).rows;
@@ -1021,7 +1022,10 @@ test("Atlas search and source views filter device, interface, VLAN and subnet ev
   assert.equal(NO.netorbitAtlasRows(entities, "logical", { vlan: "18" }).rows.length, 0);
   assert.equal(NO.netorbitAtlasRows(entities, "virtual").rows[0].title, "Guest placement");
   assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "wireless").rows[0]), /&lt;Guest&gt;/);
-  assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "security").rows[0]), /High.*Open in Zabbix/);
+  const security = NO.netorbitAtlasRows(entities, "security").rows;
+  assert.deepEqual(security.map((item) => item.title), ["Port scan"]);
+  assert.match(NO.noAtlasDetail(security[0]), /203\.0\.113\.9.*192\.0\.2\.8:22.*TCP/);
+  assert.match(NO.noAtlasDetail(NO.netorbitAtlasRows(entities, "performance").rows[0]), /High.*Open in Zabbix/);
   const physical = NO.netorbitAtlasRows(entities, "physical").rows;
   const overlay = NO.noAtlasLinks(physical, { switch: { x: 0, y: 0 }, router: { x: 100, y: 100 } }, "physical");
   assert.equal(overlay, "");
@@ -1147,28 +1151,33 @@ test("modular TAP graph separates cable, forwarding and capture evidence in ever
     entity("192.0.2.241", { label: "East switch" }),
   ];
   const physical = NO.netorbitEvidenceGraph(entities, "physical"), monitor = NO.netorbitEvidenceGraph(entities, "monitoring");
-  assert.equal(physical.edges.length, 8);
-  assert.equal(monitor.edges.length, 5);
+  // One box per inline pair. Both directions of a pair share one line that keeps both records.
+  assert.deepEqual(physical.nodes.filter((node) => node.chassis).map((node) => [...node.ports.keys()]), [["pair-a/A", "pair-a/B"], ["pair-b/A", "pair-b/B"]]);
+  assert.equal(physical.edges.filter((e) => e.kind === "physical_cabling").length, 4);
+  const inline = physical.edges.filter((e) => e.kind === "tap_forwarding");
+  assert.deepEqual(inline.map((e) => [e.both, e.observations.length]), [[true, 2], [true, 2]]);
+  // LLDP that passes through the TAP stays with the cable and does not bypass it.
+  assert.equal(physical.edges.some((e) => e.kind === "protocol_adjacency"), false);
+  assert.equal(physical.edges.reduce((sum, e) => sum + e.passed.length, 0) > 0, true);
   assert.equal(physical.nodes.find((node) => node.key === "unresolved-uplink.example").unresolved, true);
   assert.equal(physical.nodes.find((node) => node.key === "hub:gateway").role, "Firewall");
   assert.equal(physical.nodes.some((node) => node.key === management), false);
-  assert.deepEqual(physical.edges.filter((e) => e.kind === "tap_forwarding").map((e) => [e.p.key, e.q.key]),
-    tap.forwarding.map(({ from, to }) => [from, to]));
-  assert.equal(monitor.edges.filter((e) => e.q.key === "pair-b/M1" && e.kind === "monitor_copy").length, 2);
-  assert.equal(monitor.nodes.find((node) => node.chassis).ports.get("pair-b/spare").used, false);
-  assert.ok(NO.netorbitEvidenceGraph(entities, "monitoring", { query: "spare" }).nodes.find((node) => node.chassis));
-  for (const layout of ["radial", "balloon", "tree"]) {
-    for (const [view, graph] of [["physical", physical], ["monitoring", monitor]]) {
-      const { boxes } = NO.netorbitEvidenceLayout(graph, layout);
-      const all = [...boxes.values()];
-      for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
-        assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, layout);
-      }
-      const svg = NO.netorbitEvidenceSvg(graph, layout, view);
-      assert.match(svg, new RegExp(`data-layout="${layout}"`));
-      assert.equal((svg.match(/data-kind=/g) || []).length, graph.edges.length);
-      assert.equal((svg.match(/marker-end=/g) || []).length, graph.edges.filter((edge) => edge.directional).length);
+  const output = (name) => monitor.nodes.find((node) => node.label === `Output ${name}`);
+  assert.equal(monitor.edges.filter((e) => e.to === output("pair-b/M1") && e.kind === "monitor_copy").length, 2);
+  assert.deepEqual([...output("pair-a/M1").ports.keys()], ["pair-a/A → pair-a/B only", "Cable"]);
+  assert.equal(output("pair-b/spare").unused, true);
+  assert.equal(monitor.edges.filter((e) => e.kind === "monitor_cabling").length, 2);
+  assert.ok(NO.netorbitEvidenceGraph(entities, "monitoring", { query: "spare" }).nodes.find((node) => node.unused));
+  assert.match(NO.netorbitAtlasPanels(entities, "monitoring", {}, () => null), /Not verified/);
+  for (const [view, graph] of [["physical", physical], ["monitoring", monitor]]) {
+    const { boxes } = NO.netorbitEvidenceLayout(graph), all = [...boxes.values()];
+    assert.equal(all.length, graph.nodes.length);
+    for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, view);
     }
+    const svg = NO.netorbitEvidenceSvg(graph, view);
+    assert.equal((svg.match(/data-kind=/g) || []).length, graph.edges.length);
+    assert.equal((svg.match(/wire-head/g) || []).length, graph.edges.reduce((sum, edge) => sum + (edge.directional ? 1 : 0) + (edge.both ? 1 : 0), 0));
   }
 });
 
@@ -1198,10 +1207,106 @@ test("virtual graph shows configured bridge memberships, guests, and only verifi
   assert.equal(graph.edges.filter((edge) => edge.kind === "guest_network").length, 2);
   assert.equal(graph.edges.filter((edge) => edge.kind === "physical_cabling").length, 1);
   assert.equal(graph.nodes.find((node) => node.label === "eno1").jump.view, "physical");
-  assert.equal(graph.nodes.find((node) => node.label === "net0").stale, true);
-  assert.equal(NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host])).edges.length, 1);
-  assert.equal(NO.netorbitVirtualGraph(entities, {}, undefined, new Set([vm])).edges.filter((edge) => edge.kind === "guest_network").length, 1);
+  // Guest NICs are rows of their guest. The unused NIC is listed on the host, not drawn as a loose box.
+  const qemu = graph.nodes.find((node) => node.key === vm), container = graph.nodes.find((node) => node.key === lxc);
+  assert.deepEqual([...qemu.ports.values()].map((p) => [p.label, p.stale]), [["net0 · VLAN 40", true]]);
+  assert.deepEqual([...container.ports.keys()], ["eth0 · VLAN 17 · 198.51.100.42/24"]);
+  assert.equal(graph.nodes.some((node) => node.label === "eno2"), false);
+  assert.deepEqual(graph.lanes.map((lane) => [lane.label, lane.guests, lane.loose.map((i) => i.name)]), [["pve-lab", 2, ["eno2"]]]);
+  const closed = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host]));
+  assert.deepEqual([closed.nodes.length, closed.edges.length, closed.lanes.length], [0, 0, 1]);
+  const bridge = graph.nodes.find((node) => node.label === "vmbr0");
+  const folded = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([bridge.key]));
+  assert.equal(folded.edges.filter((edge) => edge.kind === "guest_network").length, 0);
+  assert.ok(folded.nodes.find((node) => node.label === "vmbr0").lines.includes("2 guests hidden"));
   const match = NO.netorbitVirtualGraph(entities, { query: "198.51.100.42", vlan: "17" });
   assert.equal(match.edges.filter((edge) => edge.kind === "guest_network").length, 1);
-  assert.match(NO.netorbitEvidenceSvg(graph, "tree", "virtual"), /data-kind="bridge_membership".*data-classification="confirmed"/s);
+  assert.ok(match.nodes.some((node) => node.label === "eno1"));
+  assert.match(NO.netorbitEvidenceSvg(graph, "virtual"), /data-kind="bridge_membership".*data-classification="confirmed"/s);
+});
+
+const atlasRow = (relationship_type, local_device, local_interface, remote_device, remote_interface, context = {}, extra = {}) => ({
+  relationship_type, local_device, local_interface, remote_device, remote_interface, context, classification: "confirmed", freshness: "current", source: "test", observed_at: null, ...extra,
+});
+const atlasState = (node_key, label, attributes = {}) => ({ entity_id: `sensor.${node_key}`, state: "online", attributes: { node_key, label, kind: "hub", ...attributes } });
+
+test("Atlas draws one device and one link when several sources report them", () => {
+  const unifi = "unifi:00:00:5e:00:53:10";
+  const entities = [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [
+      atlasRow("identity_match", unifi, null, "hub:sw", null, { layer: "identity" }, { classification: "inferred" }),
+      atlasRow("unifi_device", unifi, null, null, null, { layer: "physical", controller_name: "SW in controller", device_role: "switch" }),
+      atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:sw", "Port 1", {}),
+      atlasRow("protocol_adjacency", "hub:sw", "if-index:1", "hub:gateway", "lan1", {}),
+      atlasRow("controller_uplink", unifi, null, "hub:gateway", null, { layer: "physical" }, { classification: "inferred" }),
+      atlasRow("identity_match", "unifi:00:00:5e:00:53:11", null, null, null, { layer: "identity", label: "Barn switch", reason: "same_name_only", candidates: ["hub:sw"] }, { classification: "unknown" }),
+      atlasRow("unifi_device", "unifi:00:00:5e:00:53:11", null, null, null, { layer: "physical", controller_name: "Barn switch", device_role: "switch" }),
+      // Two cables between the same devices stay two links.
+      atlasRow("physical_cabling", "hub:gateway", "lan2", "hub:sw", "Port 2", {}),
+      atlasRow("mac_reachability", "hub:gateway", "lan3", "hub:sw", null, {}),
+    ] }),
+    atlasState("hub:sw", "Core switch", { topology_role: "endpoint", interfaces: [{ name: "Port 1", if_index: 1 }, { name: "Port 2", if_index: 2 }] }),
+  ];
+  const graph = NO.netorbitEvidenceGraph(entities, "physical");
+  assert.deepEqual(graph.nodes.map((node) => node.label).sort(), ["Barn switch", "Core switch", "Gateway"]);
+  assert.equal(graph.nodes.find((node) => node.label === "Core switch").role, "Switch");
+  assert.deepEqual(graph.edges.map((e) => [e.kind, e.p.label, e.q.label, e.observations.length]).sort(), [["physical_cabling", "lan2", "Port 2", 2], ["protocol_adjacency", "lan1", "Port 1", 2]]);
+  const barn = graph.nodes.find((node) => node.label === "Barn switch");
+  assert.equal(barn.identity, "unknown");
+  assert.match(NO.netorbitAtlasPanels(entities, "physical", {}, () => null), /Barn switch.*Only the name matches a map device.*Core switch/s);
+});
+
+test("Performance tells apart problems, old data, healthy and unmonitored devices", () => {
+  const host = (key, id) => atlasRow("monitoring_host", key || `zabbix:host:${id}`, null, `zabbix:host:${id}`, null, { layer: "monitoring", host_id: id, name: `Host ${id}`, mapping_reason: key ? null : "no_device_with_this_address", candidate_nodes: [] });
+  const metric = (key, iface, context, extra) => atlasRow("monitoring_metric", key, iface, "zabbix:host:1", null, { layer: "monitoring", item_id: "7", name: "Item", key: "system.cpu.util", metric: "system.cpu.util", units: "%", value: 12, supported: true, ...context }, extra);
+  const problem = (key, context) => atlasRow("monitoring_problem", key, null, "zabbix:host:1", null, { layer: "monitoring", event_id: "1", name: "Disk is full", severity: 4, category: "operational", ...context });
+  const names = ["bad", "old", "good", "bare"];
+  const entities = names.map((name) => atlasState(`hub:${name}`, name, { hub_type: "switch", interfaces: [{ name: "Port 1", if_index: 1, speed_mbps: 1000 }, { name: "vlan9", if_index: 9 }] }));
+  entities[0].attributes.relationship_evidence = [
+    host("hub:bad", "1"), problem("hub:bad"), problem("hub:bad", { category: "security", name: "Intrusion" }), host("hub:old", "2"), host("hub:good", "3"), host(null, "4"),
+    metric("hub:bad", "Port 1", { metric: "net.if.in", key: "net.if.in[ifHCInOctets.1]", units: "bps", value: 9e8, utilization_pct: 90 }),
+    metric("hub:bad", "Port 1", { item_id: "8", metric: "net.if.in.errors", key: "net.if.in.errors[ifInErrors.1]", units: "", value: 3 }),
+    metric("hub:old", null, {}, { freshness: "stale" }), metric("hub:good", null, {}),
+  ];
+  const graph = NO.noPerformanceGraph(entities, {}, () => null);
+  assert.deepEqual(names.map((name) => graph.nodes.find((node) => node.label === name).overlay), ["problem", "stale", "healthy", "unmonitored"]);
+  const bad = graph.nodes.find((node) => node.label === "bad");
+  assert.equal(bad.health.active.length, 1);
+  const html = NO.noHealthInspector(NO.netorbitAtlasIndex(entities), bad, bad.health, {}, 6);
+  assert.match(html, /Disk is full/);
+  assert.match(html, /Physical ports.*Port 1.*900 Mb\/s.*90%.*3\/s.*1 logical interface.*vlan9/s);
+  assert.match(NO.netorbitAtlasPanels(entities, "performance", {}, () => null), /Host 4.*No map device has this host.*data-map-host="4"/s);
+});
+
+test("Security is quiet without detections and keeps control health apart", () => {
+  const entities = [atlasState("hub:gateway", "Gateway", { relationship_evidence: [
+    atlasRow("monitoring_problem", "hub:gateway", null, null, null, { layer: "monitoring", category: "operational", name: "High CPU", severity: 5 }),
+    atlasRow("monitoring_problem", "hub:gateway", null, null, null, { layer: "monitoring", category: "security_control", name: "Old signatures", severity: 2 }),
+    atlasRow("protocol_adjacency", "hub:gateway", "lan1", "x", null, {}, { classification: "conflicting" }),
+  ], topology_collections: { utmstack_alerts: { status: "failed", reasons: ["missing_loganalyzer_read"] } } })];
+  const quiet = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
+  assert.match(quiet, /No active security detections.*not proof that the network is safe.*loganalyzer\.read.*Old signatures/s);
+  assert.doesNotMatch(quiet, /High CPU|atlas-threat /);
+  entities[0].attributes.relationship_evidence.push(atlasRow("security_detection", "hub:gateway", null, null, null, {
+    layer: "security", provider: "utmstack", record_id: "1", name: "<b>Scan</b>", severity_label: "medium", severity_rank: 2, active: true, source_ip: "203.0.113.5", destination_ip: "192.0.2.1", destination_node: "hub:gateway", destination_match: "current IP address", providers: ["utmstack"], report_count: 1, reports: [],
+  }));
+  const loud = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
+  assert.match(loud, /&lt;b&gt;Scan.*203\.0\.113\.5.*Not on the map.*Gateway.*Show a possible network path/s);
+});
+
+test("a failed collector names its UniFi entry and the Zabbix method to allow", () => {
+  assert.match(NO.noAtlasCollectionMessage("unifi_ports:abc", { status: "failed", reasons: ["controller_disconnected"], label: "Default" }), /^UniFi "Default" failed · .*Other entries are not affected/);
+  assert.match(NO.noAtlasCollectionMessage("zabbix_history", { status: "failed", reasons: ["method_not_allowed_by_role"] }), /history\.get/);
+});
+
+test("a client on its drawn access point gets no second line", () => {
+  const wireless = (ap, freshness) => ({ row: atlasRow("wireless_association", "phone", null, ap, null, { layer: "wireless" }, { freshness }) });
+  const at = { phone: { x: 0, y: 0 }, "hub:a": { x: 10, y: 0 }, "hub:b": { x: 0, y: 10 } };
+  assert.equal(NO.noAtlasLinks([wireless("hub:a", "current"), wireless("hub:b", "stale")], at, "wireless", { phone: "hub:a" }), "");
+  assert.equal((NO.noAtlasLinks([wireless("hub:b", "current"), wireless("hub:b", "current")], at, "wireless", { phone: "hub:a" }).match(/<path/g) || []).length, 1);
+});
+
+test("the card avoids syntax that older tablet browsers cannot read", () => {
+  const source = require("node:fs").readFileSync(require.resolve("../custom_components/netorbit/frontend/netorbit-card.js"), "utf8");
+  assert.deepEqual(source.split("\n").filter((line) => /\?\.[a-zA-Z[(]|\?\?|\|\|=|&&=/.test(line)), []);
 });
