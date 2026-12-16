@@ -78,8 +78,16 @@ class TemplateTest(unittest.TestCase):
                     if field["type"] == "GRAPH":
                         self.assertIn(field["value"]["name"], graph_names)
         self.assertFalse(any(key.startswith("vfs.fs.") for key in self.items))
-        self.assertIn('tag="filesystem:{$CORELIGHT.STORAGE.MOUNT}"',
-                      self.items["corelight.storage.used_average"]["params"])
+        sampler = 'corelight.storage.filesystem["{$CORELIGHT.STORAGE.MOUNT}",used]'
+        self.assertEqual(self.items[sampler]["delay"], "5m")
+        self.assertEqual(self.items["corelight.storage.used"]["master_item"]["key"], sampler)
+        self.assertEqual(self.items["corelight.storage.used_average"]["params"], "avg(//corelight.storage.used,10m)")
+        self.assertIn("15m:now-1h", self.items["corelight.storage.growth"]["params"])
+        self.assertIn("count(//corelight.storage.used,10m)>=2", self.items["corelight.storage.history_ready"]["params"])
+        self.assertNotIn("system.localtime", self.items)
+        self.assertNotIn("vm.memory.size[available]", self.items)
+        self.assertNotIn("kernel.openfiles", self.items)
+        self.assertNotIn("system.swap.size[,free]", self.items)
         for dest in ("utmstack", "humio"):
             receiver = self.items[f"corelight.export.last_received[{dest}]"]
             self.assertEqual(receiver["status"], "DISABLED")

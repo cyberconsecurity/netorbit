@@ -32,7 +32,7 @@ put() {
     stage=
 }
 smoke() {
-    zabbix_agent2 -T -c "$agent_config"
+    zabbix_agent2 -T -c "$agent_config" || return 1
     sample=$(runuser -u zabbix -- zabbix_agent2 -c "$agent_config" -t corelight.stats) || return 1
     case "$sample" in
         *'{"schema":1,"metrics":'*) ;;
@@ -43,6 +43,13 @@ smoke() {
             *'"sources":'*) ;;
             *) return 1 ;;
         esac
+        sample=$(runuser -u zabbix -- zabbix_agent2 -c "$agent_config" -t corelight.operations) || return 1
+        case "$sample" in
+            *'"collected_at":'*'"boot":'*) ;;
+            *) return 1 ;;
+        esac
+        sample=$(runuser -u zabbix -- zabbix_agent2 -c "$agent_config" -t 'corelight.storage.filesystem["/",used]') || return 1
+        printf '%s\n' "$sample" | grep -Eq '\[[a-z]\|[0-9]+\]$' || return 1
     fi
 }
 
@@ -85,6 +92,9 @@ restore_files() {
     else
         put "$1/config" "$config" && put "$1/collector" "$collector" || return 1
     fi
+    if [ -f "$1/include" ]; then
+        put "$1/include" "$agent_include" || return 1
+    fi
     put "$1/manifest" "$manifest"
 }
 
@@ -96,7 +106,8 @@ backup=$(mktemp -d "$settings/corelight-upgrade.XXXXXX")
 cp --preserve=mode,ownership -- "$collector" "$backup/collector"
 cp --preserve=mode,ownership -- "$config" "$backup/config"
 cp --preserve=mode,ownership -- "$manifest" "$backup/manifest"
-(cd -- "$backup" && sha256sum collector config manifest > SHA256SUMS)
+cp --preserve=mode,ownership -- "$agent_include" "$backup/include"
+(cd -- "$backup" && sha256sum collector config manifest include > SHA256SUMS)
 
 case "$operation" in
     apply)
@@ -132,6 +143,8 @@ PY
         install -m 0755 -o root -g root -- "$package/collect.py" "$mv_source"
         put "$mv_source" "$collector"
         put "$desired" "$config"
+        install -m 0644 -o root -g root -- "$package/zabbix_agent2.conf" "$backup/new-include"
+        put "$backup/new-include" "$agent_include"
         fingerprint > "$backup/new-manifest"
         chmod 0600 "$backup/new-manifest"
         put "$backup/new-manifest" "$manifest"
@@ -150,7 +163,24 @@ PY
                 fail 'Unsafe upgrade backup file.'
             fi
         done
+        if [ -e "$source/include" ] || [ -L "$source/include" ]; then
+            [ -f "$source/include" ] && secure "$source/include" &&
+                grep -Eq '^[0-9a-f]{64}  include$' "$source/SHA256SUMS" ||
+                fail 'Unsafe or unverified Agent 2 include backup.'
+        fi
         (cd -- "$source" && sha256sum --strict -c SHA256SUMS)
+        if [ ! -e "$source/include" ]; then
+            # Legacy backups held the original, unchanged single-parameter include.
+            legacy_include='UserParameter=corelight.stats,/usr/bin/python3 -I -B /usr/local/libexec/netorbit/corelight-collect.py'
+            expected=$(sed -n '2s/ .*//p' "$source/manifest")
+            actual=$(printf '%s\n' "$legacy_include" | sha256sum)
+            [ "$expected" = "${actual%% *}" ] || fail 'Legacy include fingerprint is unknown.'
+            legacy=$(mktemp -d "$backup/legacy.XXXXXX")
+            cp --preserve=mode,ownership -- "$source/collector" "$source/config" "$source/manifest" "$legacy/"
+            printf '%s\n' "$legacy_include" > "$legacy/include"
+            chmod 0644 "$legacy/include"
+            source=$legacy
+        fi
         /usr/bin/python3 -I -B "$source/collector" --config "$source/config" --check-config
         changed=1
         restore_files "$source" apply
@@ -161,5 +191,5 @@ esac
 
 smoke || fail 'Agent 2 failed to evaluate the collector under its service identity.'
 changed=0
-rm -f -- "$backup/new-config" "$backup/new-collector" "$backup/new-manifest"
+rm -f -- "$backup/new-config" "$backup/new-collector" "$backup/new-manifest" "$backup/new-include"
 printf '%s\n' "Collector $operation verified. Previous files: $backup"

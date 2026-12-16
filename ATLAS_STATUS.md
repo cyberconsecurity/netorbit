@@ -92,3 +92,10 @@ The initial package installed successfully. The operator reported that the colle
 See the [collector upgrade procedure](monitoring/corelight/README.md#upgrade-from-the-initial-package). The outstanding [Corelight remediation and live acceptance register](#corelight-remediation-and-live-acceptance) remains open.
 
 **Maintenance validation.** 26 collector and template contract tests passed. NetOrbit regression passed with 395 Python tests, 7 skips and 65 frontend tests. The disposable Zabbix 8.0.0 stack preserved item identity and history through template reimport, stored delayed daily data separately, received a fresh reading from an unfinished Suricata gzip, and raised distinct stale-source and missing-source problems. Local configuration was preserved. The upgrade script restored the prior files during explicit rollback and after an intentionally failed Agent 2 smoke check.
+
+
+### Corelight RC5 development checkpoint
+
+The RC5 template keeps the existing storage and exporter item identities. A namespaced Agent 2 filesystem alias feeds five-minute samples, ten-minute smoothing, one-hour growth and a history readiness item. The isolated Zabbix 8.0 server executed the hardcoded-root predecessor and upgraded it in place. The new alias returned the overridden filesystem measurements and the calculated checks executed with seeded history. YARA metadata, current-boot telemetry, NTPsec and receiver probes are documented in the [updated monitoring guide](monitoring/corelight/README.md).
+
+The focused package suite passed 35 tests and 3 subtests. The Raspberry Pi service identity, policy and log formats, receiver search fields and privileges, and sustained resource and capture behavior remain pending production acceptance.

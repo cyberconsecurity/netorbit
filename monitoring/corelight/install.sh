@@ -76,6 +76,17 @@ case "$sample" in
     *) fail 'Agent 2 did not return a collector envelope. Check Include and item allow/deny rules.' ;;
 esac
 
+sample=$(runuser -u zabbix -- zabbix_agent2 -c "$agent_config" -t corelight.operations) ||
+    fail 'Agent 2 could not evaluate operational telemetry as zabbix.'
+case "$sample" in
+    *'"collected_at":'*'"boot":'*) ;;
+    *) fail 'Agent 2 did not return an operational telemetry envelope.' ;;
+esac
+sample=$(runuser -u zabbix -- zabbix_agent2 -c "$agent_config" -t 'corelight.storage.filesystem["/",used]') ||
+    fail 'Agent 2 could not evaluate the dedicated filesystem alias.'
+printf '%s\n' "$sample" | grep -Eq '\[[a-z]\|[0-9]+\]$' ||
+    fail 'Agent 2 did not return numeric filesystem usage.'
+
 manifest_tmp=$(mktemp "$(dirname -- "$manifest")/.netorbit-corelight.XXXXXX")
 sha256sum -- "$collector" "$agent_include" > "$manifest_tmp"
 publish "$manifest_tmp" "$manifest" 0600 root

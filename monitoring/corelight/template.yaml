@@ -8,7 +8,7 @@ zabbix_export:
     template: CyberCon Corelight Software Sensor by Zabbix Agent 2
     name: CyberCon Corelight Software Sensor by Zabbix Agent 2
     description: Corelight Software Sensor 1.26 operational monitoring with Agent 2. Use the deployment guide to
-      configure native filesystem history and optional receiver confirmation.
+      configure storage sampling and optional receiver confirmation.
     groups:
     - name: Templates/CyberCon
     items:
@@ -825,6 +825,44 @@ zabbix_export:
       tags:
       - tag: component
         value: rules
+    - uuid: 7d8c58a07b884ee8b36fd0f61c862630
+      name: Corelight storage filesystem active sample
+      type: ZABBIX_ACTIVE
+      key: 'corelight.storage.filesystem["{$CORELIGHT.STORAGE.MOUNT}",used]'
+      delay: 5m
+      history: 1d
+      value_type: UNSIGNED
+      units: B
+      description: Dedicated Agent 2 alias for vfs.fs.size, independent of Linux filesystem discovery.
+      tags:
+      - tag: component
+        value: storage
+    - uuid: 95e3cc3d00f244178b54b5e7f46288e2
+      name: Corelight storage filesystem used bytes
+      type: DEPENDENT
+      key: corelight.storage.used
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: 'corelight.storage.filesystem["{$CORELIGHT.STORAGE.MOUNT}",used]'
+      tags:
+      - tag: component
+        value: storage
+    - uuid: 88ff467175c24b028d1dd7019a06f484
+      name: Corelight storage growth history ready
+      type: CALCULATED
+      key: corelight.storage.history_ready
+      delay: 5m
+      history: 7d
+      value_type: UNSIGNED
+      description: Requires two recent raw samples and two from the window one hour earlier before alerting.
+      params: count(//corelight.storage.used,10m)>=2 and count(//corelight.storage.used,15m:now-1h)>=2
+      tags:
+      - tag: component
+        value: storage
     - uuid: 2c1d0ca3d2fc48c784e09f1232c98740
       name: Corelight spool filesystem average used space
       type: CALCULATED
@@ -834,8 +872,8 @@ zabbix_export:
       trends: 90d
       value_type: FLOAT
       units: B
-      description: Ten-minute average from the native used-space series selected by filesystem tag.
-      params: avg(avg_foreach(//vfs.fs.dependent.size[*,used]?[tag="filesystem:{$CORELIGHT.STORAGE.MOUNT}"],10m))
+      description: Ten-minute average of the dedicated five-minute active samples.
+      params: avg(//corelight.storage.used,10m)
       tags:
       - tag: component
         value: storage
@@ -848,8 +886,9 @@ zabbix_export:
       trends: 90d
       value_type: FLOAT
       units: B
-      description: Signed change in smoothed native used-space data one hour apart.
-      params: avg(//corelight.storage.used_average,15m)-avg(//corelight.storage.used_average,15m:now-1h)
+      description: Signed change in smoothed used-space data one hour apart. History readiness gates growth alerts.
+      params: (avg(//corelight.storage.used_average,15m)-avg(//corelight.storage.used_average,15m:now-1h))
+        /(count(//corelight.storage.used,10m)>=2 and count(//corelight.storage.used,15m:now-1h)>=2)
       tags:
       - tag: component
         value: storage
@@ -1503,6 +1542,2255 @@ zabbix_export:
       tags:
       - tag: component
         value: collector
+    - uuid: 1bcead71e6eb43d6a39bd9c9fae749c0
+      name: Corelight host and exporter operational sample
+      type: ZABBIX_ACTIVE
+      key: corelight.operations
+      delay: 1m
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      timeout: 5s
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 08eabaa7a54b4ed6b2c3079b92e7055d
+      name: Corelight boot identity
+      type: DEPENDENT
+      key: corelight.boot.id
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.boot.id
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: be1462c27f984a4b805ea356080da2c9
+      name: Corelight boot uptime
+      type: DEPENDENT
+      key: corelight.boot.uptime_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.boot.uptime_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 28a88093556b45dc8845cbf70717006a
+      name: Corelight boot time
+      type: DEPENDENT
+      key: corelight.boot.started_at
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.boot.started_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 2aa334702e1e4f7db5e87b33d520d105
+      name: Corelight host sample time
+      type: DEPENDENT
+      key: corelight.operations.collected_at
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.collected_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 92e829c2e053441890e6b6782e527e1f
+      name: Corelight zeek source boot epoch
+      type: DEPENDENT
+      key: corelight.source.zeek.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 8c725dd08c0a46a1b30a5e8ae9de9567
+      name: Corelight loss source boot epoch
+      type: DEPENDENT
+      key: corelight.source.loss.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 1baaf42f622c4dac81082c0e175aabdb
+      name: Corelight peer_loss source boot epoch
+      type: DEPENDENT
+      key: corelight.source.peer_loss.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: ba1cbc5dfd3640acb47738756d5c2efc
+      name: Corelight suricata source boot epoch
+      type: DEPENDENT
+      key: corelight.source.suricata.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: d64877a220464a6f8b966281b347bf0b
+      name: Corelight bridge source boot epoch
+      type: DEPENDENT
+      key: corelight.source.bridge.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: f80d3e28b6014b11b4a6107b7a49c91f
+      name: Corelight reporter source boot epoch
+      type: DEPENDENT
+      key: corelight.source.reporter.boot_epoch
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.boot_epoch
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 77f438bfbe0f44e5b177dcdbcdf4c368
+      name: Corelight yara collection state
+      type: DEPENDENT
+      key: corelight.yara.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: be4465c93e9a4a599c744de160767b15
+      name: Corelight tcp collection state
+      type: DEPENDENT
+      key: corelight.tcp.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: tcp
+    - uuid: e493106739014c57a23b53437c7c0fb8
+      name: Corelight processes collection state
+      type: DEPENDENT
+      key: corelight.processes.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: processes
+    - uuid: acd95da01b3947bc8967575cda0e9cc2
+      name: Corelight ntp collection state
+      type: DEPENDENT
+      key: corelight.ntp.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: a577769bd5524c8b932be1e49ec9f719
+      name: Corelight YARA configured
+      type: DEPENDENT
+      key: corelight.yara.configured
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.configured
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 08bd6ecdf0c8477f9435363832756ef1
+      name: Corelight YARA broker state
+      type: DEPENDENT
+      key: corelight.yara.broker_state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.broker_state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 69189d1b167e40dc8a57372c223156ea
+      name: Corelight YARA reason
+      type: DEPENDENT
+      key: corelight.yara.reason
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.reason
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 8515f28b50cb400ead2484d48c1dd863
+      name: Corelight socket collection diagnostic
+      type: DEPENDENT
+      key: corelight.tcp.reason
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.reason
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: tcp
+    - uuid: da0a6e21b4bb456b9b0a1af1577cf536
+      name: Corelight YARA Pending file count
+      type: DEPENDENT
+      key: corelight.yara.files
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.files
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 227d7b26b8a643fe9ad2ac7e80f04010
+      name: Corelight YARA Allocated file space
+      type: DEPENDENT
+      key: corelight.yara.allocated_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.allocated_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 13b7b2427d4949f3a64da9aa021a4e18
+      name: Corelight YARA Oldest pending file age
+      type: DEPENDENT
+      key: corelight.yara.oldest_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.oldest_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: d6a3e9d9e3b144cba6799d88659bebaf
+      name: Corelight YARA Files older than a day
+      type: DEPENDENT
+      key: corelight.yara.older_than_day
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.older_than_day
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 19f8671a2bc44312860b433ea707927b
+      name: Corelight Broker TCP listener
+      type: DEPENDENT
+      key: corelight.yara.broker_listener
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.broker_listener
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 38ae84ee8b76413289ba388b78b34e2f
+      name: Corelight reporter state
+      type: DEPENDENT
+      key: corelight.reporter.state
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: 3b435f40029e4e61b09cff654e45fbe3
+      name: Corelight reporter yara cleanup timeouts
+      type: DEPENDENT
+      key: corelight.reporter.yara_cleanup_timeouts
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.yara_cleanup_timeouts
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: d1514be1931e4cb6b8db4ffc11576d11
+      name: Corelight reporter yara cleanup timeouts per min
+      type: DEPENDENT
+      key: corelight.reporter.yara_cleanup_timeouts_per_min
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.yara_cleanup_timeouts_per_min
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: 8dea2a2c459b48aa896271883269f138
+      name: Corelight reporter syslog send errors
+      type: DEPENDENT
+      key: corelight.reporter.syslog_send_errors
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.syslog_send_errors
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: babcb62762ee4a69a56dbc659a76977a
+      name: Corelight reporter syslog send errors per min
+      type: DEPENDENT
+      key: corelight.reporter.syslog_send_errors_per_min
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.syslog_send_errors_per_min
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: 146cc40dce0a4f84832c9c5ead22209b
+      name: Corelight reporter syslog creation errors
+      type: DEPENDENT
+      key: corelight.reporter.syslog_creation_errors
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.syslog_creation_errors
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: aef7f9e6551340b19eaa1f7744779e03
+      name: Corelight reporter syslog creation errors per min
+      type: DEPENDENT
+      key: corelight.reporter.syslog_creation_errors_per_min
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.syslog_creation_errors_per_min
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: 24bf7a26f7fa43bf8374ad05af29ecc6
+      name: Corelight reporter export reconnects
+      type: DEPENDENT
+      key: corelight.reporter.export_reconnects
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.export_reconnects
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: abee571b1b5c45a9bfc3fde7ca037a15
+      name: Corelight reporter export reconnects per min
+      type: DEPENDENT
+      key: corelight.reporter.export_reconnects_per_min
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.reporter.export_reconnects_per_min
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: reporter
+    - uuid: 37beeb89b502485ba763231121b27b2a
+      name: Corelight manager processes
+      type: DEPENDENT
+      key: corelight.process.manager.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.manager.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 6d0c5c8ff60f47028f8e490e97cf8763
+      name: Corelight manager rss b
+      type: DEPENDENT
+      key: corelight.process.manager.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.manager.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: e1fc89e0f15d405599220efc454544ee
+      name: Corelight manager fds
+      type: DEPENDENT
+      key: corelight.process.manager.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.manager.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 54603b6fca1d4cbc8ce1f7592d10895f
+      name: Corelight manager cpu pct
+      type: DEPENDENT
+      key: corelight.process.manager.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.manager.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 94c46cdb740140fe8c51f7ce4d37b493
+      name: Corelight worker processes
+      type: DEPENDENT
+      key: corelight.process.worker.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.worker.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d9f18cbf93434d168b13bdc9447f0dae
+      name: Corelight worker rss b
+      type: DEPENDENT
+      key: corelight.process.worker.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.worker.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 9afb1f1dbdef4804a2eb23402944e3d1
+      name: Corelight worker fds
+      type: DEPENDENT
+      key: corelight.process.worker.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.worker.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d2522c4a18f94a349c7905b95f27e4b2
+      name: Corelight worker cpu pct
+      type: DEPENDENT
+      key: corelight.process.worker.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.worker.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: b6999cd3e2a04fc68fb0808861317819
+      name: Corelight logger processes
+      type: DEPENDENT
+      key: corelight.process.logger.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.logger.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: fe794594030541bd80e24ae067cc039b
+      name: Corelight logger rss b
+      type: DEPENDENT
+      key: corelight.process.logger.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.logger.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d334606ee2ea43d88a47057c05446236
+      name: Corelight logger fds
+      type: DEPENDENT
+      key: corelight.process.logger.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.logger.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 1caee1eaa0a749a0b1f704bd1990d324
+      name: Corelight logger cpu pct
+      type: DEPENDENT
+      key: corelight.process.logger.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.logger.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 771f56f53918496d9a22a9c88bae56cd
+      name: Corelight proxy processes
+      type: DEPENDENT
+      key: corelight.process.proxy.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.proxy.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 9aefac52f9fc41b0ac735d88435ac0d1
+      name: Corelight proxy rss b
+      type: DEPENDENT
+      key: corelight.process.proxy.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.proxy.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: e7959a4dc5a84f97b3617764a60d4df0
+      name: Corelight proxy fds
+      type: DEPENDENT
+      key: corelight.process.proxy.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.proxy.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 994eae711246478582e024ec454997f5
+      name: Corelight proxy cpu pct
+      type: DEPENDENT
+      key: corelight.process.proxy.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.proxy.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: b14903715afc402a88ef7345a4f048fc
+      name: Corelight zeek_other processes
+      type: DEPENDENT
+      key: corelight.process.zeek_other.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.zeek_other.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d9725779479b4d888b0f26ffbd052ba2
+      name: Corelight zeek_other rss b
+      type: DEPENDENT
+      key: corelight.process.zeek_other.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.zeek_other.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d747a712675d45b782c389841aba6afc
+      name: Corelight zeek_other fds
+      type: DEPENDENT
+      key: corelight.process.zeek_other.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.zeek_other.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 20ea124158ae42198da39174c0476829
+      name: Corelight zeek_other cpu pct
+      type: DEPENDENT
+      key: corelight.process.zeek_other.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.zeek_other.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: dad069a4094c4f32af42161169cc1ff6
+      name: Corelight suricata processes
+      type: DEPENDENT
+      key: corelight.process.suricata.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.suricata.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 86653f2173b045a484d6fd2a863b7215
+      name: Corelight suricata rss b
+      type: DEPENDENT
+      key: corelight.process.suricata.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.suricata.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 4a4f17bbeabf4a9a800852d9c3ba8e86
+      name: Corelight suricata fds
+      type: DEPENDENT
+      key: corelight.process.suricata.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.suricata.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: dbb488dd6ad941e392fb06e8f102fe6d
+      name: Corelight suricata cpu pct
+      type: DEPENDENT
+      key: corelight.process.suricata.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.suricata.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 111d4c64b5244e6c9cf811eeb0ba5ac6
+      name: Corelight supervisor processes
+      type: DEPENDENT
+      key: corelight.process.supervisor.processes
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.supervisor.processes
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 78fbaa51aa4842748e5f8dd70a39a809
+      name: Corelight supervisor rss b
+      type: DEPENDENT
+      key: corelight.process.supervisor.rss_b
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.supervisor.rss_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 1086fb1c0dec41d88e28f740fcff40b5
+      name: Corelight supervisor fds
+      type: DEPENDENT
+      key: corelight.process.supervisor.fds
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.supervisor.fds
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: fad20e4d158b4050be585c3fe9b5c3d8
+      name: Corelight supervisor cpu pct
+      type: DEPENDENT
+      key: corelight.process.supervisor.cpu_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.processes.roles.supervisor.cpu_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: ddc05a533e1f4115836058f60d858d25
+      name: Corelight swap pages in
+      type: DEPENDENT
+      key: corelight.system.swap_pages_in
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.swap_pages_in
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 49d7ce6b93b1463cbbbad68829bb3fd9
+      name: Corelight swap pages out
+      type: DEPENDENT
+      key: corelight.system.swap_pages_out
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.swap_pages_out
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 19d8f107ef764c8ab165cdb61548e2a6
+      name: Corelight oom kills
+      type: DEPENDENT
+      key: corelight.system.oom_kills
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.oom_kills
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: d6e9489e48e442f685afd3c06b07bf56
+      name: Corelight io pressure pct
+      type: DEPENDENT
+      key: corelight.system.io_pressure_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.io_pressure_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 77639e05eba84024b148dadf71484cfd
+      name: Corelight memory pressure pct
+      type: DEPENDENT
+      key: corelight.system.memory_pressure_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.memory_pressure_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 3f831d72a2a64f57b4e62a7a17398c67
+      name: Corelight disk state
+      type: DEPENDENT
+      key: corelight.system.disk_state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 12f27be1821d42baa8788992f9c31697
+      name: Corelight disk read ops
+      type: DEPENDENT
+      key: corelight.system.disk_read_ops
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_read_ops
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: ce7ca5ecd49045e59e83f88126bce267
+      name: Corelight disk read ms
+      type: DEPENDENT
+      key: corelight.system.disk_read_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_read_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 9e4130c8f20b43f9a13cabb220e40adf
+      name: Corelight disk write ops
+      type: DEPENDENT
+      key: corelight.system.disk_write_ops
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_write_ops
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: bd97c963412c4edda6371e83d9f85e54
+      name: Corelight disk write ms
+      type: DEPENDENT
+      key: corelight.system.disk_write_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_write_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: f445a7f1f1154334a14b0543936b77ba
+      name: Corelight disk in flight
+      type: DEPENDENT
+      key: corelight.system.disk_in_flight
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_in_flight
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: f842588fed2843a6810a0bb03f114a06
+      name: Corelight disk busy ms
+      type: DEPENDENT
+      key: corelight.system.disk_busy_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_busy_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: bfe34ae773024bd3b9ee0e872022d0e0
+      name: Corelight disk read latency ms
+      type: DEPENDENT
+      key: corelight.system.disk_read_latency_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_read_latency_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: e3b8f4e02ae648269dac611bf4b8c01f
+      name: Corelight disk write latency ms
+      type: DEPENDENT
+      key: corelight.system.disk_write_latency_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_write_latency_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 7c00f7fb4eee4adcb597bf903b925bfe
+      name: Corelight disk utilization pct
+      type: DEPENDENT
+      key: corelight.system.disk_utilization_pct
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.disk_utilization_pct
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 073ac1c5ea8b46a7b15eeb587bbad1c6
+      name: Corelight kernel state
+      type: DEPENDENT
+      key: corelight.system.kernel_state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.kernel_state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: c88f8682f23a418e92701c96ada30b94
+      name: Corelight kernel storage errors
+      type: DEPENDENT
+      key: corelight.system.kernel_storage_errors
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.kernel_storage_errors
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 6a82fa00933d4ed98a040f610aadbc3d
+      name: Corelight kernel hardware errors
+      type: DEPENDENT
+      key: corelight.system.kernel_hardware_errors
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.kernel_hardware_errors
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
+    - uuid: 96c2d84cecbe4969beca8c725ebfa791
+      name: Corelight NTPsec synchronized
+      type: DEPENDENT
+      key: corelight.ntp.synchronized
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.synchronized
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: 93762cfab0814360bf2fb0dd4b596c42
+      name: Corelight NTPsec offset ms
+      type: DEPENDENT
+      key: corelight.ntp.offset_ms
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: ms
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.offset_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: 5ca412efb1e14026acbb6ccbe33a76a9
+      name: Corelight NTPsec stratum
+      type: DEPENDENT
+      key: corelight.ntp.stratum
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.stratum
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: 43bc9bb6df1043588c077cf77562c9bc
+      name: Corelight NTPsec peer
+      type: DEPENDENT
+      key: corelight.ntp.peer
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.peer
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: 4e7a4b381efc4021bac944d039ba9be3
+      name: Corelight NTPsec reach
+      type: DEPENDENT
+      key: corelight.ntp.reach
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.ntp.reach
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: ntp
+    - uuid: fdce8a4b4338429a8e280b46d5c5d842
+      name: Corelight utmstack TCP connections
+      type: DEPENDENT
+      key: corelight.tcp.connections[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.connections
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 1cec5bc4e63b4e1e9c6a666d10ff9cd5
+      name: Corelight utmstack TCP send queue b
+      type: DEPENDENT
+      key: corelight.tcp.send_queue_b[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.send_queue_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: da4e705c17e1414f9d26e669b797982e
+      name: Corelight utmstack TCP receive queue b
+      type: DEPENDENT
+      key: corelight.tcp.receive_queue_b[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.receive_queue_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 497de40dc10242efaffb6f3b90de5557
+      name: Corelight utmstack TCP established
+      type: DEPENDENT
+      key: corelight.tcp.established[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.established
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: e900b85a9b9445fd87ad7aa557d21ca2
+      name: Corelight utmstack TCP syn sent
+      type: DEPENDENT
+      key: corelight.tcp.syn_sent[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.syn_sent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: b2a5aeeab1e9466397ecd81a89ce4beb
+      name: Corelight utmstack TCP syn received
+      type: DEPENDENT
+      key: corelight.tcp.syn_received[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.syn_received
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 1c94be0a1b0d4630bedc6dc9c69fdc70
+      name: Corelight utmstack TCP fin wait 1
+      type: DEPENDENT
+      key: corelight.tcp.fin_wait_1[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.fin_wait_1
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 229476d186f74ecab2a531c36fdae6f1
+      name: Corelight utmstack TCP fin wait 2
+      type: DEPENDENT
+      key: corelight.tcp.fin_wait_2[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.fin_wait_2
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: eeb5e0efb07848e1bbeddcef01a5ce74
+      name: Corelight utmstack TCP time wait
+      type: DEPENDENT
+      key: corelight.tcp.time_wait[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.time_wait
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 0ee6c148e92c4d1fbfb2c38b19880f5a
+      name: Corelight utmstack TCP closed
+      type: DEPENDENT
+      key: corelight.tcp.closed[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.closed
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 483116b1fb7a49c183f306544e7fed9d
+      name: Corelight utmstack TCP close wait
+      type: DEPENDENT
+      key: corelight.tcp.close_wait[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.close_wait
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 176d3c9f16d543909d88206de9e3f3cb
+      name: Corelight utmstack TCP last ack
+      type: DEPENDENT
+      key: corelight.tcp.last_ack[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.last_ack
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: ed71af6ddef24fc1b546294ff12ff444
+      name: Corelight utmstack TCP listen
+      type: DEPENDENT
+      key: corelight.tcp.listen[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.listen
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: caf62950f0cd4d75911ddf0dd8a1981d
+      name: Corelight utmstack TCP closing
+      type: DEPENDENT
+      key: corelight.tcp.closing[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.closing
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 676090d5e5904b19ab483d2fda7475ee
+      name: Corelight utmstack TCP new syn received
+      type: DEPENDENT
+      key: corelight.tcp.new_syn_received[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.new_syn_received
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 22b643d473f0467aa73738c1746868f2
+      name: Corelight utmstack ingestion probe state
+      type: TRAP
+      key: corelight.export.probe_state[utmstack]
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 6b946063475c4c35b54f0ca417bfc6fa
+      name: Corelight utmstack ingestion event at
+      type: TRAP
+      key: corelight.export.event_at[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: b5d1e4858b5643bea1cde9a212c96666
+      name: Corelight utmstack ingestion latency s
+      type: TRAP
+      key: corelight.export.latency_s[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 03e01b39776a4b35ae1889069c1c4744
+      name: Corelight utmstack ingestion receipt age s
+      type: TRAP
+      key: corelight.export.receipt_age_s[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 6f06620eed2c425495c14fc7a1ab3f2f
+      name: Corelight utmstack ingestion last check
+      type: TRAP
+      key: corelight.export.last_check[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: a8297e93ff81480ab3c8f413542ac2e3
+      name: Corelight humio TCP connections
+      type: DEPENDENT
+      key: corelight.tcp.connections[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.connections
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: e2a96f77955f477a9d1f3e1b0a0db8b4
+      name: Corelight humio TCP send queue b
+      type: DEPENDENT
+      key: corelight.tcp.send_queue_b[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.send_queue_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 4c9a2ca5684e4930826b8f755a4e2c91
+      name: Corelight humio TCP receive queue b
+      type: DEPENDENT
+      key: corelight.tcp.receive_queue_b[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: B
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.receive_queue_b
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 1d83dbdc30c24964ba0089057ad002d5
+      name: Corelight humio TCP established
+      type: DEPENDENT
+      key: corelight.tcp.established[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.established
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: df5ef1183f0f44e199c47a1b08c9dffa
+      name: Corelight humio TCP syn sent
+      type: DEPENDENT
+      key: corelight.tcp.syn_sent[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.syn_sent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 18a12a34901d43fb907da48a4663dfab
+      name: Corelight humio TCP syn received
+      type: DEPENDENT
+      key: corelight.tcp.syn_received[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.syn_received
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: fb4d9eafa991494babb5d2bac58e3f6a
+      name: Corelight humio TCP fin wait 1
+      type: DEPENDENT
+      key: corelight.tcp.fin_wait_1[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.fin_wait_1
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 57278bcbeea8499c93e0b5bc47b1dc3b
+      name: Corelight humio TCP fin wait 2
+      type: DEPENDENT
+      key: corelight.tcp.fin_wait_2[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.fin_wait_2
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: e3dfc833eab0421da87d375806a96be2
+      name: Corelight humio TCP time wait
+      type: DEPENDENT
+      key: corelight.tcp.time_wait[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.time_wait
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 2afe2155fb554d2dbcb47bc71d3f3612
+      name: Corelight humio TCP closed
+      type: DEPENDENT
+      key: corelight.tcp.closed[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.closed
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 4f1644eb9eb04f42a431242ad57c24b0
+      name: Corelight humio TCP close wait
+      type: DEPENDENT
+      key: corelight.tcp.close_wait[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.close_wait
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: f896ab7b91f54df1b74dc01b5ad725e4
+      name: Corelight humio TCP last ack
+      type: DEPENDENT
+      key: corelight.tcp.last_ack[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.last_ack
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 1de2368136ea48a5b22f4e3c2020a934
+      name: Corelight humio TCP listen
+      type: DEPENDENT
+      key: corelight.tcp.listen[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.listen
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: fce99428bd41487d82a0117c9b7de1ce
+      name: Corelight humio TCP closing
+      type: DEPENDENT
+      key: corelight.tcp.closing[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.closing
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 3ce9d05cd7ee4a16bb7011962158d543
+      name: Corelight humio TCP new syn received
+      type: DEPENDENT
+      key: corelight.tcp.new_syn_received[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.new_syn_received
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 0b732e606e064890b5e7413203f46ec2
+      name: Corelight humio ingestion probe state
+      type: TRAP
+      key: corelight.export.probe_state[humio]
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 5ebde341abe84e49a26387926f5177d6
+      name: Corelight humio ingestion event at
+      type: TRAP
+      key: corelight.export.event_at[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 0f008c1171b24b13a804242b7932ac4e
+      name: Corelight humio ingestion latency s
+      type: TRAP
+      key: corelight.export.latency_s[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 0a8675bd30ea4c7fba81e2910462bb7e
+      name: Corelight humio ingestion receipt age s
+      type: TRAP
+      key: corelight.export.receipt_age_s[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 60d31b0c20574f3b942e321bfe93595e
+      name: Corelight humio ingestion last check
+      type: TRAP
+      key: corelight.export.last_check[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: f5734c78ea84492e9fe3290c870ee180
+      name: Corelight YARA pending file accumulation rate
+      type: CALCULATED
+      key: corelight.yara.files_per_min
+      delay: 5m
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: files/min
+      description: Signed difference of adjacent five-minute averages. Needs current, continuous, same-boot samples.
+      params: (avg(//corelight.yara.files,5m)-avg(//corelight.yara.files,5m:now-5m))/5/(count(//corelight.yara.files,5m)>=3
+        and count(//corelight.yara.files,5m:now-5m)>=3 and last(//corelight.boot.uptime_s)>600 and nodata(//corelight.yara.files,3m)=0)
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 7ec2b78d4fbb4aa491beecc1facad508
+      name: Corelight system resource collection state
+      type: DEPENDENT
+      key: corelight.system.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.system.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
     macros:
     - macro: '{$CORELIGHT.POLL}'
       value: 1m
@@ -2116,6 +4404,51 @@ zabbix_export:
       - value: '4'
         newvalue: Flat archive
   triggers:
+  - uuid: d4e126827d0e4377a60c5ba64ad7fb98
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>300 and nodata(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s,3m)=0 and nodata(/CyberCon Corelight Software
+      Sensor by Zabbix Agent 2/corelight.tcp.close_wait[utmstack],3m)=0 and count(/CyberCon Corelight Software Sensor by
+      Zabbix Agent 2/corelight.tcp.close_wait[utmstack],5m)>=3 and min(/CyberCon Corelight Software Sensor by Zabbix Agent
+      2/corelight.tcp.close_wait[utmstack],5m)>0
+    name: 'Corelight: Sustained TCP CLOSE-WAIT for utmstack'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: export
+  - uuid: f92e4a0dc0f34a388658d827610c6f1b
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>300 and nodata(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s,3m)=0 and nodata(/CyberCon Corelight Software
+      Sensor by Zabbix Agent 2/corelight.tcp.close_wait[humio],3m)=0 and count(/CyberCon Corelight Software Sensor by Zabbix
+      Agent 2/corelight.tcp.close_wait[humio],5m)>=3 and min(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.tcp.close_wait[humio],5m)>0
+    name: 'Corelight: Sustained TCP CLOSE-WAIT for humio'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: export
+  - uuid: c84a2c62ac3c432086bd3afcf8e665d4
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.yara.broker_state)="unexpectedly_unavailable"
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.yara.broker_state,3m)=0
+    name: 'Corelight: Expected YARA Broker listener is unavailable'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: yara
+  - uuid: 958e833aa4144032a0a153cfe7154b80
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.yara.broker_state)="unexpected_listener"
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.yara.broker_state,3m)=0
+    name: 'Corelight: Broker is listening while YARA is configured disabled'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: yara
   - uuid: 16a11681ddba476a8bd3c3c1a7a35a66
     expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=1
     name: 'Corelight: Statistics collector is missing'
@@ -2274,13 +4607,15 @@ zabbix_export:
     priority: WARNING
   - uuid: 19fe93b71dae42d0a545a03dc24e5ff3
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.growth)>{$CORELIGHT.STORAGE.GROWTH.MAX.B}
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.growth,20m)=0 and {$CORELIGHT.STORAGE.REQUIRED}=1
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.growth,20m)=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.history_ready)=1 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.history_ready,15m)=0
+      and {$CORELIGHT.STORAGE.REQUIRED}=1
     name: 'Corelight: Spool filesystem is growing quickly'
     priority: WARNING
   - uuid: f053272f4dcb402384553d632a7601c9
     expression: '{$CORELIGHT.STORAGE.REQUIRED}=1 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent
-      2/corelight.storage.growth,20m)=1'
-    name: 'Corelight: Spool filesystem growth telemetry is absent'
+      2/corelight.storage.used,20m)=1 and count(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.used,1d)>0'
+    name: 'Corelight: Spool filesystem samples have stopped'
     priority: WARNING
   - uuid: f30b2f86481d49988476107aab80d75f
     expression: '{$CORELIGHT.EXPORT.UTMSTACK.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix

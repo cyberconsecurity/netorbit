@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import gzip
 import io
+import ipaddress
 import json
 import math
 import os
@@ -16,6 +17,7 @@ import select
 import signal
 import stat
 import subprocess
+import sys
 import time
 import zlib
 
@@ -47,6 +49,12 @@ REPORTER_WINDOW = 1800
 MAX_PEERS = 16
 WORKER = re.compile(r"(?:^|[./])worker(?:-[0-9]+)*(?:$|[./])", re.IGNORECASE)
 EXPORT = re.compile(r"\bexport(?:er|ers|ing)?\b", re.IGNORECASE)
+REPORTER_PATTERNS = {
+    "yara_cleanup_timeouts": re.compile(r"^(?=.*\byara\b)(?=.*(?:cleanup|clean.up))(?=.*(?:timed out|timeout))", re.I),
+    "syslog_send_errors": re.compile(r"^(?=.*\bsyslog\b)(?=.*(?:send|sending))(?=.*(?:error|fail|unable|could not))", re.I),
+    "syslog_creation_errors": re.compile(r"^(?=.*\bsyslog\b)(?=.*(?:creat|construct|format))(?=.*(?:error|fail|unable|could not))", re.I),
+    "export_reconnects": re.compile(r"^(?=.*\breconnect)(?=.*\b(?:syslog|export\w*))", re.I),
+}
 LOG_NAMES = "|".join(STREAMS.values())
 ROTATED = re.compile(
     rf"(?P<name>{LOG_NAMES})-(?P<year>[0-9]{{2}}|[0-9]{{4}})-"
@@ -318,6 +326,7 @@ class Samples:
         self.report = report
         self.rows = defaultdict(dict)
         self.latest_export_error = None
+        self.reporter_events = {}
         self.overflow = set()
         self.ambiguous = set()
 
@@ -346,8 +355,16 @@ class Samples:
                 continue
             if stream == "reporter":
                 message = row.get("message")
+                kinds = ()
+                if isinstance(message, str) and len(message) <= 2048 and age(self.now, stamp) <= REPORTER_WINDOW:
+                    kinds = frozenset(key for key, pattern in REPORTER_PATTERNS.items() if pattern.search(message))
+                    if kinds and len(self.reporter_events) < 4096:
+                        self.reporter_events[(stamp, message)] = kinds
+                    elif kinds and "reporter" not in self.report.incomplete:
+                        self.report.note(source, "reporter", "reporter_event_budget", "limits")
                 if (row.get("level") == "Reporter::ERROR" and isinstance(message, str)
-                        and EXPORT.search(message) and age(self.now, stamp) <= REPORTER_WINDOW):
+                        and (EXPORT.search(message) or any(key.startswith("syslog_") for key in kinds))
+                        and age(self.now, stamp) <= REPORTER_WINDOW):
                     self.latest_export_error = max(self.latest_export_error or stamp, stamp)
             peer = ""
             if stream in ("zeek", "peer_loss"):
@@ -518,8 +535,12 @@ def stream_metrics(stream, now, rows):
     return metrics
 
 
-def collect(config, now=None):
-    now = time.time() if now is None else now
+def collect(config, now=None, boot=None):
+    if now is None:
+        now = time.time()
+        boot = boot_context()
+    boot = boot or {}
+    started_at = boot.get("started_at", 0)
     report = CollectionReport()
     samples = Samples(now, config.get("zeek_peer"), report)
     with ExitStack() as stack:
@@ -570,11 +591,13 @@ def collect(config, now=None):
         sample_age = age(now, stamp)
         if observation.row is None:
             state = CONFLICT
-        elif sample_age <= FRESHNESS.get(stream, REPORTER_WINDOW):
+        elif stamp >= started_at and sample_age <= FRESHNESS.get(stream, REPORTER_WINDOW):
             state = FRESH
         else:
             state = DELAYED
         source = {"state": state, "event_at": int(stamp)}
+        if started_at:
+            source["boot_epoch"] = "previous" if stamp < started_at else "current"
         if state != CONFLICT:
             source["location"] = SOURCE_CODES[observation.source]
             if observation.source in ("daily", "flat") and stamp <= observation.modified <= now + 30:
@@ -585,19 +608,383 @@ def collect(config, now=None):
         metrics[stream + "_sample_age_s"] = sample_age
         records = [(event_at, candidate.row) for event_at, candidate in rows]
         if state == FRESH:
-            metrics.update(stream_metrics(stream, now, records))
+            metrics.update(stream_metrics(stream, now, [row for row in records if row[0] >= started_at]))
         elif state == DELAYED and sample_age <= HISTORICAL_WINDOW:
             values = stream_metrics(stream, stamp, records)
             historical[stream] = {"event_at": stamp, **values}
-    if samples.latest_export_error is not None and sources["reporter"]["state"] != CONFLICT:
+            if started_at:
+                historical[stream]["boot_epoch"] = source["boot_epoch"]
+    if (samples.latest_export_error is not None and samples.latest_export_error >= started_at
+            and sources["reporter"]["state"] != CONFLICT):
         metrics["export_error_at"] = int(samples.latest_export_error)
     if config.get("read_throttling", False):
         thermal_metrics(metrics)
+    reporter_state = sources["reporter"]["state"]
+    reporter = {"state": reporter_state}
+    if reporter_state == FRESH and "reporter" not in report.incomplete and "all" not in report.incomplete and not report.timed_out:
+        floor = max(now - REPORTER_WINDOW, started_at)
+        for key in REPORTER_PATTERNS:
+            count_in_window = sum(key in kinds for (stamp, _), kinds in samples.reporter_events.items() if stamp >= floor)
+            reporter[key] = count_in_window
+            if not started_at or now - started_at >= REPORTER_WINDOW:
+                reporter[key + "_per_min"] = round(count_in_window * 60 / REPORTER_WINDOW, 3)
+    elif reporter_state == FRESH:
+        reporter["state"] = INCOMPLETE
     return {
         "schema": 1, "metrics": metrics, "quality": report.quality, "sources": sources,
-        "historical": historical, "diagnostics": report.details,
+        "historical": historical, "diagnostics": report.details, "reporter": reporter,
         "execution_ms": round(1000 * (time.monotonic() - report.started)),
     }
+
+
+def read_small(path, limit=65536):
+    with open(path, "rb") as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("input limit")
+    return data.decode("ascii", errors="replace")
+
+
+def boot_context(proc="/proc"):
+    try:
+        identity = read_small(f"{proc}/sys/kernel/random/boot_id", 64).strip()
+        if not re.fullmatch(r"[a-f0-9-]{36}", identity):
+            return {}
+        uptime = float(read_small(f"{proc}/uptime", 128).split()[0])
+        boot_at = next(int(line.split()[1]) for line in read_small(f"{proc}/stat").splitlines()
+                       if line.startswith("btime "))
+        if math.isfinite(uptime) and uptime >= 0 and boot_at > 0:
+            return {"id": identity, "uptime_s": int(uptime), "started_at": boot_at}
+    except (OSError, ValueError, IndexError, StopIteration):
+        pass
+    return {}
+
+
+def yara_inventory(directory, now, *, entry_cap=65536, deadline=None):
+    """Inspect file metadata only. Reject symlinks, special files and other mounts."""
+    report = {"state": "fresh", "files": 0, "allocated_b": 0, "older_than_day": 0}
+    oldest = None
+    seen = set()
+    deadline = time.monotonic() + 0.6 if deadline is None else deadline
+
+    def walk(fd, device, depth):
+        nonlocal oldest, remaining
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                remaining -= 1
+                if remaining < 0 or time.monotonic() >= deadline:
+                    raise ValueError("directory_budget")
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        if depth >= 8:
+                            raise ValueError("directory_depth")
+                        if info.st_dev != device:
+                            raise ValueError("mount_boundary")
+                        child = os.open(entry.name, OPEN_DIR, dir_fd=fd)
+                        try:
+                            if os.fstat(child).st_dev != device:
+                                raise ValueError("mount_boundary")
+                            walk(child, device, depth + 1)
+                        finally:
+                            os.close(child)
+                    elif stat.S_ISREG(info.st_mode):
+                        if info.st_dev != device:
+                            raise ValueError("mount_boundary")
+                        report["files"] += 1
+                        if info.st_ino not in seen:
+                            report["allocated_b"] += info.st_blocks * 512
+                            if info.st_nlink > 1:
+                                seen.add(info.st_ino)
+                        oldest = info.st_mtime if oldest is None else min(oldest, info.st_mtime)
+                        report["older_than_day"] += int(now - info.st_mtime > 86400)
+                except FileNotFoundError:
+                    report.update(state="incomplete", reason="directory_changed")
+
+    remaining = entry_cap
+    try:
+        root = os.open(directory, OPEN_DIR)
+    except OSError:
+        return {"state": "unavailable", "reason": "directory_open"}
+    try:
+        walk(root, os.fstat(root).st_dev, 0)
+    except ValueError as error:
+        report.update(state="incomplete", reason=str(error))
+    except OSError:
+        report.update(state="incomplete", reason="directory_access")
+    finally:
+        os.close(root)
+    report["oldest_s"] = age(now, oldest) if oldest is not None else 0
+    if report["state"] != "fresh":
+        return {key: report[key] for key in ("state", "reason")}
+    return report
+
+
+TCP_STATES = {
+    "01": "established", "02": "syn_sent", "03": "syn_received", "04": "fin_wait_1",
+    "05": "fin_wait_2", "06": "time_wait", "07": "closed", "08": "close_wait",
+    "09": "last_ack", "0A": "listen", "0B": "closing", "0C": "new_syn_received",
+}
+
+
+def tcp_inventory(destinations, broker_port, proc="/proc"):
+    wanted = {}
+    for name, endpoints in destinations.items():
+        for address, port in endpoints:
+            ip = ipaddress.ip_address(address)
+            wanted[getattr(ip, "ipv4_mapped", None) or ip, port] = name
+    exports = {name: {"connections": 0, "send_queue_b": 0, "receive_queue_b": 0, **dict.fromkeys(TCP_STATES.values(), 0)}
+               for name in destinations}
+    listener = 0
+
+    def endpoint(value):
+        address, port = value.split(":")
+        packed = bytes.fromhex(address)
+        address = ipaddress.ip_address(b"".join(
+            int.from_bytes(packed[i:i + 4], sys.byteorder).to_bytes(4, "big")
+            for i in range(0, len(packed), 4)))
+        return getattr(address, "ipv4_mapped", None) or address, int(port, 16)
+
+    for suffix in ("", "6"):
+        try:
+            lines = read_small(f"{proc}/net/tcp{suffix}", 1024 * 1024).splitlines()
+            for line in lines[1:]:
+                _, local, remote, state, queues, *_ = line.split()
+                if state == "0A":
+                    listener |= int(endpoint(local)[1] == broker_port)
+                elif (name := wanted.get(endpoint(remote))) is not None:
+                    tx, rx = (int(queue, 16) for queue in queues.split(":"))
+                    row = exports[name]
+                    row["connections"] += 1
+                    row["send_queue_b"] += tx
+                    row["receive_queue_b"] += rx
+                    if state in TCP_STATES:
+                        row[TCP_STATES[state]] += 1
+        except FileNotFoundError:
+            if not suffix:
+                return {"state": "unavailable", "reason": "socket_table"}
+        except OSError:
+            return {"state": "unavailable", "reason": "socket_table"}
+        except ValueError:
+            return {"state": "incomplete", "reason": "socket_table_limit_or_format"}
+    return {"state": "fresh", "broker_listener": listener, "destinations": exports}
+
+
+ROLES = ("manager", "worker", "logger", "proxy", "zeek_other", "suricata", "supervisor")
+
+
+def process_sample(proc, supervisor, deadline):
+    rows = {}
+    complete = True
+    page = os.sysconf("SC_PAGE_SIZE")
+    with os.scandir(proc) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 8192 or time.monotonic() >= deadline:
+                return rows, False
+            if not entry.name.isdecimal():
+                continue
+            path = f"{proc}/{entry.name}"
+            try:
+                raw = read_small(f"{path}/stat", 4096)
+                name, _, rest = raw.rpartition(")")
+                name = name.split("(", 1)[1]
+                fields = rest.split()
+                if name == "zeek":
+                    cmd = read_small(f"{path}/cmdline", 16384)
+                    # Zeek cluster roles commonly appear in worker names and -i arguments.
+                    role = next((key for key in ROLES[:4] if re.search(
+                        rf"(?<![a-z]){key}(?:[-./0-9]|\x00|$)", cmd, re.I)), "zeek_other")
+                elif name == "suricata":
+                    role = "suricata"
+                elif name in supervisor:
+                    role = "supervisor"
+                else:
+                    continue
+                rss = max(0, int(fields[21])) * page
+                ticks = int(fields[11]) + int(fields[12])
+                identity = entry.name, int(fields[19])
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError, IndexError):
+                complete = False
+                continue
+            try:
+                with os.scandir(f"{path}/fd") as descriptors:
+                    fds = 0
+                    for _ in descriptors:
+                        fds += 1
+                        if fds > 16384 or time.monotonic() >= deadline:
+                            raise ValueError("descriptor budget")
+            except (OSError, ValueError):
+                fds = None
+            rows[identity] = role, rss, ticks, fds
+    return rows, complete
+
+
+def process_resources(proc, supervisor):
+    start = time.monotonic()
+    deadline = start + 1.2
+    try:
+        before, first_complete = process_sample(proc, supervisor, deadline)
+        first_at = time.monotonic()
+        time.sleep(0.20)
+        after, second_complete = process_sample(proc, supervisor, deadline)
+    except OSError:
+        return {"state": "unavailable"}
+    elapsed = time.monotonic() - first_at
+    groups = {}
+    for role in ROLES:
+        members = {pid: row for pid, row in after.items() if row[0] == role}
+        if not members and (role != "supervisor" or not supervisor):
+            continue
+        group = {"processes": len(members), "rss_b": sum(row[1] for row in members.values())}
+        if members and all(row[3] is not None for row in members.values()):
+            group["fds"] = sum(row[3] for row in members.values())
+        if elapsed > 0 and members and before.keys() >= members.keys():
+            deltas = [row[2] - before[pid][2] for pid, row in members.items() if before[pid][0] == role]
+            if len(deltas) == len(members) and all(delta >= 0 for delta in deltas):
+                group["cpu_pct"] = round(100 * sum(deltas) / (elapsed * os.sysconf("SC_CLK_TCK")), 2)
+        groups[role] = group
+    complete = first_complete and second_complete and all(
+        group["processes"] == 0 or "fds" in group and "cpu_pct" in group for group in groups.values())
+    return {"state": "fresh" if complete else "incomplete", "roles": groups if second_complete else {}}
+
+
+def bounded_command(argv, seconds=0.4, limit=65536):
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            try:
+                data = b""
+                deadline = time.monotonic() + seconds
+                while len(data) <= limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                        return None
+                    chunk = os.read(process.stdout.fileno(), min(4096, limit + 1 - len(data)))
+                    if not chunk:
+                        return data.decode("ascii", errors="replace") if process.wait(timeout=0.05) == 0 else None
+                    data += chunk
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def ntpsec():
+    report = bounded_command(["/usr/bin/ntpq", "-n", "-c", "rv 0", "-c", "apeers", "127.0.0.1"])
+    if report is None:
+        return {"state": "unavailable"}
+    stratum = re.search(r"\bstratum=([0-9]+)", report)
+    offset = re.search(r"\boffset=([+-]?[0-9]+(?:\.[0-9]+)?)", report)
+    leap = re.search(r"\bleap=(00|01|10|11)\b", report)
+    if not (stratum and offset and leap):
+        return {"state": "incomplete"}
+    value = int(stratum[1])
+    result = {"state": "fresh", "stratum": value, "offset_ms": float(offset[1]),
+              "synchronized": int(0 < value < 16 and leap[1] != "11")}
+    for line in report.splitlines():
+        if line.startswith(("*", "o")):
+            fields = line[1:].split()
+            # apeers adds an association ID before stratum.
+            if len(fields) >= 10 and re.fullmatch(r"[0-7]{1,3}", fields[-4]):
+                result.update(peer=fields[0][:64], reach=int(fields[-4], 8))
+            break
+    if result["synchronized"] and "reach" not in result:
+        result["state"] = "incomplete"
+    return result
+
+
+def disk_fields(path):
+    fields = [int(value) for value in read_small(path, 512).split()]
+    return {key: fields[index] for key, index in (
+        ("read_ops", 0), ("read_ms", 3), ("write_ops", 4), ("write_ms", 7), ("in_flight", 8), ("busy_ms", 9),
+    )}
+
+
+def system_resources(config, previous_disk=None, proc="/proc", sysfs="/sys"):
+    values = {}
+    keys = {"pswpin": "swap_pages_in", "pswpout": "swap_pages_out", "oom_kill": "oom_kills"}
+    try:
+        for line in read_small(f"{proc}/vmstat").splitlines():
+            key, value, *_ = line.split()
+            if (metric := keys.get(key)) and value.isdecimal():
+                values[metric] = int(value)
+    except (OSError, ValueError):
+        pass
+    values["state"] = "fresh" if len(values) == len(keys) else "incomplete" if values else "unavailable"
+    for resource in ("io", "memory"):
+        try:
+            match = re.search(r"^some avg10=([0-9.]+)", read_small(f"{proc}/pressure/{resource}", 512), re.M)
+            if match:
+                values[f"{resource}_pressure_pct"] = float(match[1])
+        except (OSError, ValueError):
+            pass
+    disk = config.get("disk")
+    if disk:
+        try:
+            fields = disk_fields(f"{sysfs}/class/block/{disk}/stat")
+            values.update({f"disk_{key}": value for key, value in fields.items()})
+            if previous_disk is not None:
+                first, measured_at = previous_disk
+                elapsed_ms = (time.monotonic() - measured_at) * 1000
+                if elapsed_ms > 0 and fields["busy_ms"] >= first["busy_ms"]:
+                    values["disk_utilization_pct"] = round(min(100, 100 * (fields["busy_ms"] - first["busy_ms"]) / elapsed_ms), 2)
+                for direction in ("read", "write"):
+                    ops, ticks = f"{direction}_ops", f"{direction}_ms"
+                    if fields[ops] > first[ops] and fields[ticks] >= first[ticks]:
+                        values[f"disk_{direction}_latency_ms"] = round((fields[ticks] - first[ticks]) / (fields[ops] - first[ops]), 3)
+        except (OSError, ValueError, IndexError):
+            values["disk_state"] = "unavailable"
+        else:
+            values["disk_state"] = "fresh"
+    if config.get("kernel_journal"):
+        # Require pre-existing scoped read permission. No privilege elevation.
+        journal = bounded_command(["/usr/bin/journalctl", "--dmesg", "--boot", "--since=-15min",
+                                   "-n", "1001", "--quiet", "-o", "cat", "--no-pager"])
+        if journal is None or not journal.strip():
+            values["kernel_state"] = "unavailable"
+        elif len(journal.splitlines()) > 1000:
+            values["kernel_state"] = "incomplete"
+        else:
+            values.update(kernel_state="fresh",
+                          kernel_storage_errors=sum(bool(re.search(r"I/O error|EXT4-fs error|nvme.*timeout|mmc.*error", line, re.I))
+                                                    for line in journal.splitlines()),
+                          kernel_hardware_errors=sum(bool(re.search(r"hardware error|under-voltage|machine check|EDAC.*error", line, re.I))
+                                                     for line in journal.splitlines()))
+    return values
+
+
+def operations(config):
+    now = time.time()
+    boot = boot_context()
+    tcp = tcp_inventory(config.get("export_destinations", {}), config.get("yara_broker_port", 51339))
+    expected = config.get("yara_enabled")
+    listener = tcp.get("broker_listener")
+    yara = {"configured": {True: "enabled", False: "disabled", None: "unknown"}[expected]}
+    if listener is not None and expected is not None:
+        yara["broker_state"] = {
+            (True, 1): "listening", (True, 0): "unexpectedly_unavailable",
+            (False, 0): "expected_disabled", (False, 1): "unexpected_listener",
+        }[expected, listener]
+    else:
+        yara["broker_state"] = "unavailable" if listener is None else "configuration_unknown"
+    yara.update(yara_inventory(config["yara_temp_dir"], now) if config.get("yara_temp_dir")
+                else {"state": "unconfigured"})
+    previous_disk = None
+    if disk := config.get("disk"):
+        try:
+            previous_disk = disk_fields(f"/sys/class/block/{disk}/stat"), time.monotonic()
+        except (OSError, ValueError, IndexError):
+            pass
+    processes = process_resources("/proc", config.get("supervisor_processes", ()))
+    system = system_resources(config, previous_disk)
+    return {"schema": 1, "metrics": {}, "collected_at": int(now), "boot": boot, "tcp": tcp, "yara": yara,
+            "processes": processes, "system": system,
+            "ntp": ntpsec() if config.get("ntpsec") else {"state": "unconfigured"}}
 
 
 def load_config(path):
@@ -606,7 +993,7 @@ def load_config(path):
     if len(contents) > 4096:
         raise ValueError("configuration exceeds size limit")
     data = json.loads(contents)
-    if not isinstance(data, dict) or set(data) - {"active_dir", "archive_dir", "daily_archive_root", "zeek_peer", "read_throttling"}:
+    if not isinstance(data, dict) or set(data) - {"active_dir", "archive_dir", "daily_archive_root", "zeek_peer", "read_throttling", "operations"}:
         raise ValueError("invalid settings")
     for key in ("active_dir", "archive_dir", "daily_archive_root"):
         path = data.get(key)
@@ -619,19 +1006,66 @@ def load_config(path):
         raise ValueError("invalid peer selector")
     if type(data.get("read_throttling", False)) is not bool:
         raise ValueError("invalid throttling setting")
+    validate_operations(data.get("operations", {}))
     return data
+
+
+def validate_operations(config):
+    if not isinstance(config, dict) or set(config) - {
+        "yara_enabled", "yara_temp_dir", "yara_broker_port", "export_destinations",
+        "supervisor_processes", "disk", "kernel_journal", "ntpsec",
+    }:
+        raise ValueError("invalid operations settings")
+    for key in ("yara_enabled", "kernel_journal", "ntpsec"):
+        if key in config and type(config[key]) is not bool:
+            raise ValueError("invalid operations flag")
+    port = config.get("yara_broker_port", 51339)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid Broker port")
+    directory = config.get("yara_temp_dir")
+    if directory is not None and (not isinstance(directory, str) or not directory.startswith("/")
+                                  or len(directory) > 512 or "\x00" in directory or directory == "/"):
+        raise ValueError("invalid YARA directory")
+    disk = config.get("disk")
+    if disk is not None and (not isinstance(disk, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", disk)):
+        raise ValueError("invalid block device")
+    names = config.get("supervisor_processes", [])
+    if not isinstance(names, list) or len(names) > 8 or any(
+        not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", name) for name in names
+    ):
+        raise ValueError("invalid supervisor process name")
+    destinations = config.get("export_destinations", {})
+    if not isinstance(destinations, dict) or set(destinations) - {"utmstack", "humio"}:
+        raise ValueError("invalid exporter destinations")
+    seen = set()
+    for endpoints in destinations.values():
+        if not isinstance(endpoints, list) or not 1 <= len(endpoints) <= 8:
+            raise ValueError("invalid exporter endpoint list")
+        for endpoint in endpoints:
+            if not isinstance(endpoint, list) or len(endpoint) != 2:
+                raise ValueError("invalid exporter endpoint")
+            address, port = endpoint
+            if not isinstance(address, str) or "%" in address or type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("invalid exporter address or port")
+            ip = ipaddress.ip_address(address)
+            pair = getattr(ip, "ipv4_mapped", None) or ip, port
+            if pair in seen:
+                raise ValueError("duplicate exporter endpoint")
+            seen.add(pair)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="/etc/netorbit/corelight-monitor.json")
     parser.add_argument("--check-config", action="store_true")
+    parser.add_argument("--operations", action="store_true")
     args = parser.parse_args()
     signal.alarm(4)
     try:
         config = load_config(args.config)
         if not args.check_config:
-            print(json.dumps(collect(config), allow_nan=False, separators=(",", ":")))
+            result = operations(config.get("operations", {})) if args.operations else collect(config)
+            print(json.dumps(result, allow_nan=False, separators=(",", ":")))
     except (ValueError, OSError, RecursionError):
         parser.exit(1, "Corelight collector configuration or collection failed\n")
     finally:
