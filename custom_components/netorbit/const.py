@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "netorbit"
-VERSION: Final = "2026.12.0rc5"
+VERSION: Final = "2026.12.0rc6"
 
 # Config entry data
 CONF_SUBNET: Final = "subnet"
@@ -22,6 +22,7 @@ CONF_FGT_VDOMS: Final = "fortigate_vdoms"
 CONF_PROXMOX_CLUSTERS: Final = "proxmox_clusters"
 CONF_TAPS: Final = "garland_taps"
 CONF_ZABBIX: Final = "zabbix"
+CONF_UTMSTACK: Final = "utmstack"
 CONF_ATLAS_RETENTION: Final = "atlas_retention_days"
 CONF_GATEWAY: Final = "gateway"
 
@@ -125,6 +126,7 @@ SERVICE_RESET: Final = "reset_placement"
 SERVICE_TRACE_PATH: Final = "trace_path"
 SERVICE_DIAGNOSE_TOPOLOGY: Final = "diagnose_topology"
 SERVICE_QUERY_ATLAS: Final = "query_atlas"
+SERVICE_METRIC_HISTORY: Final = "metric_history"
 
 # Frontend
 CARD_URL: Final = f"/{DOMAIN}/netorbit-card.js"

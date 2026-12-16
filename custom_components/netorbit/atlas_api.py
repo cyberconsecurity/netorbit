@@ -9,7 +9,7 @@ from .paths import downstream, trace_path
 from .topology_diagnostics import diagnose_topology
 
 DATASETS = ("devices", "interfaces", "relationships", "evidence", "freshness", "changes", "dependencies", "paths", "diagnostics")
-LAYERS = ("physical", "logical", "virtual", "wireless", "monitoring", "performance")
+LAYERS = ("physical", "logical", "virtual", "wireless", "monitoring", "performance", "security")
 CLASSIFICATIONS = ("confirmed", "inferred", "conflicting", "unknown")
 _INTERFACE_KINDS = {"interface_configuration", "virtual_host_interface", "virtual_interface", "tap_port"}
 
@@ -137,6 +137,8 @@ class AtlasRead:
             items = []
             for row in self.evidence:
                 record = self._relation(row)
+                if record["layer"] == "identity":
+                    continue
                 endpoints = (record["device"], record["remote_device"], record["interface"], record["remote_interface"])
                 if device and device not in endpoints or layer and record["layer"] != layer:
                     continue

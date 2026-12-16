@@ -92,8 +92,12 @@ async def zabbix_get(session: aiohttp.ClientSession, config: ZabbixConnection, m
             if isinstance(error := reply.get("error"), dict):
                 # Match known diagnostic classes without relaying server-supplied text.
                 details = error.get("data")
-                if isinstance(details, str) and any(term in details.lower() for term in
-                                                    ("not authorized", "no permissions", "permission", "re-login")):
+                text = details.lower() if isinstance(details, str) else ""
+                if "no permissions to call" in text:
+                    raise ZabbixReadError("method_not_allowed_by_role")
+                if any(term in text for term in ("not authorized", "not authorised", "re-login", "session terminated", "api token expired")):
+                    raise ZabbixReadError("token_rejected")
+                if "permission" in text:
                     raise ZabbixReadError("authentication_or_role_denied")
                 raise ZabbixReadError("api_method_or_parameters_rejected")
             return reply.get("result")
@@ -176,11 +180,41 @@ def _category(raw: dict) -> str:
     tags = raw.get("tags")
     values = {str(row.get("value", "")).casefold() for row in (tags[:64] if isinstance(tags, list) else ())
               if isinstance(row, dict) and str(row.get("tag", "")).casefold() in ("scope", "category", "component")}
-    if values & {"security", "threat", "ids", "intrusion"}:
+    if values & {"threat", "ids", "ips", "intrusion", "malware", "detection"}:
         return "security"
+    # A generic security tag usually marks a control or hardening check, not an observed threat.
+    if "security" in values:
+        return "security_control"
     if values & {"application", "app", "sensor", "export", "yara", "reporter"}:
         return "application"
     return "operational"
+
+
+_DETECTION_TAGS = {
+    "src_ip": "source_ip", "source_ip": "source_ip", "srcip": "source_ip", "dst_ip": "destination_ip",
+    "destination_ip": "destination_ip", "dstip": "destination_ip", "src_port": "source_port", "dst_port": "destination_port",
+    "source_port": "source_port", "destination_port": "destination_port", "protocol": "protocol", "proto": "protocol",
+    "direction": "direction", "signature": "signature", "disposition": "disposition", "action": "disposition",
+}
+
+
+def _detection(raw: dict) -> dict[str, Any]:
+    """Flow details published as event tags. Ambiguous repeats are left out."""
+    values: dict[str, set] = {}
+    tags = raw.get("tags")
+    for row in tags[:64] if isinstance(tags, list) else ():
+        if not isinstance(row, dict) or not (field_name := _DETECTION_TAGS.get(str(row.get("tag", "")).casefold())):
+            continue
+        value = row.get("value")
+        if field_name.endswith("_ip"):
+            value = _ip(value)
+        elif field_name.endswith("_port"):
+            value = int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value) and 0 < int(value) < 65536 else None
+        else:
+            value = value.strip()[:64] if isinstance(value, str) and value.strip() and value.isprintable() else None
+        if value is not None:
+            values.setdefault(field_name, set()).add(value)
+    return {name: next(iter(found)) for name, found in values.items() if len(found) == 1}
 
 
 def _map(raw: dict) -> dict | None:
@@ -210,7 +244,8 @@ def _problem(raw: dict) -> dict[str, Any] | None:
         "event_id": event, "trigger_id": trigger, "name": _text(raw.get("name")),
         "severity": int(severity) if severity in "012345" and len(severity) == 1 else None,
         "started_at": _timestamp(raw.get("clock")), "acknowledged": str(raw.get("acknowledged")) == "1",
-        "suppressed": str(raw.get("suppressed")) == "1", "category": _category(raw),
+        "suppressed": str(raw.get("suppressed")) == "1", "category": (category := _category(raw)),
+        **({"detection": _detection(raw)} if category == "security" else {}),
     }
 
 
@@ -245,6 +280,15 @@ def _metric(raw: dict) -> dict[str, Any] | None:
     }
 
 
+_INTERFACE_LABEL = re.compile(r"^Interface (.+?)(?:\(([^()]*)\))?:\s")
+
+
+def _interface_names(metric: dict) -> tuple[str, ...]:
+    """The port name and alias Zabbix's own interface templates put in front of the item name."""
+    match = _INTERFACE_LABEL.match(metric.get("name") or "")
+    return tuple(value.strip() for value in match.groups() if value and value.strip()) if match else ()
+
+
 def _read_rows(raw: Any, limit: int, parser: Callable) -> tuple[list[dict] | None, bool]:
     if not isinstance(raw, list):
         return None, False
@@ -262,12 +306,16 @@ class ZabbixSweep:
     reasons: set[str] = field(default_factory=set)
 
 
+# Expected behavior of a bounded read. These explain the data without marking the read incomplete.
+_NOTICES = frozenset({"rotating_selected_history", "history_window_limit"})
+
+
 def _status(previous, rows, now, reasons=(), *, complete=True):
     if rows is None:
         last = previous.status.last_success_at if previous.status else None
         return ObservationSnapshot(previous.data, CollectionStatus("failed", now, last, tuple(reasons)))
     last = now if complete else previous.status.last_success_at if previous.status else None
-    return ObservationSnapshot(rows, CollectionStatus("partial" if reasons else "success", now, last, tuple(reasons)))
+    return ObservationSnapshot(rows, CollectionStatus("partial" if set(reasons) - _NOTICES else "success", now, last, tuple(reasons)))
 
 
 class ZabbixReadError(ValueError):
@@ -501,6 +549,9 @@ async def collect_zabbix(
         if raw is None:
             return _status(previous.maps, None, now, [error])
         rows, partial = _read_rows(raw, 64, _map)
+        if not raw:
+            # Zabbix returns an empty list both without maps and when none are shared with this user.
+            return ObservationSnapshot([], CollectionStatus("success", now, now, ("no_maps_shared",)))
         return _status(previous.maps, rows, now, ["map_inventory_limit" if len(raw) > 64 else "invalid_rows"]
                        if partial or rows is None else [])
 
@@ -539,7 +590,7 @@ async def collect_history(read, previous, metrics, now):
     stamp = int(datetime.fromisoformat(now).timestamp())
     cache = {key: values for key, values in (previous.history.data or {}).items()
              if values and values[-1][0] >= stamp - 3600}
-    reasons = set()
+    reasons, failed = set(), 0
     if len(candidates) > len(window):
         reasons.add("rotating_selected_history")
     replies = await asyncio.gather(*(read("history.get", {
@@ -550,6 +601,7 @@ async def collect_history(read, previous, metrics, now):
     for metric, (raw, error) in zip(window, replies, strict=True):
         if raw is None:
             reasons.add(error)
+            failed += 1
             continue
         points = []
         for row in raw[:24]:
@@ -570,7 +622,58 @@ async def collect_history(read, previous, metrics, now):
     if len(cache) > 256:
         cache = dict(list(cache.items())[-256:])
         reasons.add("history_cache_limit")
+    if failed == len(window):
+        # Nothing was read. Say so, keep what is cached and do not present it as a partial refresh.
+        return _status(previous.history, None, now, sorted(reasons - _NOTICES)), start
     return _status(previous.history, cache, now, sorted(reasons)), (start + len(window)) % len(candidates)
+
+
+MAX_HISTORY_HOURS = 24
+MAX_HISTORY_POINTS = 120
+
+
+async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, Any]:
+    """Read one already collected numeric item for a bounded window, thinned for display."""
+    result = {"item_id": item["item_id"], "name": item["name"] or item["key"], "units": item["units"], "hours": hours, "points": []}
+    if not 1 <= hours <= MAX_HISTORY_HOURS:
+        raise ValueError("history_window")
+    stamp = int(now.timestamp())
+    try:
+        raw = await get("history.get", {
+            "history": item["value_type"], "itemids": [item["item_id"]], "time_from": stamp - hours * 3600, "time_till": stamp,
+            "output": ["clock", "value"], "sortfield": ["clock"], "sortorder": "DESC", "limit": 2001,
+        })
+    except ZabbixReadError as error:
+        return {**result, "status": "failed", "reason": str(error)}
+    except TimeoutError:
+        return {**result, "status": "failed", "reason": "request_timeout"}
+    except (aiohttp.ClientError, OSError, ValueError, RecursionError):
+        return {**result, "status": "failed", "reason": "connection_failed"}
+    if not isinstance(raw, list):
+        return {**result, "status": "failed", "reason": "invalid_or_unsupported_response"}
+    points = []
+    for row in raw[:2000]:
+        try:
+            at, value = int(row["clock"]), float(row["value"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        if math.isfinite(value) and stamp - hours * 3600 <= at <= stamp:
+            points.append((at, value))
+    points.sort()
+    size = max(1, math.ceil(len(points) / MAX_HISTORY_POINTS))
+    result["points"] = [
+        [group[-1][0], round(sum(value for _at, value in group) / len(group), 4)]
+        for group in (points[start:start + size] for start in range(0, len(points), size))
+    ]
+    return {**result, "status": "partial" if len(raw) > 2000 else "success",
+            "reason": "history_window_limit" if len(raw) > 2000 else None if points else "no_samples_in_window",
+            "samples": len(points), "averaged": size > 1}
+
+
+def _unmapped_reason(host: dict) -> str:
+    if host["macs"] or any(i["ip"] and i["use_ip"] or i["dns"] for i in host["interfaces"]):
+        return "no_device_with_this_address"
+    return "host_reports_no_address"
 
 
 def zabbix_evidence(
@@ -638,7 +741,9 @@ def zabbix_evidence(
         add(
             "zabbix_hosts", "monitoring_host", ident, device,
             classification=classification if device else "conflicting" if candidates else "unknown",
-            candidate_nodes=sorted(candidates),
+            candidate_nodes=sorted(candidates)[:8],
+            mapping_basis="manual" if explicit.get(ident) and device else "identity" if device else None,
+            mapping_reason=None if device else "several_devices_match" if candidates else _unmapped_reason(host),
             url=f"{config.url}/zabbix.php?" + urlencode({"action": "problem.view", "hostids[0]": ident}), **host,
         )
     for problem in snapshot.problems.data or ():
@@ -680,17 +785,22 @@ def zabbix_evidence(
     for metric in snapshot.items.data or ():
         ident = metric["host_id"]
         device = matching.get(ident)
-        interface = None
+        interface = basis = None
         if device:
-            reported = (metric["interface"] or "").casefold()
-            names = {
-                i["name"] for i in devices[device].get("interfaces", ()) if i.get("name") and (
-                    metric["if_index"] is not None and i.get("if_index") == metric["if_index"]
-                    or metric["if_index"] is None and reported and reported in {
-                        value.casefold() for value in (i["name"], i.get("alias"), *i.get("altnames", ()))
-                        if isinstance(value, str) and value
-                    })
-            }
+            inventory = [i for i in devices[device].get("interfaces", ()) if i.get("name")]
+            mapped = (devices[device].get("interface_map") or {}).get((metric["interface"] or "").casefold())
+            names = {i["name"] for i in inventory if mapped and str(i["name"]).casefold() == mapped.casefold()}
+            basis = "manual"
+            if not names and metric["if_index"] is not None:
+                names = {i["name"] for i in inventory if i.get("if_index") == metric["if_index"]}
+                basis = "if_index"
+            if not names:
+                # The port name in Zabbix's item title still identifies a port when its ifIndex is unknown here.
+                labels = _interface_names(metric)[:1] if metric["if_index"] is not None else (metric["interface"],)
+                wanted = {value.casefold() for value in labels if value}
+                names = {i["name"] for i in inventory if wanted & {
+                    str(value).casefold() for value in (i["name"], i.get("alias"), *(i.get("altnames") or ())) if value}}
+                basis = "name"
             if len(names) == 1:
                 interface = names.pop()
         stamp = metric["sample_at"]
@@ -710,7 +820,10 @@ def zabbix_evidence(
             receipt_age = now.timestamp() - metric["value"]
             context["receipt_age_s"] = max(0, int(receipt_age))
             stale = stale or not -30 <= receipt_age <= 900
+        label = _interface_names(metric)
         context.update(interface_resolution=("resolved" if interface else "unresolved") if metric["interface"] else None,
+                       interface_basis=basis if interface else None, interface_label=label[0] if label else None,
+                       interface_alias=label[1] if len(label) > 1 else None,
                        category="application" if metric["key"].startswith("corelight.") else "operational",
                        sample_state="pre_reboot" if preboot else "clock_mismatch" if future else "stale" if stale else
                        "unavailable" if not metric["supported"] or not stamp else metric["status_value"] or "fresh")

@@ -50,6 +50,8 @@ def _family(source: str | None) -> str | None:
         return "fortinet"
     if source.startswith("zabbix_"):
         return "zabbix"
+    if source.startswith("utmstack_"):
+        return "utmstack"
     if source.startswith("proxmox:"):
         return ":".join(source.split(":")[:2])
     if source.startswith("unifi_wireless:"):
@@ -75,7 +77,7 @@ def _row_id(row: dict) -> str:
         return json.dumps(base, separators=(",", ":"))
     return json.dumps(
         [*base, row.get("local_port"), row.get("remote_device"), row.get("remote_interface"),
-         *(context.get(k) for k in ("fdb_id", "vlan_id", "subnet", "event_id", "item_id", "observed_direction"))],
+         *(context.get(k) for k in ("fdb_id", "vlan_id", "subnet", "event_id", "item_id", "observed_direction", "record_id"))],
         sort_keys=True, separators=(",", ":"),
     )
 
@@ -105,7 +107,7 @@ def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
         for row in node.get("evidence") or ():
             kind = row.get("relationship_type")
             context = row.get("context") or {}
-            if kind in (None, "unknown", "monitoring_metric", "interface_counters"):
+            if kind in (None, "unknown", "monitoring_metric", "interface_counters", "identity_match", "security_detection", "controller_client_port"):
                 continue
             category = "wireless" if kind == "wireless_association" else "placement" if kind == "guest_placement" else (
                 "vlan" if context.get("vlan_id") or context.get("vlan_indices") or context.get("native_vlan") else "link"

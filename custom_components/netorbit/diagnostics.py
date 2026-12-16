@@ -80,7 +80,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: NetOrbi
 
 # Settings that hold an address, a password or a token stay out of the settings section whatever they are called
 # now or later; the sections above say only whether they are set.
-_PRIVATE_HINTS = ("token", "password", "secret", "community", "host", "subnet", "address", "url", "vdom", "proxmox", "garland_taps", "zabbix")
+_PRIVATE_HINTS = ("token", "password", "secret", "community", "host", "subnet", "address", "url", "vdom", "proxmox", "garland_taps", "zabbix", "utmstack")
 
 
 def _private(key: str) -> bool:

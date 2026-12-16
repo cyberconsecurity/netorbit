@@ -172,7 +172,7 @@ async def test_zabbix_incremental_event_and_history_and_partial_causes():
     assert first.maps.status.reasons == ("request_timeout",)
     assert first.history.data == {"41": [[1767225580, 34.0]]}
     second = await collect_zabbix(get, first, now)
-    assert second.events.data[0]["category"] == "security"
+    assert second.events.data[0]["category"] == "security_control"
     assert second.items.data[-1]["status_value"] == "expected_disabled"
     assert [p.get("eventid_from") for method, p in calls if method == "event.get"] == [None, "238"]
     assert [p["time_from"] for method, p in calls if method == "history.get"] == [1767222000, 1767225580]

@@ -1,0 +1,344 @@
+"""RC6: shared identities, isolated UniFi entries, security detections and method-level Zabbix failures."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import UTC, datetime
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.netorbit import actions
+from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
+from custom_components.netorbit.identity import parse_interface_map, reconcile_identities
+from custom_components.netorbit.paths import trace_path
+from custom_components.netorbit.security import corroborate, utmstack_detections, zabbix_detections
+from custom_components.netorbit.tap import parse_taps, tap_evidence
+from custom_components.netorbit.topology import ObservationSnapshot
+from custom_components.netorbit.utmstack import (
+    UtmstackReadError, alert_query, collect_utmstack, parse_alert, utmstack_connection, utmstack_search,
+)
+from custom_components.netorbit.zabbix import (
+    ZabbixReadError, ZabbixSnapshot, collect_zabbix, item_history, zabbix_connection, zabbix_evidence, zabbix_get,
+)
+
+from .test_auto_and_tools import AP_MAC, NAS_MAC, SW_MAC, TV_MAC, _network
+from .test_integration import _entry, _node_states, _setup
+from .test_tap import TAP
+from .test_unifi_direct import _unifi
+
+NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
+LOST_SWITCH = "00:00:5e:00:53:d1"
+
+
+def _switch(now: float, **extra) -> dict:
+    return {
+        "mac": SW_MAC, "name": "Core switch", "type": "usw", "model": "Example 24", "state": 1, "last_seen": now - 10,
+        "port_table": [
+            {"port_idx": 1, "name": "Uplink to firewall", "up": True, "speed": 1000, "full_duplex": True, "is_uplink": True,
+             "rx_bytes-r": 12_500_000, "tx_bytes-r": 1000, "rx_errors": 3, "tx_dropped": 0, "poe_enable": False},
+            {"port_idx": 6, "name": "Hall AP", "up": True, "speed": 1000, "poe_enable": True, "poe_power": "6.5",
+             "lldp_table": [{"lldp_chassis_id": AP_MAC, "lldp_port_id": "eth0", "lldp_system_name": "hall-ap"}]},
+            {"port_idx": 8, "name": "Port 8", "up": False, "speed": 0},
+        ],
+        "lldp_table": [{"local_port_idx": 8, "chassis_id": LOST_SWITCH, "port_id": "Port 1", "is_wired": True}], **extra,
+    }
+
+
+def _access_point(now: float) -> dict:
+    return {
+        "mac": AP_MAC, "name": "Hall AP", "type": "uap", "state": 1, "last_seen": now - 10, "num_sta": 4,
+        "uplink": {"uplink_mac": SW_MAC, "uplink_remote_port": 6, "type": "wire", "speed": 1000, "port_idx": 1},
+        "radio_table": [{"radio": "na", "channel": 44, "ht": "80"}],
+        "radio_table_stats": [{"radio": "na", "channel": 44, "num_sta": 4, "cu_total": 31, "tx_retries": "20", "tx_packets": "400"}],
+        "vap_table": [{"essid": "Example WLAN", "bssid": "00:00:5e:00:53:7a", "radio": "na", "num_sta": 4, "up": True}],
+    }
+
+
+def _evidence(hass: HomeAssistant) -> list[dict]:
+    return [row for state in _node_states(hass).values() for row in state.attributes.get("relationship_evidence") or ()]
+
+
+async def test_offline_controller_never_degrades_the_healthy_one(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    now = time.time()
+    client = {"mac": TV_MAC, "ap_mac": AP_MAC, "last_seen": now - 5, "essid": "Example WLAN", "radio": "na", "channel": 44,
+              "signal": -58, "tx_retries": 5, "wifi_tx_attempts": 100}
+    wired = {"mac": NAS_MAC, "is_wired": True, "sw_mac": SW_MAC, "sw_port": 8, "last_seen": now - 5, "vlan": 20}
+    good = _unifi(hass, [client, wired], [_switch(now), _access_point(now)])
+    good.runtime_data.available = True
+    hass.config_entries.async_update_entry(good, title="Site controller")
+    down = _unifi(hass, [{**client, "ap_mac": "00:00:5e:00:53:e0", "signal": -90}], [_switch(now, name="Old copy")])
+    down.runtime_data.available = False
+    hass.config_entries.async_update_entry(down, title="Default")
+    await _setup(hass, _entry("auto"))
+    nodes = _node_states(hass)
+    status = nodes["Router"].attributes["topology_collections"]
+    assert status[f"unifi_ports:{good.entry_id}"]["status"] == "success"
+    assert status[f"unifi_ports:{good.entry_id}"]["label"] == "Site controller"
+    assert status[f"unifi_wireless:{good.entry_id}"]["status"] == "success"
+    for kind in ("ports", "wireless"):
+        broken = status[f"unifi_{kind}:{down.entry_id}"]
+        assert broken["status"] == "failed" and "controller_disconnected" in broken["reasons"] and broken["label"] == "Default"
+    rows = _evidence(hass)
+    assert not any(row["source"].endswith(down.entry_id) for row in rows if row["source"])
+    association = [row for row in rows if row["relationship_type"] == "wireless_association"]
+    assert len(association) == 1 and association[0]["context"]["signal_dbm"] == -58
+    assert association[0]["context"]["band"] == "5 GHz" and association[0]["context"]["retry_pct"] == 5.0
+    assert association[0]["context"]["vlan_id"] is None  # not reported, so not filled in
+
+    uplink = next(row for row in rows if row["relationship_type"] == "controller_uplink")
+    assert (uplink["local_device"], uplink["remote_device"], uplink["remote_interface"]) == ("hub:u6_lite_hall", "hub:core_switch", "Hall AP")
+    assert uplink["classification"] == "inferred"
+    wired_row = next(row for row in rows if row["relationship_type"] == "controller_client_port")
+    assert wired_row["local_interface"] == "Port 8" and wired_row["classification"] == "inferred" and wired_row["context"]["vlan_id"] == 20
+    lldp = [row for row in rows if row["relationship_type"] == "protocol_adjacency"]
+    assert {(row["local_interface"], row["remote_device"]) for row in lldp} == {("Hall AP", "hub:u6_lite_hall"), ("Port 8", LOST_SWITCH)}
+    unresolved = next(row for row in rows if row["relationship_type"] == "identity_match" and row["local_device"] == LOST_SWITCH)
+    assert unresolved["classification"] == "unknown" and unresolved["remote_device"] is None
+    port = next(i for i in nodes["core-switch"].attributes["interfaces"] if i["name"] == "Uplink to firewall")
+    assert port["traffic"]["rx_bps"] == 100_000_000 and port["traffic"]["rx_utilization_pct"] == 10.0
+    radio = next(row for row in rows if row["relationship_type"] == "unifi_device" and row["local_device"] == "hub:u6_lite_hall")["context"]
+    assert radio["radios"][0]["channel_utilization_pct"] == 31 and radio["networks"][0]["ssid"] == "Example WLAN"
+
+
+def test_identity_merges_need_unique_addresses_and_keep_uncertainty() -> None:
+    def device(mac, ip, name, freshness="current"):
+        return {"relationship_type": "unifi_device", "local_device": f"unifi:{mac}", "remote_device": None, "observed_at": None,
+                "freshness": freshness, "context": {"mac": mac, "ip": ip, "controller_name": name, "networks": []}}
+
+    nodes = {
+        "hub:a": {"ip": "192.0.2.5", "names": ("iot-switch",), "label": "IoT switch"},
+        "hub:b": {"ip": "192.0.2.6", "names": ("twin",), "label": "Twin"},
+        "c": {"ip": "192.0.2.6", "names": ("twin",), "label": "Twin"},
+    }
+    lldp = {"relationship_type": "protocol_adjacency", "local_device": "hub:b", "remote_device": LOST_SWITCH, "observed_at": None,
+            "freshness": "current", "context": {"system_name": "iot-switch"}}
+    rows = {row.local_device: row for row in reconcile_identities(nodes, [
+        device("00:00:5e:00:53:01", "192.0.2.5", "Cabinet"), device("00:00:5e:00:53:02", "192.0.2.6", "Twin"), lldp,
+    ], {})}
+    assert rows["unifi:00:00:5e:00:53:01"].remote_device == "hub:a" and rows["unifi:00:00:5e:00:53:01"].classification == "inferred"
+    assert rows["00:00:5e:00:53:01"].remote_device == "hub:a"
+    twin = rows["unifi:00:00:5e:00:53:02"]
+    assert twin.remote_device is None and twin.context["reason"] == "several_devices_use_this_address"
+    assert rows[LOST_SWITCH].remote_device is None and rows[LOST_SWITCH].context["candidates"] == ["hub:a"]
+    assert parse_interface_map("ens1 = port1; ens2=port2, bad") == {"ens1": "port1", "ens2": "port2"}
+
+
+def test_paths_use_one_identity_and_flag_controller_links() -> None:
+    def row(local, port, remote, peer, kind, **context):
+        return {"local_device": local, "local_interface": port, "remote_device": remote, "remote_interface": peer, "relationship_type": kind,
+                "classification": "inferred", "freshness": "current", "source": "synthetic", "observed_at": None, "context": context}
+
+    devices = {"hub:sw": {"name": "Switch", "kind": "hub", "role": "switch"}, "host": {"name": "Host", "kind": "device"}}
+    rows = [row("unifi:x", "Port 4", "host", None, "controller_client_port"), row("unifi:x", None, "hub:sw", None, "identity_match", layer="identity")]
+    result = trace_path(devices, rows, "Switch", "Host")
+    assert result["status"] == "candidate"
+    assert "intermediate_hops_unverified" in result["paths"][0]["unknowns"]
+    rows[1] = {**rows[1], "classification": "unknown"}
+    assert trace_path(devices, rows, "Switch", "Host")["status"] == "unknown_path"
+
+
+def test_tap_accepts_an_unknown_network_socket_but_not_an_unknown_capture_socket() -> None:
+    raw = deepcopy(TAP)
+    raw["cables"][0]["remote_interface"] = None
+    raw["copies"].append({"from": "A", "to": "B", "output": "M2"})
+    rows = tap_evidence(parse_taps([raw])[0], set(), {})
+    cable = next(row for row in rows if row.relationship_type == "physical_cabling")
+    assert cable.remote_device == "hub:gateway" and cable.remote_interface is None
+    ports = {row.local_interface: row.context for row in rows if row.relationship_type == "tap_port"}
+    assert ports["M2"]["output_usage"] == "replication_configured" and ports["M2"]["cabled"] is False
+    assert ports["M1"]["cabled"] is True
+    raw["cables"][1]["remote_interface"] = None
+    with pytest.raises(ValueError):
+        parse_taps([raw])
+
+
+def _alert(**extra) -> dict:
+    return {
+        "id": "alert-1", "parentId": "", "name": "Example intrusion", "severity": "high", "status": "Open", "@timestamp": "2026-01-01T11:50:00.123456789Z",
+        "category": "Intrusion", "technique": "Example technique", "description": "Example reason", "dataType": "corelight", "dataSource": "example-sensor",
+        "adversary": {"ip": "203.0.113.9", "port": 51000, "user": "not-kept"}, "target": {"ip": "192.0.2.10", "port": 443},
+        "echoes": "7", "tags": [], "lastEvent": {"protocol": "tcp", "actionResult": "blocked", "raw": "secret payload"}, **extra,
+    }
+
+
+async def test_utmstack_uses_only_the_documented_search_and_explains_failures() -> None:
+    config = utmstack_connection("https://192.0.2.60", "example-key", 300)
+    assert "example-key" not in repr(config)
+    for url, key in (("http://192.0.2.60", "k"), ("https://192.0.2.60/api", "k"), ("https://u@192.0.2.60", "k"), ("https://192.0.2.60", "a b")):
+        with pytest.raises(ValueError):
+            utmstack_connection(url, key, 300)
+    body = alert_query(NOW)
+    assert body["dataset"] == "alerts" and body["size"] == 100 and body["from"] == "2025-12-31T12:00:00Z"
+
+    class Reply:
+        def __init__(self, status):
+            self.status = status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    for status, reason in ((401, "api_key_rejected"), (403, "missing_loganalyzer_read"), (404, "alert_search_not_available"), (302, "server_error")):
+        def post(url, status=status, **kwargs):
+            assert url == "https://192.0.2.60/api/v1/log-analyzer/search"
+            assert kwargs["headers"]["Utm-Api-Key"] == "example-key" and kwargs["allow_redirects"] is False and kwargs["ssl"] is True
+            return Reply(status)
+
+        async def search(request, post=post):
+            return await utmstack_search(SimpleNamespace(post=post), config, request)
+
+        kept = ObservationSnapshot([{"id": "kept"}])
+        snapshot = await collect_utmstack(search, kept, NOW)
+        assert snapshot.status.status == "failed" and snapshot.status.reasons == (reason,) and snapshot.data == [{"id": "kept"}]
+
+    async def reply(value):
+        async def search(_body):
+            return value
+        return await collect_utmstack(search, ObservationSnapshot(), NOW)
+
+    assert (await reply({"data": None, "total": 0})).data == []
+    for broken in ({"data": None, "total": 4}, {"data": [{"unexpected": 1}], "total": 1}, None, []):
+        assert (await reply(broken)).status.status == "failed"  # never mistaken for "no alerts"
+    limited = await reply({"data": [_alert()], "total": 900})
+    assert limited.status.status == "partial" and limited.status.reasons == ("alert_limit",)
+
+
+def test_alert_fields_are_allowlisted_and_detections_are_grouped() -> None:
+    parsed = parse_alert(_alert())
+    assert "secret payload" not in str(parsed) and "not-kept" not in str(parsed)
+    assert parsed["started_at"] == "2026-01-01T11:50:00.123456+00:00" and parsed["repeats"] == 7
+    assert parse_alert(_alert(parentId="x")) is None
+    closed, noisy = parse_alert(_alert(id="2", status="Completed")), parse_alert(_alert(id="3", name="Adguard blocked ad domain"))
+    records = utmstack_detections([parsed, closed, noisy])
+    assert [r["active"] for r in records] == [True, False]
+    assert records[0]["direction"] in ("inbound", "internal") and records[0]["disposition"] == "blocked"
+
+    def problem(event, category, **extra):
+        return {"relationship_type": "monitoring_problem", "local_device": "hub:x", "freshness": "current", "context": {
+            "event_id": event, "category": category, "name": "Example sensor match", "severity": 4, "started_at": "2026-01-01T11:55:00+00:00", **extra}}
+
+    flow = {"source_ip": "203.0.113.9", "destination_ip": "192.0.2.10", "destination_port": 443}
+    zabbix = zabbix_detections([problem("1", "operational"), problem("2", "security_control"), problem("3", "security", detection=flow)])
+    assert [row["record_id"] for row in zabbix] == ["3"]
+    groups = corroborate([records[0], *zabbix])
+    assert len(groups) == 1 and {row["provider"] for row in groups[0]} == {"utmstack", "zabbix"}
+    assert len(corroborate([records[0], {**zabbix[0], "destination_port": 22}])) == 2
+
+
+async def test_detections_flag_only_endpoints_they_name(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    config = {"url": "https://192.0.2.60", "api_key": "example-key", "interval": 60}
+    stamp = datetime.now(UTC).isoformat()
+
+    async def search(_session, _config, _body):
+        return {"data": [_alert(**{"@timestamp": stamp})], "total": 1}
+
+    with patch("custom_components.netorbit.coordinator.utmstack_search", side_effect=search):
+        entry = _entry("auto", utmstack=config)
+        await _setup(hass, entry)
+    rows = [row for row in _evidence(hass) if row["relationship_type"] == "security_detection"]
+    assert len(rows) == 1
+    context = rows[0]["context"]
+    assert context["destination_node"] and context["destination_match"] == "current IP address" and context["source_node"] is None
+    assert "example-key" not in str(await async_get_config_entry_diagnostics(hass, entry))
+    assert "192.0.2.60" not in str(await async_get_config_entry_diagnostics(hass, entry))
+    page = actions.query_atlas(entry.runtime_data, dataset="evidence", layer="security")
+    assert page["total"] == 1 and "203.0.113.9" not in str(page) and "Example intrusion" not in str(page)
+
+
+async def test_zabbix_names_the_denied_method_and_the_rejected_token() -> None:
+    class Reply:
+        status = 200
+
+        def __init__(self, text):
+            self.text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    async def body(response):
+        return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32500, "message": "Application error.", "data": response.text}}
+
+    config = zabbix_connection("https://192.0.2.201", "example-token", 60)
+    for text, reason in (('No permissions to call "history.get".', "method_not_allowed_by_role"), ("Not authorized.", "token_rejected"),
+                         ("API token expired.", "token_rejected"), ("Invalid parameter.", "api_method_or_parameters_rejected")):
+        with patch("custom_components.netorbit.zabbix.bounded_json", side_effect=body), pytest.raises(ZabbixReadError, match=reason):
+            await zabbix_get(SimpleNamespace(post=lambda *_a, text=text, **_k: Reply(text)), config, "history.get", {})
+
+
+async def test_history_failure_is_not_partial_and_rotation_is_not_a_failure() -> None:
+    allowed = True
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "101", "name": "Example"}]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            return [{"hostid": "101", "itemid": str(n), "key_": "system.cpu.util", "name": "CPU", "value_type": "0", "lastvalue": "3",
+                     "lastclock": "1767268700", "state": "0", "units": "%"} for n in range(1, 12)]
+        if method == "history.get":
+            if not allowed:
+                raise ZabbixReadError("method_not_allowed_by_role")
+            return [{"clock": str(1767268700 + n), "value": str(n)} for n in range(40)]
+        return []
+
+    first = await collect_zabbix(get, ZabbixSnapshot(), NOW.isoformat())
+    assert first.history.status.status == "success" and "rotating_selected_history" in first.history.status.reasons
+    assert first.maps.status.status == "success" and first.maps.status.reasons == ("no_maps_shared",)
+    item = first.items.data[0]
+    result = await item_history(get, item, 6, NOW)
+    assert result["status"] == "success" and result["samples"] == 40 and result["points"][0] == [1767268700, 0]
+    allowed = False
+    second = await collect_zabbix(get, first, NOW.isoformat())
+    assert second.history.status.status == "failed" and second.history.status.reasons == ("method_not_allowed_by_role",)
+    assert second.history.data == first.history.data
+    assert (await item_history(get, item, 6, NOW))["reason"] == "method_not_allowed_by_role"
+
+
+async def test_monitoring_mapping_by_item_title_and_operator_map() -> None:
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "101", "host": "a", "name": "Example switch", "interfaces": [
+                        {"interfaceid": "1", "ip": "192.0.2.2", "useip": "1", "type": "2"}]},
+                    {"hostid": "102", "host": "b", "name": "Lost host", "interfaces": [
+                        {"interfaceid": "2", "ip": "192.0.2.99", "useip": "1", "type": "1"}]}]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            base = {"hostid": "101", "value_type": "3", "lastvalue": "5", "lastclock": "1767268700", "state": "0", "units": "bps"}
+            return [{**base, "itemid": "1", "key_": "net.if.in[ifHCInOctets.77]", "name": "Interface Port 4(Printer): Bits received"},
+                    {**base, "itemid": "2", "key_": "net.if.in[ens9]", "name": "Bits received"}]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), NOW.isoformat())
+    devices = {"hub:sw": {"ip": "192.0.2.2", "interface_map": {"ens9": "Port 5"}, "interfaces": [{"name": "Port 4"}, {"name": "Port 5"}]}}
+    rows, _ = zabbix_evidence(zabbix_connection("https://192.0.2.201", "example-token", 60), snapshot, devices, NOW)
+    metrics = {row.context["item_id"]: row for row in rows["hub:sw"] if row.relationship_type == "monitoring_metric"}
+    assert metrics["1"].local_interface == "Port 4" and metrics["1"].context["interface_basis"] == "name"
+    assert metrics["2"].local_interface == "Port 5" and metrics["2"].context["interface_basis"] == "manual"
+    lost = next(row for row in rows[None] if row.relationship_type == "monitoring_host")
+    assert lost.context["mapping_reason"] == "no_device_with_this_address"
+
+
+async def test_metric_history_service_refuses_items_the_atlas_does_not_show(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+
+    async def get(*_args):
+        return []
+
+    with patch("custom_components.netorbit.coordinator.zabbix_get", side_effect=get):
+        await _setup(hass, _entry("auto", zabbix={"url": "https://192.0.2.201", "token": "example-token", "interval": 60}))
+        result = await hass.services.async_call("netorbit", "metric_history", {"item_id": "5"}, blocking=True, return_response=True)
+    assert result["status"] == "failed" and result["reason"] == "item_not_collected"
+
+
+def test_unreadable_search_error_is_a_value_error() -> None:
+    assert issubclass(UtmstackReadError, ValueError)

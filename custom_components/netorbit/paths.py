@@ -17,6 +17,7 @@ _ROLES = {"router", "switch", "firewall", "access_point", "isp"}
 _LAYERS = {
     "physical_cabling": "physical", "protocol_adjacency": "physical", "tap_forwarding": "physical",
     "mac_reachability": "logical", "ip_reachability": "logical", "aggregate_membership": "logical",
+    "controller_uplink": "physical", "controller_client_port": "logical",
     "wireless_association": "wireless", "virtual_interface": "virtual",
 }
 
@@ -41,7 +42,7 @@ class PathHop:
         return (
             1 + {"confirmed": 0, "inferred": 3, "unknown": 6, "conflicting": 9}.get(self.classification, 6)
             + (5 if self.freshness != "current" else 0)
-            + (3 if self.relationship == "protocol_adjacency" else 0)
+            + (3 if self.relationship in ("protocol_adjacency", "controller_client_port") else 0)
         )
 
     def reverse(self) -> PathHop:
@@ -89,7 +90,7 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
         context = row.get("context") or {}
         if not local or context.get("layer") == "monitoring":
             continue
-        if kind in ("protocol_adjacency", "mac_reachability", "ip_reachability"):
+        if kind in ("protocol_adjacency", "controller_uplink", "controller_client_port", "mac_reachability", "ip_reachability"):
             local_peers = occupied.get((local, str(row.get("local_interface")).casefold()))
             remote_peers = occupied.get((remote, str(row.get("remote_interface")).casefold()))
             if (local_peers and remote not in local_peers) or (remote_peers and local not in remote_peers):
@@ -106,7 +107,7 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
                     hops.extend((hop, hop.reverse()))
         elif kind in _LAYERS and remote:
             detail = {k: context[k] for k in ("ssid", "vdom", "vrf", "bridge", "protocol", "if_index", "fdb_id") if context.get(k) is not None}
-            hop = _hop(row, remote, _LAYERS[kind], details=detail or None)
+            hop = _hop(row, remote, "wireless" if context.get("layer") == "wireless" else _LAYERS[kind], details=detail or None)
             hops.append(hop)
             if kind != "tap_forwarding":
                 hops.append(hop.reverse())
@@ -208,6 +209,10 @@ def trace_path(
         row["context"]["management_node_key"]: row["local_device"]
         for row in evidence if row["relationship_type"] == "tap_port" and (row.get("context") or {}).get("management_node_key")
     }
+    # A device proven to be the same under another key takes part in paths once. Uncertain matches stay separate.
+    for row in evidence:
+        if row["relationship_type"] == "identity_match" and row.get("remote_device") and row.get("classification") in ("confirmed", "inferred"):
+            aliases.setdefault(row["local_device"], aliases.get(row["remote_device"], row["remote_device"]))
     if aliases:
         evidence = [{
             **row, "local_device": aliases.get(row.get("local_device"), row.get("local_device")),
@@ -278,7 +283,9 @@ def trace_path(
                 gaps = ["forwarding_policy_unverified"]
                 if any(hop.relationship == "protocol_adjacency" for hop in path):
                     gaps.append("protocol_adjacency_without_cable_verification")
-                if any(hop.relationship in ("mac_reachability", "ip_reachability") for hop in path):
+                if any(hop.relationship == "controller_uplink" for hop in path):
+                    gaps.append("controller_uplink_without_cable_verification")
+                if any(hop.relationship in ("mac_reachability", "ip_reachability", "controller_client_port") for hop in path):
                     gaps.append("intermediate_hops_unverified")
                 if any(hop.classification == "conflicting" for hop in path):
                     gaps.append("conflicting_evidence")

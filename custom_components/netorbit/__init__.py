@@ -34,6 +34,7 @@ from .const import (
     SERVICE_TRACK,
     SERVICE_TRACE_PATH,
     SERVICE_DIAGNOSE_TOPOLOGY,
+    SERVICE_METRIC_HISTORY,
     SERVICE_QUERY_ATLAS,
     SERVICE_UPDATE_DEVICE,
     SERVICE_UPDATE_HUB,
@@ -89,6 +90,10 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_TRACE_PATH: vol.Schema({**ENTRY, **PATH_FIELDS}),
     SERVICE_DIAGNOSE_TOPOLOGY: vol.Schema({**ENTRY, **DIAGNOSTIC_FIELDS}),
     SERVICE_QUERY_ATLAS: vol.Schema({**ENTRY, **ATLAS_QUERY_FIELDS}),
+    SERVICE_METRIC_HISTORY: vol.Schema({
+        **ENTRY, vol.Required("item_id"): vol.All(cv.string, vol.Match(r"^[1-9][0-9]{0,19}$")),
+        vol.Optional("hours", default=6): vol.All(vol.Coerce(int), vol.Range(min=1, max=24)),
+    }),
     SERVICE_ASSIGN: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST, vol.Required("hub"): cv.string}),
     SERVICE_RESET: vol.Schema({**ENTRY, vol.Required("device"): DEVICE_LIST}),
     SERVICE_ADD_HUB: vol.Schema({**ENTRY, vol.Optional("name"): cv.string, vol.Optional("type", default="access_point"): vol.In(HUB_TYPES),
@@ -143,6 +148,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _query(entry, coord, args):
         return actions.query_atlas(coord, **args)
 
+    async def _history(entry, coord, args):
+        return await coord.async_item_history(args["item_id"], args["hours"])
+
     table = {
         SERVICE_TRACK: lambda e, c, a: actions.track(hass, e, c, **a),
         SERVICE_IGNORE: lambda e, c, a: actions.ignore(hass, e, c, **a),
@@ -150,6 +158,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         SERVICE_TRACE_PATH: _trace,
         SERVICE_DIAGNOSE_TOPOLOGY: _diagnose,
         SERVICE_QUERY_ATLAS: _query,
+        SERVICE_METRIC_HISTORY: _history,
         SERVICE_ASSIGN: lambda e, c, a: actions.assign(hass, e, c, a["device"], a["hub"]),
         SERVICE_RESET: lambda e, c, a: actions.reset(hass, e, c, a["device"]),
         SERVICE_ADD_HUB: lambda e, c, a: actions.add_hub(hass, e, c, a.get("name"), a.get("type"), a.get("parent"), a.get("ip"), a.get("mac"), a.get("device")),

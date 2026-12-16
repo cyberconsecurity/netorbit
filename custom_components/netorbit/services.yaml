@@ -50,13 +50,19 @@ query_atlas:
     layer:
       selector:
         select:
-          options: [physical, logical, virtual, wireless, monitoring, performance]
+          options: [physical, logical, virtual, wireless, monitoring, performance, security]
     classification:
       selector:
         select:
           options: [confirmed, inferred, conflicting, unknown]
     limit: {default: 30, selector: {number: {min: 1, max: 100, mode: box}}}
     offset: {default: 0, selector: {number: {min: 0, max: 10000, mode: box}}}
+    config_entry_id: {selector: {config_entry: {integration: netorbit}}}
+
+metric_history:
+  fields:
+    item_id: {required: true, example: "12345", selector: {text: {}}}
+    hours: {default: 6, selector: {number: {min: 1, max: 24, unit_of_measurement: h, mode: box}}}
     config_entry_id: {selector: {config_entry: {integration: netorbit}}}
 
 assign_device:

@@ -122,7 +122,9 @@ def parse_taps(value: Any) -> list[Tap]:
                 raise ValueError("invalid_tap")
             cable = records[0]
             port = cable["local_interface"]
-            if port not in (*network, *monitor) or cable["remote_interface"] is None:
+            # An operator may know which device a network port reaches and not which socket. A capture
+            # connection always names its interface.
+            if port not in (*network, *monitor) or cable["remote_interface"] is None and port in monitor:
                 raise ValueError("invalid_tap")
             cable["remote_device"] = _text(cable["remote_device"])
             if isinstance(cable["remote_interface"], str):
@@ -189,7 +191,7 @@ def tap_evidence(
                     usage = "unused"
             record(
                 "tap_port", layer, port, port_role="network" if layer == "physical" else "monitor_output",
-                aggregation_configured=port in tap.aggregate_ports, reported_interfaces=telemetry, output_usage=usage,
+                aggregation_configured=port in tap.aggregate_ports, reported_interfaces=telemetry, output_usage=usage, cabled=port in cabled_ports,
                 module=tap.modules.get(port), management_node_key=management_key,
                 management_resolution=management_status, management_reference=tap.management_device,
             )
@@ -288,7 +290,8 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
         if cable["relationship_type"] != "monitor_cabling" or cable["classification"] != "confirmed":
             continue
         base = cable["context"]
-        if base.get("remote_interface_resolution") != "resolved":
+        # A sensor can be identified without an interface inventory. Its own counters still apply.
+        if "resolved" not in (base.get("remote_interface_resolution"), base.get("remote_device_resolution")):
             continue
         start = cable["remote_device"], cable["remote_interface"]
         seen, traversed = {start}, set()

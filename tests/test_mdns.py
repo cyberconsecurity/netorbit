@@ -61,8 +61,10 @@ async def test_mdns_name_against_a_local_responder(socket_enabled):
     m.MDNS_PORT = port
     try:
         assert await mdns_name("127.0.0.1", timeout=1) == "Office-iMac.local"
+        # Nobody listening any more on that port: no answer, no exception. The real port may have a local responder.
+        transport.close()
+        await asyncio.sleep(0)
+        assert await mdns_name("127.0.0.1", timeout=0.2) is None
     finally:
         m.MDNS_PORT = old
         transport.close()
-    # Nobody listening: no answer, no exception.
-    assert await mdns_name("127.0.0.1", timeout=0.2) is None

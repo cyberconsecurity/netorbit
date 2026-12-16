@@ -38,6 +38,7 @@ from .const import (
     CONF_STALE_HOURS,
     CONF_SUBNET,
     CONF_TAPS,
+    CONF_UTMSTACK,
     CONF_ZABBIX,
     DEFAULT_DISCOVERY_INTERVAL,
     DEFAULT_IGNORE_RANDOM_MAC,
@@ -58,6 +59,7 @@ from .history import DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS
 from .collector_tls import CollectorCertificateError, load_certificate
 from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
+from .utmstack import DEFAULT_POLL_SECONDS as UTMSTACK_POLL, MAX_POLL_SECONDS as UTMSTACK_MAX_POLL, MIN_POLL_SECONDS as UTMSTACK_MIN_POLL, utmstack_connection
 from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
 from . import manage
 from .coordinator import options_with_defaults
@@ -245,7 +247,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
         menu += ["paste_list", "add_hub", "edit_hub", "add_device", "edit_device"]
         if self._untracked_choices():
             menu.append("review_new")
-        menu += ["settings", "proxmox", "taps", "zabbix"]
+        menu += ["settings", "proxmox", "taps", "zabbix", "utmstack"]
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_proxmox(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -352,6 +354,42 @@ class NetOrbitOptionsFlow(OptionsFlow):
             vol.Required("interval", default=old.get("interval", DEFAULT_POLL_SECONDS)): _int_box(MIN_POLL_SECONDS, MAX_POLL_SECONDS, "s"),
         })
         return self.async_show_form(step_id="zabbix", data_schema=schema, errors=errors)
+
+    async def async_step_utmstack(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        old = self.opts[CONF_UTMSTACK]
+        errors = {}
+        if user_input is not None:
+            url = (user_input.get("url") or "").strip().rstrip("/")
+            if not url:
+                self.opts[CONF_UTMSTACK] = {}
+                return self._save()
+            api_key = (user_input.get("api_key") or "").strip()
+            if not api_key and url == old.get("url"):
+                api_key = old.get("api_key", "")
+            ca_file = None if user_input.get("use_system_ca") else (
+                (user_input.get("ca_file") or "").strip() or old.get("ca_file")
+            )
+            try:
+                connection = utmstack_connection(url, api_key, int(user_input["interval"]), ca_file)
+                if connection.ca_file:
+                    await self.hass.async_add_executor_job(load_certificate, connection.ca_file, self.hass.config.config_dir)
+            except CollectorCertificateError as err:
+                errors["ca_file"] = err.code
+            except ValueError as err:
+                errors["base"] = str(err) if str(err) in {"invalid_utmstack_key", "invalid_utmstack_interval"} else "invalid_utmstack_url"
+            else:
+                self.opts[CONF_UTMSTACK] = {"url": connection.url, "api_key": connection.api_key, "interval": connection.interval}
+                if connection.ca_file:
+                    self.opts[CONF_UTMSTACK]["ca_file"] = connection.ca_file
+                return self._save()
+        schema = vol.Schema({
+            vol.Optional("url", description={"suggested_value": (user_input or {}).get("url") or old.get("url")}): str,
+            vol.Optional("api_key"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
+            vol.Optional("ca_file", description={"suggested_value": (user_input or {}).get("ca_file")}): str,
+            vol.Optional("use_system_ca", default=False): bool,
+            vol.Required("interval", default=old.get("interval", UTMSTACK_POLL)): _int_box(UTMSTACK_MIN_POLL, UTMSTACK_MAX_POLL, "s"),
+        })
+        return self.async_show_form(step_id="utmstack", data_schema=schema, errors=errors)
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}

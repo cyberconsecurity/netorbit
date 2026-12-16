@@ -46,7 +46,8 @@
           "settings": "Settings",
           "proxmox": "Proxmox clusters",
           "taps": "Garland TAPs and capture connections",
-          "zabbix": "Zabbix monitoring"
+          "zabbix": "Zabbix monitoring",
+          "utmstack": "UTMStack security alerts"
         }
       },
       "proxmox": {
@@ -79,6 +80,21 @@
         "data": {
           "url": "Zabbix web interface address (HTTPS)",
           "token": "Zabbix API token",
+          "interval": "Minimum polling interval",
+          "ca_file": "Private CA or exact server certificate file",
+          "use_system_ca": "Use system trust"
+        },
+        "data_description": {
+          "ca_file": "Enter the full PEM certificate path under /config/netorbit/certs/. Leave it empty to keep the saved path.",
+          "use_system_ca": "Clear the saved certificate and use Home Assistant's system trust."
+        }
+      },
+      "utmstack": {
+        "title": "UTMStack security alerts",
+        "description": "Reads alerts from UTMStack 12. Create an API key for a user that only holds the loganalyzer.read permission. Leave the address empty to turn this off.",
+        "data": {
+          "url": "UTMStack address (HTTPS)",
+          "api_key": "UTMStack API key",
           "interval": "Minimum polling interval",
           "ca_file": "Private CA or exact server certificate file",
           "use_system_ca": "Use system trust"
@@ -259,6 +275,9 @@
       "invalid_zabbix_url": "Enter the HTTPS address of the Zabbix web interface with an optional installation path.",
       "invalid_zabbix_token": "Enter a Zabbix API token.",
       "invalid_zabbix_interval": "Enter a polling interval between 30 and 3600 seconds.",
+      "invalid_utmstack_url": "Enter the HTTPS address of UTMStack without a path.",
+      "invalid_utmstack_key": "Enter a UTMStack API key.",
+      "invalid_utmstack_interval": "Enter a polling interval between 60 and 3600 seconds.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },
     "abort": {
@@ -299,6 +318,15 @@
     }
   },
   "services": {
+    "metric_history": {
+      "name": "Read metric history",
+      "description": "Read up to 24 hours of history for one Zabbix item that the Atlas already shows.",
+      "fields": {
+        "item_id": {"name": "Zabbix item ID", "description": "An item ID shown in the Performance view."},
+        "hours": {"name": "Hours", "description": "How far back to read."},
+        "config_entry_id": {"name": "NetOrbit configuration", "description": "Optional instance identifier."}
+      }
+    },
     "query_atlas": {
       "name": "Query Atlas",
       "description": "Read a paginated topology dataset with opaque device and interface references.",
