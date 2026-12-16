@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 import collect
@@ -17,6 +18,8 @@ import collect
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ROOT / "fixtures"
 NOW = datetime.fromisoformat("2030-01-01T00:10:30+00:00").timestamp()
+MAINT_NOW = datetime.fromisoformat("2026-12-16T10:33:00-05:00").timestamp()
+MAINT_DAY = "2026-12-16"
 
 
 class CollectorTest(unittest.TestCase):
@@ -27,6 +30,10 @@ class CollectorTest(unittest.TestCase):
         self.archive = Path(self.temp.name) / "archive"
         self.active.mkdir()
         self.archive.mkdir()
+        self.daily = Path(self.temp.name) / "daily"
+        self.daily.mkdir()
+        self.day = self.daily / MAINT_DAY
+        self.day.mkdir()
         self.config = dict(active_dir=str(self.active), archive_dir=str(self.archive))
 
     def fixture(self, basename):
@@ -151,12 +158,174 @@ class CollectorTest(unittest.TestCase):
         )
         with patch.object(collect, "OTHER_ARCHIVE_LIMIT", 1024):
             result = self.collect()
-        self.assertEqual(result["quality"]["limits"], 1)
+        self.assertEqual(result["quality"]["limits"], 2)
+        self.assertEqual(result["diagnostics"]["flat.zeek.expanded_bytes"], 1)
+        self.assertEqual(result["diagnostics"]["flat.loss.expanded_bytes"], 1)
         self.assertEqual(result["metrics"]["zeek_drop_packets"], 3)
         with patch.object(collect, "DIRECTORY_LIMIT", 1):
             result = self.collect()
         self.assertEqual(result["quality"]["limits"], 1)
         self.assertEqual(result["metrics"]["zeek_drop_packets"], 3)
+
+    def write_daily_fixtures(self):
+        self.config["daily_archive_root"] = str(self.daily)
+        for fixture in (FIXTURES / "daily" / MAINT_DAY).glob("*.jsonl"):
+            path = self.day / (fixture.stem + ".log.gz")
+            path.write_bytes(gzip.compress(fixture.read_bytes()))
+            os.utime(path, (MAINT_NOW - 25 * 60, MAINT_NOW - 25 * 60))
+
+    def test_delayed_daily_archives_replace_october_even_when_current_empty(self):
+        self.write_daily_fixtures()
+        for stream in collect.STREAMS.values():
+            (self.active / f"{stream}.log.gz").touch()
+        old = b'{"ts":"2026-10-05T15:00:00Z","peer":"fixture.worker-1","pkts_dropped":42}\n'
+        (self.archive / "stats-26-10-05_15.00.00.log.gz").write_bytes(gzip.compress(old))
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["quality"], dict(read_errors=0, invalid_rows=0, conflicts=0, limits=0))
+        self.assertEqual(result["metrics"]["zeek_sample_age_s"], 2017)
+        self.assertEqual(result["sources"]["zeek"], {
+            "state": collect.DELAYED, "event_at": int(MAINT_NOW) - 2018,
+            "location": collect.SOURCE_CODES["daily"], "publication_delay_s": 517,
+        })
+        self.assertEqual(result["diagnostics"]["current_gzip.zeek.empty"], 1)
+        self.assertNotIn("zeek_drop_packets", result["metrics"])
+        self.assertNotIn("suricata_drops_s", result["metrics"])
+        self.assertEqual(result["historical"]["zeek"]["zeek_drop_packets"], 5)
+        self.assertEqual(result["historical"]["suricata"]["suricata_drops_s"], 0.25)
+        self.assertEqual(self.collect(MAINT_NOW + 60)["historical"], result["historical"])
+
+    def write_current_suricata(self, make_compressed):
+        fixture = self.fixture("suricata_stats")
+        text = fixture.replace(b"2030-01-01T00:10:16", b"2026-12-16T15:32:46")
+        text = text.replace(b"2030-01-01T00:10:24", b"2026-12-16T15:32:54")
+        text = text.replace(b"2030-01-01T00:00:00", b"2026-12-16T15:00:00")
+        (self.active / "suricata_stats.log.gz").write_bytes(make_compressed(text))
+
+    def test_active_gzip_incomplete_member_recovers_flushed_rows(self):
+        self.write_daily_fixtures()
+
+        def partial(data):
+            writer = zlib.compressobj(wbits=31)
+            return writer.compress(data + b'{"raw_mgmt":"unfinished') + writer.flush(zlib.Z_SYNC_FLUSH)
+
+        self.write_current_suricata(partial)
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["metrics"]["suricata_drops_s"], 0.75)
+        self.assertEqual(result["metrics"]["suricata_sample_age_s"], 6)
+        self.assertEqual(result["sources"]["suricata"]["location"], collect.SOURCE_CODES["current_gzip"])
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.gzip_incomplete"], 1)
+        self.assertNotIn("suricata", result["historical"])
+        self.assertEqual(result["quality"]["read_errors"], 0)
+
+    def test_active_concatenated_and_zero_padded_gzip(self):
+        def concatenate(data):
+            first, second = data.splitlines(keepends=True)
+            # Emulate a small current file padded to the reported size.
+            content = gzip.compress(first) + gzip.compress(second)
+            return content.ljust(81920, b"\0")
+
+        self.write_current_suricata(concatenate)
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["metrics"]["suricata_packets_s"], 25)
+        self.assertEqual(result["quality"]["read_errors"], 0)
+
+    def test_gzip_limit_names_stream_and_discards_prefix(self):
+        self.write_daily_fixtures()
+        self.write_current_suricata(lambda data: gzip.compress(data + b" " * 3000))
+        with patch.object(collect, "SURICATA_ARCHIVE_LIMIT", 900):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.expanded_bytes"], 1)
+        self.assertEqual(result["sources"]["suricata"]["location"], collect.SOURCE_CODES["daily"])
+        self.assertNotIn("suricata_drops_s", result["metrics"])
+        (self.active / "suricata_stats.log.gz").write_bytes(b"synthetic" * 500)
+        with patch.object(collect, "SURICATA_ARCHIVE_LIMIT", 900):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.compressed_bytes"], 1)
+        self.assertEqual(result["quality"]["read_errors"], 0)
+
+    def test_poll_byte_budgets_and_corrupt_current_gzip(self):
+        self.write_current_suricata(gzip.compress)
+        with patch.object(collect, "POLL_COMPRESSED_LIMIT", 4):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.poll_compressed_bytes"], 1)
+        self.assertEqual(result["sources"]["suricata"]["state"], collect.INCOMPLETE)
+        with patch.object(collect, "POLL_EXPANDED_LIMIT", 32):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.poll_expanded_bytes"], 1)
+
+        def bad_crc(data):
+            payload = bytearray(gzip.compress(data))
+            payload[-8] ^= 1
+            return payload
+
+        self.write_current_suricata(bad_crc)
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_gzip.suricata.gzip_invalid"], 1)
+        self.assertEqual(result["quality"]["read_errors"], 1)
+        self.assertNotIn("suricata_drops_s", result["metrics"])
+
+    def test_old_flat_event_does_not_create_historical_snapshot(self):
+        record = b'{"ts":"2026-10-05T15:00:00Z","acks":500,"gaps":2,"percent_lost":0.4}\n'
+        (self.archive / "corelight_overall_capture_loss-26-10-05_15.00.00.log.gz").write_bytes(gzip.compress(record))
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["sources"]["loss"]["state"], collect.DELAYED)
+        self.assertGreater(result["metrics"]["loss_sample_age_s"], 71 * 86400)
+        self.assertNotIn("loss", result["historical"])
+
+    def test_reconciles_families_by_event_and_deduplicates_offset_variants(self):
+        self.write_daily_fixtures()
+        latest = b'{"ts":"2026-12-16T15:32:20Z","peer":"fixture.worker-1","pkts_dropped":7}\n'
+        equivalent = latest.replace(b"15:32:20Z", b"10:32:20-05:00")
+        (self.archive / "stats-26-12-16_09.00.00.log.gz").write_bytes(gzip.compress(latest))
+        self.write("stats", equivalent)
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["sources"]["zeek"]["location"], collect.SOURCE_CODES["current_plain"])
+        self.assertEqual(result["metrics"]["zeek_drop_packets"], 7)
+        self.assertEqual(result["quality"]["conflicts"], 0)
+        self.write("stats", equivalent.replace(b":7", b":9"))
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["sources"]["zeek"]["state"], collect.CONFLICT)
+        self.assertEqual(result["quality"]["conflicts"], 1)
+        self.assertNotIn("zeek_drop_packets", result["metrics"])
+        self.write("stats", equivalent.replace(b"10:32:20", b"10:31:20"))
+        result = self.collect(MAINT_NOW)
+        self.assertEqual(result["sources"]["zeek"]["location"], collect.SOURCE_CODES["flat"])
+        self.assertEqual(result["metrics"]["zeek_drop_packets"], 7)
+
+    def test_daily_discovery_allowlist_and_rotation_across_local_days(self):
+        self.config["daily_archive_root"] = str(self.daily)
+        yesterday = self.daily / "2026-12-15"
+        yesterday.mkdir()
+        # A filename end clock earlier than the start spans local midnight.
+        (yesterday / "stats_20261215_23:59:50-00:00:10-0500.log.gz").write_bytes(gzip.compress(
+            b'{"ts":"2026-12-16T05:00:03Z","peer":"fixture.worker-1","pkts_dropped":9}\n'
+        ))
+        (self.day / "notice_20261216_00:00:00-00:01:00-0500.log.gz").write_bytes(b"do not inspect")
+        (self.day / "stats_20261215_23:58:50-00:00:05-0500.log.gz").write_bytes(b"wrong folder")
+        (self.daily / "2026-12-14").symlink_to(yesterday, target_is_directory=True)
+        result = self.collect(datetime.fromisoformat("2026-12-16T00:01:00-05:00").timestamp())
+        self.assertEqual(result["metrics"]["zeek_drop_packets"], 9)
+        self.assertEqual(result["quality"]["read_errors"], 1)
+        self.assertEqual(result["diagnostics"], {"daily.all.directory_open": 1})
+
+    def test_directory_budget_and_time_budget_have_explicit_state(self):
+        self.write_daily_fixtures()
+        with patch.object(collect, "DAILY_DIRECTORY_LIMIT", 1):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["daily.all.directory_entries"], 1)
+        self.assertEqual(result["sources"]["zeek"]["state"], collect.INCOMPLETE)
+        with patch.object(collect, "WORK_SECONDS", -1):
+            result = self.collect(MAINT_NOW)
+        self.assertEqual(result["diagnostics"]["current_plain.zeek.execution_budget"], 1)
+        self.assertEqual(result["sources"]["zeek"]["state"], collect.INCOMPLETE)
+
+    def test_legacy_config_and_optional_daily_path_validation(self):
+        path = Path(self.temp.name) / "config.json"
+        path.write_text(json.dumps(self.config))
+        self.assertEqual(collect.load_config(path), self.config)
+        path.write_text(json.dumps({**self.config, "daily_archive_root": "relative"}))
+        with self.assertRaises(ValueError):
+            collect.load_config(path)
 
     def test_never_follows_log_symlinks_or_reads_special_files(self):
         (self.active / "stats.log").symlink_to(FIXTURES / "stats.jsonl")

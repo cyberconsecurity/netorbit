@@ -1,0 +1,2 @@
+{"raw_mgmt":"{\"timestamp\":\"2026-12-16T09:59:36.000000-0500\",\"event_type\":\"stats\",\"stats\":{\"uptime\":600,\"capture\":{\"kernel_packets\":200,\"kernel_drops\":1,\"errors\":0}}}"}
+{"raw_mgmt":"{\"timestamp\":\"2026-12-16T09:59:44.000000-0500\",\"event_type\":\"stats\",\"stats\":{\"uptime\":608,\"capture\":{\"kernel_packets\":600,\"kernel_drops\":3,\"errors\":0}}}"}

@@ -33,15 +33,26 @@ class TemplateTest(unittest.TestCase):
         dependent = [i for i in self.items.values() if i.get("master_item", {}).get("key") == "corelight.stats"]
         paths = {}
         for item in dependent:
-            [preprocessing] = item["preprocessing"]
+            preprocessing, *additional = item["preprocessing"]
             self.assertEqual(preprocessing["type"], "JSONPATH")
             self.assertEqual(preprocessing["error_handler"], "DISCARD_VALUE")
             [path] = preprocessing["parameters"]
-            _, group, field = path.split(".")
+            group, _, field = path.removeprefix("$.").partition(".")
             paths.setdefault(group, set()).add(field)
+            if group == "historical":
+                self.assertEqual([step["type"] for step in additional], ["DISCARD_UNCHANGED"])
+            else:
+                self.assertEqual(additional, [])
         for group in ("quality", "metrics"):
             self.assertEqual(paths[group], set(sample[group]))
         self.assertEqual(self.items["corelight.stats"]["history"], "0")
+        self.assertEqual(paths["historical"], set(collect.FRESHNESS))
+        self.assertIn("execution_ms", paths)
+        self.assertIn("diagnostics", paths)
+        for stream in collect.STREAMS:
+            self.assertIn(f"{stream}.state", paths["sources"])
+            self.assertIn(f"{stream}.event_at", paths["sources"])
+            self.assertIn(f"{stream}.publication_delay_s", paths["sources"])
 
     def test_export_references_and_storage_owner(self):
         templates = [*self.export["template_groups"], self.template, *self.template["items"],

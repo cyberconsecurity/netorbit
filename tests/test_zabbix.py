@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
-from custom_components.netorbit.zabbix import MAX_HOSTS, ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_get
+from custom_components.netorbit.zabbix import MAX_HOSTS, ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_evidence, zabbix_get
 
 from .test_auto_and_tools import SW_MAC, _network
 from .test_integration import _entry, _node_states, _setup
@@ -67,14 +67,22 @@ async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log(
                 {**item, "itemid": "51", "key_": "corelight.loss_percent", "lastvalue": "0"},
                 {**item, "itemid": "52", "key_": "corelight.suricata_drop_percent", "lastclock": "0", "lastvalue": "0"},
                 {**item, "itemid": "53", "key_": "corelight.stats", "value_type": "4", "lastvalue": "{}"},
+                {**item, "itemid": "54", "key_": "corelight.source.loss.state", "lastclock": "1767225601", "lastvalue": "2"},
+                {**item, "itemid": "55", "key_": "corelight.loss_sample_age_s", "lastclock": "1767225601", "lastvalue": "1800"},
             ]
         return []
 
     snapshot = await collect_zabbix(get, ZabbixSnapshot(), "2026-01-01T00:00:00+00:00")
-    loss, drop = snapshot.items.data
+    loss, drop, _, _ = snapshot.items.data
     assert loss["metric"] == "corelight.loss_percent" and loss["value"] == 0
     assert loss["sample_at"] == "2026-01-01T00:00:00+00:00" and loss["interface"] is None
     assert drop["value"] is None and drop["sample_at"] is None
+    rows, _ = zabbix_evidence(
+        zabbix_connection(URL, TOKEN, 60), snapshot, {}, datetime(2026, 1, 1, 0, 0, 2, tzinfo=UTC)
+    )
+    metrics = {record.context["key"]: record for record in rows[None] if record.relationship_type == "monitoring_metric"}
+    assert metrics["corelight.loss_percent"].freshness == "stale"
+    assert metrics["corelight.loss_sample_age_s"].freshness == "current"
 
 
 async def test_monitoring_matches_without_changing_presence_and_keeps_failed_problems(hass: HomeAssistant, fake_net) -> None:

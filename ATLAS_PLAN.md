@@ -26,3 +26,7 @@ The Zabbix 8.0 sensor package extends Phase 6 with read-only Corelight Software 
 - GeoIP database, DNS tunnel detector warning, scanner redefinition warning, missing whitelist files, Broker connection errors, and threat intelligence feed.
 - Suricata rule maintenance, capture blind spots, local network classification, sensitive payload collection, storage monitoring failures, and unexpected capture interface TX.
 - OT protocol decoding validation, sustained performance and capture-loss validation, UTMStack and Humio ingestion validation, and post-upgrade validation.
+
+### Corelight collector maintenance
+
+Track CL-035 through CL-039 under the Corelight maintenance checkpoint in [ATLAS_STATUS.md](ATLAS_STATUS.md#corelight-collector-maintenance). Validate archive discovery and timestamp reconciliation, current gzip handling, bounded diagnostics, delayed telemetry, and the history-preserving upgrade and rollback before an approved live acceptance window.

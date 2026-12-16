@@ -1,0 +1,2 @@
+{"ts":"2026-12-16T14:51:22.123456Z","peer":"fixture.worker-1","pkts_proc":120,"pkts_dropped":3,"pkts_link":300,"pkt_lag":0.07}
+{"ts":"2026-12-16T14:59:22.123456Z","peer":"fixture.worker-1","pkts_proc":220,"pkts_dropped":5,"pkts_link":400,"pkt_lag":0.22}

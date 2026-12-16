@@ -29,6 +29,7 @@ MAX_ITEMS = 2048
 _API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get"})
 _METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "vm.memory.size", "corelight.")
 _INTERFACE_INDEX = re.compile(r"^if[A-Za-z]+\.([0-9]{1,10})$")
+_CORELIGHT_LIVE_METRIC = re.compile(r"^corelight\.(peer_loss|zeek|loss|suricata|bridge)_")
 
 
 @dataclass(frozen=True)
@@ -319,6 +320,11 @@ def zabbix_evidence(
         if m["metric"] == "net.if.speed" and m["supported"] and m["units"] == "bps"
         and m["interface"] and m["value"] and m["value"] > 0 and m["sample_at"]
     }
+    corelight_states = {
+        (m["host_id"], m["key"]): m for m in snapshot.items.data or ()
+        if m["key"].startswith("corelight.source.") and m["key"].endswith(".state")
+        and m["supported"] and m["sample_at"] and m["value"] is not None
+    }
     for metric in snapshot.items.data or ():
         ident = metric["host_id"]
         device = matching.get(ident)
@@ -333,6 +339,12 @@ def zabbix_evidence(
                 interface = names[0].get("name")
         stamp = metric["sample_at"]
         stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > max(300, config.interval * 3))
+        if stamp and not metric["key"].endswith("_sample_age_s") and (
+            stream := _CORELIGHT_LIVE_METRIC.match(metric["key"])
+        ):
+            state = corelight_states.get((ident, f"corelight.source.{stream[1]}.state"))
+            if state and state["sample_at"] >= stamp and (state["value"] != 1 or state["sample_at"] > stamp):
+                stale = True
         context = {key: value for key, value in metric.items() if key not in ("interface",)}
         if metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale:
             speed = speeds.get((ident, metric["if_index"] or metric["interface"]))

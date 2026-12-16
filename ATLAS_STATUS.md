@@ -76,3 +76,19 @@ The [Corelight Zabbix 8.0 package](monitoring/corelight/README.md) covers sensor
 | Post-upgrade validation | Recheck collection, rotation permissions, ingestion, filesystem history and rate continuity after upgrading. |
 
 **Corelight package validation.** Six synthetic log streams and the template contract passed 16 tests. NetOrbit regression passed with 395 Python tests and 7 skips after isolating mDNS on a loopback port, plus 65 frontend tests. A disposable Zabbix 8.0.0 stack imported and reimported the template, built its six graphs and two dashboard pages, and received active Agent 2 observations. Native discovery and preprocessed filesystem history supplied storage growth with seeded historical data. The smoke test covered exporter receipt push, TX and temperature thresholds, drop and reporter alerts, installation and rollback. Physical capture, Raspberry Pi firmware, the installed systemd unit, long-duration load and receiver integrations still require live acceptance.
+
+### Corelight collector maintenance
+
+The initial package installed successfully. The operator reported that the collector still selected older flat archives while current statistics were published as gzip files and in dated archives. The original collector opened current files only as plain text and lacked dated archive discovery. The original aggregate limit count could not identify a stream or limit. The maintenance update is validated with synthetic statistics and an in-place upgrade of a disposable Zabbix 8.0.0 installation.
+
+| Tracking ID | Maintenance checkpoint | Remaining acceptance |
+| --- | --- | --- |
+| CL-035 | Implemented bounded discovery for current gzip files, flat rotation and optional dated archives. Select and deduplicate by the actual event timestamps. | Verify selected event times and sources for all six streams under the installed reader identity. |
+| CL-036 | Validated current Suricata gzip, including flushed records in unfinished gzip members, concatenation and padding. Preserve source clock and reset-aware rates. | Check current Suricata publication and event cadence during rotation and sustained traffic. |
+| CL-037 | Validated bounded diagnostics for compressed and expanded byte limits, poll budgets, directory caps and incomplete input. The old production limit count remains unclassified. | Check the new diagnostic codes on the reported layout and verify normal resource use on the Pi. |
+| CL-038 | Verified delayed snapshots, source time, estimated archive publication delay, missing source state and independent collector execution. Delayed data did not update a live item, and Atlas labels retained live values stale. | Confirm normal archive lag and which streams can meet the existing live freshness cutoffs. |
+| CL-039 | Verified checksum-gated in-place upgrade and reimport with the existing item ID and history retained. The upgrade guide includes configuration and template rollback. | Apply only in an approved change window and verify retained item history against the live environment. |
+
+See the [collector upgrade procedure](monitoring/corelight/README.md#upgrade-from-the-initial-package). The outstanding [Corelight remediation and live acceptance register](#corelight-remediation-and-live-acceptance) remains open.
+
+**Maintenance validation.** 26 collector and template contract tests passed. NetOrbit regression passed with 395 Python tests, 7 skips and 65 frontend tests. The disposable Zabbix 8.0.0 stack preserved item identity and history through template reimport, stored delayed daily data separately, received a fresh reading from an unfinished Suricata gzip, and raised distinct stale-source and missing-source problems. Local configuration was preserved. The upgrade script restored the prior files during explicit rollback and after an intentionally failed Agent 2 smoke check.

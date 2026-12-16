@@ -881,6 +881,628 @@ zabbix_export:
       tags:
       - tag: component
         value: export
+    - uuid: 5e2e543cf4ec4163ba0482f61240d668
+      name: Collector execution time
+      type: DEPENDENT
+      key: corelight.collector.execution_ms
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: ms
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.execution_ms
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: c4dfec81a27a4ed2a2d788d313391d93
+      name: Collector diagnostics
+      type: DEPENDENT
+      key: corelight.collector.diagnostics
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Fixed source.stream.reason codes and counts from this poll. No log content or paths.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.diagnostics
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: bca35e3dfd0340ee849428fed3653704
+      name: Zeek worker observation state
+      type: DEPENDENT
+      key: corelight.source.zeek.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 20a4f8e66092427db428a7f9f142c75a
+      name: Zeek worker latest event time
+      type: DEPENDENT
+      key: corelight.source.zeek.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 580eac71c88140d6a5c5a23ef0fc1fe4
+      name: Zeek worker latest event location
+      type: DEPENDENT
+      key: corelight.source.zeek.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: cfdf44c3056c4ba0b6d7cd214d863a1f
+      name: Zeek worker archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.zeek.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: d8036ad58b0e45d19ddbbe6b64b0f844
+      name: Zeek worker delayed statistics snapshot
+      type: DEPENDENT
+      key: corelight.delayed.zeek
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Numeric statistics with original source event timestamp. The Zabbix history clock records ingestion.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.historical.zeek
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 1d5e1cfdf0cc451482dd3e30f002eeeb
+      name: Overall loss observation state
+      type: DEPENDENT
+      key: corelight.source.loss.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: d01cf9f4b09d422eacc1b39a3826b9fb
+      name: Overall loss latest event time
+      type: DEPENDENT
+      key: corelight.source.loss.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: c394cca12c224c51bb8267e2b986c986
+      name: Overall loss latest event location
+      type: DEPENDENT
+      key: corelight.source.loss.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 6999b6e50387424eb92a45984924b52c
+      name: Overall loss archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.loss.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 06712fbd557e44fb93d3b041dad43406
+      name: Overall loss delayed statistics snapshot
+      type: DEPENDENT
+      key: corelight.delayed.loss
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Numeric statistics with original source event timestamp. The Zabbix history clock records ingestion.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.historical.loss
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 0c0189e91d684fbc844fa3f4d8744629
+      name: Peer loss observation state
+      type: DEPENDENT
+      key: corelight.source.peer_loss.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 47a2b5c317d349b197d9d0c88cc0df9c
+      name: Peer loss latest event time
+      type: DEPENDENT
+      key: corelight.source.peer_loss.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: d1854007c63343a2b4a14fe5afa23901
+      name: Peer loss latest event location
+      type: DEPENDENT
+      key: corelight.source.peer_loss.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 037570c6ca2b43aa8e349143ddc63f68
+      name: Peer loss archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.peer_loss.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 137dff614e1843c996d6c44d6252289e
+      name: Peer loss delayed statistics snapshot
+      type: DEPENDENT
+      key: corelight.delayed.peer_loss
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Numeric statistics with original source event timestamp. The Zabbix history clock records ingestion.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.historical.peer_loss
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 686cdfe2107a4576b1e195c8440667b8
+      name: Suricata observation state
+      type: DEPENDENT
+      key: corelight.source.suricata.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: b9217d1b2f3041e0b2f694e8871712d4
+      name: Suricata latest event time
+      type: DEPENDENT
+      key: corelight.source.suricata.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: a9ffe478008d4ce3988bd79cc75d41b0
+      name: Suricata latest event location
+      type: DEPENDENT
+      key: corelight.source.suricata.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 32ec4a7362e04078a90f957234d97965
+      name: Suricata archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.suricata.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 48cdb1f9684f42cda7d23b25952f0f9c
+      name: Suricata delayed statistics snapshot
+      type: DEPENDENT
+      key: corelight.delayed.suricata
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Numeric statistics with original source event timestamp. The Zabbix history clock records ingestion.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.historical.suricata
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 62df6f2f12c44b72a67e86500d919819
+      name: Suricata to Zeek bridge observation state
+      type: DEPENDENT
+      key: corelight.source.bridge.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 190b03560a5640d0a9106b063b34c966
+      name: Suricata to Zeek bridge latest event time
+      type: DEPENDENT
+      key: corelight.source.bridge.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: d8a57c7ab3f043058bb4f628a1c7be85
+      name: Suricata to Zeek bridge latest event location
+      type: DEPENDENT
+      key: corelight.source.bridge.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 72dd1307d6544104a329d74a62f2c046
+      name: Suricata to Zeek bridge archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.bridge.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 71ae59aab3a54c00bdb689f4a4d76c7b
+      name: Suricata to Zeek bridge delayed statistics snapshot
+      type: DEPENDENT
+      key: corelight.delayed.bridge
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: TEXT
+      description: Numeric statistics with original source event timestamp. The Zabbix history clock records ingestion.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.historical.bridge
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 4a74195e4b504acd8e26e079a1408b7a
+      name: Zeek reporter observation state
+      type: DEPENDENT
+      key: corelight.source.reporter.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight source state
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: a81237f01edf41299dd1c5421104a9f0
+      name: Zeek reporter latest event time
+      type: DEPENDENT
+      key: corelight.source.reporter.event_at
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.event_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 5f9dcc47cd804a4d93019906536c4251
+      name: Zeek reporter latest event location
+      type: DEPENDENT
+      key: corelight.source.reporter.location
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      valuemap:
+        name: Corelight observation location
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.location
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 3ae4218fe26d4fc5b7e823d308bd0853
+      name: Zeek reporter archive publication delay estimate
+      type: DEPENDENT
+      key: corelight.source.reporter.publication_delay_s
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: UNSIGNED
+      units: s
+      description: Archive modification time minus source event time where both clocks are coherent.
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.publication_delay_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
     macros:
     - macro: '{$CORELIGHT.POLL}'
       value: 1m
@@ -1226,28 +1848,298 @@ zabbix_export:
             value:
               host: CyberCon Corelight Software Sensor by Zabbix Agent 2
               key: corelight.export.last_received[humio]
+      - name: Collection
+        widgets:
+        - type: item
+          name: Zeek worker state
+          x: '0'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.zeek.state
+        - type: item
+          name: Zeek worker event
+          x: '0'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.zeek.event_at
+        - type: item
+          name: Zeek worker archive delay
+          x: '0'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.zeek.publication_delay_s
+        - type: item
+          name: Overall loss state
+          x: '12'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.loss.state
+        - type: item
+          name: Overall loss event
+          x: '12'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.loss.event_at
+        - type: item
+          name: Overall loss archive delay
+          x: '12'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.loss.publication_delay_s
+        - type: item
+          name: Peer loss state
+          x: '24'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.peer_loss.state
+        - type: item
+          name: Peer loss event
+          x: '24'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.peer_loss.event_at
+        - type: item
+          name: Peer loss archive delay
+          x: '24'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.peer_loss.publication_delay_s
+        - type: item
+          name: Suricata state
+          x: '36'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.suricata.state
+        - type: item
+          name: Suricata event
+          x: '36'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.suricata.event_at
+        - type: item
+          name: Suricata archive delay
+          x: '36'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.suricata.publication_delay_s
+        - type: item
+          name: Suricata to Zeek bridge state
+          x: '48'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.bridge.state
+        - type: item
+          name: Suricata to Zeek bridge event
+          x: '48'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.bridge.event_at
+        - type: item
+          name: Suricata to Zeek bridge archive delay
+          x: '48'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.bridge.publication_delay_s
+        - type: item
+          name: Zeek reporter state
+          x: '60'
+          y: '0'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.reporter.state
+        - type: item
+          name: Zeek reporter event
+          x: '60'
+          y: '2'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.reporter.event_at
+        - type: item
+          name: Zeek reporter archive delay
+          x: '60'
+          y: '4'
+          width: '12'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.source.reporter.publication_delay_s
+        - type: item
+          name: Collector execution time
+          x: '0'
+          y: '6'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.collector.execution_ms
+        - type: item
+          name: Collector diagnostics
+          x: '18'
+          y: '6'
+          width: '54'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.collector.diagnostics
+    valuemaps:
+    - uuid: f704be7506ae4c7ab4ec88238c995da1
+      name: Corelight source state
+      mappings:
+      - value: '0'
+        newvalue: Missing
+      - value: '1'
+        newvalue: Fresh
+      - value: '2'
+        newvalue: Delayed
+      - value: '3'
+        newvalue: Conflicting
+      - value: '4'
+        newvalue: Inspection incomplete
+    - uuid: 03b78e80f1184177862afd61c3c2af55
+      name: Corelight observation location
+      mappings:
+      - value: '1'
+        newvalue: Current gzip
+      - value: '2'
+        newvalue: Current plain
+      - value: '3'
+        newvalue: Daily archive
+      - value: '4'
+        newvalue: Flat archive
   triggers:
   - uuid: 16a11681ddba476a8bd3c3c1a7a35a66
     expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=1
     name: 'Corelight: Statistics collector is missing'
     priority: AVERAGE
   - uuid: 99dcfea7798a40a89a6b292b5026c8b8
-    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s,{$CORELIGHT.NODATA})=1
-      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s)>{$CORELIGHT.ZEEK.MAX.AGE.S})
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
-    name: 'Corelight: Zeek worker telemetry is absent or stale'
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=2 or (last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=1 and last(/CyberCon Corelight Software
+      Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s)>{$CORELIGHT.ZEEK.MAX.AGE.S}))
+    name: 'Corelight: Zeek worker statistics are delayed'
     priority: WARNING
   - uuid: 485725e8a7b34569bdf7b055f6c8cd44
-    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_sample_age_s,{$CORELIGHT.NODATA})=1
-      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_sample_age_s)>{$CORELIGHT.LOSS.MAX.AGE.S})
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
-    name: 'Corelight: Overall capture loss telemetry is absent or stale'
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=2 or (last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=1 and last(/CyberCon Corelight Software
+      Sensor by Zabbix Agent 2/corelight.loss_sample_age_s)>{$CORELIGHT.LOSS.MAX.AGE.S}))
+    name: 'Corelight: Overall capture loss statistics are delayed'
     priority: WARNING
   - uuid: b4f9cd07344e4ede851bd3f6aa3e6656
-    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=1
-      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)>{$CORELIGHT.SURICATA.MAX.AGE.S})
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
-    name: 'Corelight: Suricata telemetry is absent or stale'
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=2 or (last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1 and last(/CyberCon Corelight
+      Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)>{$CORELIGHT.SURICATA.MAX.AGE.S}))
+    name: 'Corelight: Suricata statistics are delayed'
     priority: WARNING
   - uuid: 2ae1a3f0b39049e58df347fe5c1b6146
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.read_errors)>0 and
@@ -1267,43 +2159,51 @@ zabbix_export:
   - uuid: c86d20e235cc49048e4c4cd666d725b2
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_drop_percent)>{$CORELIGHT.ZEEK.DROP.MAX.PCT}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_drop_percent,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=1
     name: 'Corelight: High Zeek packet drops'
     priority: WARNING
   - uuid: cae0788143534b4abb6db79116efbe0e
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_packet_lag_s)>{$CORELIGHT.LAG.MAX.S}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_packet_lag_s,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=1
     name: 'Corelight: High Zeek packet processing lag'
     priority: WARNING
   - uuid: 0898448c42d146e29c20128ae752be6c
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_percent)>{$CORELIGHT.LOSS.MAX.PCT}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_percent,{$CORELIGHT.NODATA})=0
       and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_acks)>={$CORELIGHT.LOSS.MIN.ACKS}
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=1
     name: 'Corelight: High overall TCP capture loss'
     priority: WARNING
   - uuid: 41fc8193764b4596a42338ca1a5074d7
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent)>{$CORELIGHT.SURICATA.DROP.MAX.PCT}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
     name: 'Corelight: High Suricata AF_PACKET drops'
     priority: WARNING
   - uuid: 7c00c5922e594efbaabf6bfe8bbc4dfc
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s)>{$CORELIGHT.SURICATA.ERROR.MAX.PS}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
     name: 'Corelight: Suricata capture errors'
     priority: WARNING
   - uuid: c0362ae001e4473ba92db1c4964021e4
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s)>{$CORELIGHT.RULES.RELOAD.MAX.S}
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
     name: 'Corelight: Old Suricata detection engine reload'
     priority: WARNING
   - uuid: 6955d5e7b7cd482baa992e48d47480a2
     expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=1
       and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)<=90
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)<=90 and last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
     name: 'Corelight: Suricata rule reload timestamp is absent'
     priority: WARNING
   - uuid: 32d8b46ee8844ec6979ae8b831fa5f0d
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed)>0 and
       nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
     name: 'Corelight: Suricata reported rules that failed to load'
     priority: WARNING
   - uuid: 1ead4b074e474ff49fbcc884bd5a5acc
@@ -1395,6 +2295,39 @@ zabbix_export:
       Software Sensor by Zabbix Agent 2/corelight.export.last_received[humio])>{$CORELIGHT.EXPORT.RECEIVE.MAX.S}
       or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.export.last_received[humio])>now()+30)'
     name: 'Corelight: Humio ingestion confirmation is missing or stale'
+    priority: WARNING
+  - uuid: fef7ee0928ef490fa417fa98a9af2d9f
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=0
+    name: 'Corelight: Zeek worker statistics are missing'
+    priority: WARNING
+  - uuid: 4ad65570c6624cb7aac002f48cd08be3
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=3 or last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=4)
+    name: 'Corelight: Zeek worker statistics are conflicting or inspection is incomplete'
+    priority: WARNING
+  - uuid: e01bf88de3fd4ea8bf6cb9ebfeee077d
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=0
+    name: 'Corelight: Overall capture loss statistics are missing'
+    priority: WARNING
+  - uuid: a85787106d31435c931efe503789c723
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=3 or last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=4)
+    name: 'Corelight: Overall capture loss statistics are conflicting or inspection is incomplete'
+    priority: WARNING
+  - uuid: b9d606e585e24b85acd3eb38c091500a
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=0
+    name: 'Corelight: Suricata statistics are missing'
+    priority: WARNING
+  - uuid: 91d9e04c3fd14a9aaa9db01e2bf1bd94
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
+      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=3 or last(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=4)
+    name: 'Corelight: Suricata statistics are conflicting or inspection is incomplete'
     priority: WARNING
   graphs:
   - uuid: 97c42382a16f4beeb187703f01749cb0
