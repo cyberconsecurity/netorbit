@@ -55,6 +55,28 @@ async def test_zabbix_truncation_is_partial_not_empty() -> None:
     assert snapshot.problems.data == [] and snapshot.problems.status.status == "success"
 
 
+async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log() -> None:
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "101", "host": "synthetic-sensor"}]
+        if method == "item.get":
+            assert "corelight." in params["search"]["key_"]
+            assert params["filter"]["value_type"] == [0, 3]
+            item = {"hostid": "101", "value_type": "0", "lastclock": "1767225600", "state": "0", "units": "%"}
+            return [
+                {**item, "itemid": "51", "key_": "corelight.loss_percent", "lastvalue": "0"},
+                {**item, "itemid": "52", "key_": "corelight.suricata_drop_percent", "lastclock": "0", "lastvalue": "0"},
+                {**item, "itemid": "53", "key_": "corelight.stats", "value_type": "4", "lastvalue": "{}"},
+            ]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), "2026-01-01T00:00:00+00:00")
+    loss, drop = snapshot.items.data
+    assert loss["metric"] == "corelight.loss_percent" and loss["value"] == 0
+    assert loss["sample_at"] == "2026-01-01T00:00:00+00:00" and loss["interface"] is None
+    assert drop["value"] is None and drop["sample_at"] is None
+
+
 async def test_monitoring_matches_without_changing_presence_and_keeps_failed_problems(hass: HomeAssistant, fake_net) -> None:
     _network(fake_net)
     fake_net.interfaces["192.0.2.2"] = InterfaceInventory({12: InterfaceInfo(name="eth12", oper_status=1)}, {1: 12})

@@ -1,0 +1,1467 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+  - uuid: 9651a9d459834730a1c56f0c1ac18a3d
+    name: Templates/CyberCon
+  templates:
+  - uuid: a7f869a363144092b61286c911314c1e
+    template: CyberCon Corelight Software Sensor by Zabbix Agent 2
+    name: CyberCon Corelight Software Sensor by Zabbix Agent 2
+    description: Corelight Software Sensor 1.26 operational monitoring with Agent 2. Use the deployment guide to
+      configure native filesystem history and optional receiver confirmation.
+    groups:
+    - name: Templates/CyberCon
+    items:
+    - uuid: a30cdcd895bc40938990e1851adbb915
+      name: Corelight operational statistics
+      type: ZABBIX_ACTIVE
+      key: corelight.stats
+      delay: '{$CORELIGHT.POLL}'
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      description: One fixed Agent 2 user parameter. Contains numeric operational telemetry only.
+      timeout: 5s
+      tags:
+      - tag: component
+        value: sensor
+    - uuid: 052ca594005149a2924429b1b63546bf
+      name: Zeek worker sample age
+      type: DEPENDENT
+      key: corelight.zeek_sample_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_sample_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 06bfa7174bc74e2cb375df9b7f87d2aa
+      name: Overall capture loss sample age
+      type: DEPENDENT
+      key: corelight.loss_sample_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.loss_sample_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: ae28f1ea4e4741b2892cb9afebf2a447
+      name: Peer capture loss sample age
+      type: DEPENDENT
+      key: corelight.peer_loss_sample_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.peer_loss_sample_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 7621abb306274adcaec0b8f69252188b
+      name: Suricata sample age
+      type: DEPENDENT
+      key: corelight.suricata_sample_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_sample_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 4d14d3d4a4724ea5991f74e2d917870a
+      name: Suricata to Zeek bridge sample age
+      type: DEPENDENT
+      key: corelight.bridge_sample_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.bridge_sample_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: freshness
+    - uuid: 71a42e98bfb749c9aeb15e6621a19ed1
+      name: Zeek packets dropped per interval
+      type: DEPENDENT
+      key: corelight.zeek_drop_packets
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!packets'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_drop_packets
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 7f403ff19d0042938de31d55f0dd0e14
+      name: Zeek link packets per interval
+      type: DEPENDENT
+      key: corelight.zeek_link_packets
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!packets'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_link_packets
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 68ee7f63a467494da1988ade8e2c01c7
+      name: Zeek packets processed per interval
+      type: DEPENDENT
+      key: corelight.zeek_processed_packets
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!packets'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_processed_packets
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 98ac42a2cfdd43679f218083034b24d0
+      name: Zeek packet drop percentage
+      type: DEPENDENT
+      key: corelight.zeek_drop_percent
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_drop_percent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 9977dbc49a7b49e18996f1a60600d7a1
+      name: Zeek packet processing lag
+      type: DEPENDENT
+      key: corelight.zeek_packet_lag_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.zeek_packet_lag_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: ab604e37cd40476991f7631d0592ea6d
+      name: Corelight overall TCP capture loss
+      type: DEPENDENT
+      key: corelight.loss_percent
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.loss_percent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 1fc95258c9574d4393c49590af280779
+      name: Corelight overall TCP ACKs per interval
+      type: DEPENDENT
+      key: corelight.loss_acks
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!ACKs'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.loss_acks
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 7ddcc8b7dc3c4ab3841d3dc07d8d127f
+      name: Corelight overall TCP gaps per interval
+      type: DEPENDENT
+      key: corelight.loss_gaps
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!gaps'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.loss_gaps
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 9483d2a587e04e67bf3d6b3d426a4e99
+      name: Zeek worker TCP capture loss
+      type: DEPENDENT
+      key: corelight.peer_loss_percent
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.peer_loss_percent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: be1a77208737445ab624de22cb63bcb7
+      name: Zeek worker TCP ACKs per interval
+      type: DEPENDENT
+      key: corelight.peer_loss_acks
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!ACKs'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.peer_loss_acks
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: edf33aaefa7c495f9d0557db9707ae75
+      name: Zeek worker TCP gaps per interval
+      type: DEPENDENT
+      key: corelight.peer_loss_gaps
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!gaps'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.peer_loss_gaps
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 434f1f0422384f89b3e8f296fc0849b6
+      name: Suricata kernel packets per second
+      type: DEPENDENT
+      key: corelight.suricata_packets_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '!pps'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_packets_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 9664def229074320b79abfe91d1560ec
+      name: Suricata kernel drops per second
+      type: DEPENDENT
+      key: corelight.suricata_drops_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '!pps'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_drops_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: fac5df59f5424f03b3ca7753524a1c4b
+      name: Suricata capture errors per second
+      type: DEPENDENT
+      key: corelight.suricata_errors_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '!errors/s'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_errors_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 9ad6017fd0e948c292cb4c1b0590784c
+      name: Suricata AF_PACKET drop percentage
+      type: DEPENDENT
+      key: corelight.suricata_drop_percent
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_drop_percent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 2f0ba8a6035249c4a44a726cda6a9c66
+      name: Suricata process uptime
+      type: DEPENDENT
+      key: corelight.suricata_uptime_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: uptime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_uptime_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: service
+    - uuid: 435a9b2b69e84e608f25ebbc5f875222
+      name: Suricata oldest detection engine reload age
+      type: DEPENDENT
+      key: corelight.suricata_rules_reload_age_s
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: s
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_rules_reload_age_s
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: rules
+    - uuid: 3f739121b7224f299de09099206e441e
+      name: Suricata rules loaded across engines
+      type: DEPENDENT
+      key: corelight.suricata_rules_loaded
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!rules'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_rules_loaded
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: rules
+    - uuid: 7571e27dad3445febea9e1f3cfe265ae
+      name: Suricata rules failed across engines
+      type: DEPENDENT
+      key: corelight.suricata_rules_failed
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!rules'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_rules_failed
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: rules
+    - uuid: 88158fc9c8314c3db89ba5094efeb3f4
+      name: Suricata rules skipped across engines
+      type: DEPENDENT
+      key: corelight.suricata_rules_skipped
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!rules'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.suricata_rules_skipped
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: rules
+    - uuid: 00b0003a487b48ff9024323671ac39b4
+      name: Suricata to Zeek bridge alerts per interval
+      type: DEPENDENT
+      key: corelight.bridge_alerts
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!alerts'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.bridge_alerts
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: bridge
+    - uuid: ae8ca4cf4cfb41d78dd93c2020296f21
+      name: Suricata to Zeek bridge unmatched alerts
+      type: DEPENDENT
+      key: corelight.bridge_unmatched_percent
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '%'
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.bridge_unmatched_percent
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: bridge
+    - uuid: 3816f35a62f841d89d73223ac0add0f1
+      name: Zeek reporter last export error time
+      type: DEPENDENT
+      key: corelight.export_error_at
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.export_error_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 9a44885c53c648219825baaf89e7a25e
+      name: Collector read errors
+      type: DEPENDENT
+      key: corelight.collector.read_errors
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.quality.read_errors
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 0a4c7bdc79c540f783a7b2afc6192b87
+      name: Collector read limit hits
+      type: DEPENDENT
+      key: corelight.collector.limits
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.quality.limits
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: f37f6082f4184348b144d73c44529c0a
+      name: Collector invalid rows
+      type: DEPENDENT
+      key: corelight.collector.invalid_rows
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.quality.invalid_rows
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 6be1994305e74ccbb11ebb0e982d798c
+      name: Collector conflicting observations
+      type: DEPENDENT
+      key: corelight.collector.conflicts
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.quality.conflicts
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: d6ed24777a2b424685f1f0160a4c9d8b
+      name: Capture interface transmitted packets per second
+      type: ZABBIX_ACTIVE
+      key: net.if.out[{$CORELIGHT.CAPTURE.IF},packets]
+      delay: 1m
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: '!pps'
+      preprocessing:
+      - type: CHANGE_PER_SECOND
+        parameters:
+        - ''
+      tags:
+      - tag: component
+        value: capture
+    - uuid: 251ddb96738845e0bffa8ec648a8180b
+      name: Corelight systemd active state
+      type: ZABBIX_ACTIVE
+      key: systemd.unit.info[{$CORELIGHT.SERVICE},ActiveState]
+      delay: 1m
+      history: '0'
+      trends: '0'
+      value_type: CHAR
+      tags:
+      - tag: component
+        value: service
+    - uuid: c6ec39ff63a64391aaa700f37459b7b6
+      name: Corelight service active
+      type: DEPENDENT
+      key: corelight.service.active
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: systemd.unit.info[{$CORELIGHT.SERVICE},ActiveState]
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - 'if (value === "active" || value === "reloading") return 1;
+
+          if (/^(inactive|failed|activating|deactivating|maintenance|refreshing)$/.test(value)) return 0;
+
+          throw "Unknown systemd state";'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: service
+    - uuid: 19df099b70524244b1f952e3f22c070b
+      name: Zeek process count
+      type: ZABBIX_ACTIVE
+      key: proc.num[{$CORELIGHT.ZEEK.PROC}]
+      delay: 1m
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!processes'
+      tags:
+      - tag: component
+        value: service
+    - uuid: e09fea64450e437791cd65c60497ccb6
+      name: Suricata process count
+      type: ZABBIX_ACTIVE
+      key: proc.num[{$CORELIGHT.SURICATA.PROC}]
+      delay: 1m
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: '!processes'
+      tags:
+      - tag: component
+        value: service
+    - uuid: 8846cd62bf20438f835f8490453289c3
+      name: Pi thermal zone reading
+      type: ZABBIX_ACTIVE
+      key: vfs.file.contents[{$CORELIGHT.TEMPERATURE.PATH}]
+      delay: 1m
+      history: '0'
+      trends: '0'
+      value_type: TEXT
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: d5a4c770169541ac8bf6c99b9a5d1f07
+      name: Pi CPU temperature
+      type: DEPENDENT
+      key: corelight.pi.temperature
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: °C
+      master_item:
+        key: vfs.file.contents[{$CORELIGHT.TEMPERATURE.PATH}]
+      preprocessing:
+      - type: MATCHES_REGEX
+        parameters:
+        - ^-?[0-9]{1,6}$
+        error_handler: DISCARD_VALUE
+      - type: MULTIPLIER
+        parameters:
+        - '0.001'
+      - type: IN_RANGE
+        parameters:
+        - '-40'
+        - '125'
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: 70deb621cc1c48dc86ae44665c8e6ead
+      name: Pi firmware throttling flags
+      type: DEPENDENT
+      key: corelight.pi_throttled_flags
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.pi_throttled_flags
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: c2123acb43a54124963062d300366204
+      name: Pi firmware throttling currently active
+      type: DEPENDENT
+      key: corelight.pi_throttle_now
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.pi_throttle_now
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: 3dfd2c5caf8f41fab47f8d54013c1987
+      name: Pi firmware throttling recorded since boot
+      type: DEPENDENT
+      key: corelight.pi_throttle_since_boot
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.pi_throttle_since_boot
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: 320e4c6ceb3743f58bd1fa08a25e8924
+      name: Pi firmware undervoltage currently active
+      type: DEPENDENT
+      key: corelight.pi_undervoltage_now
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.metrics.pi_undervoltage_now
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: thermal
+    - uuid: 91c54760af89420dbabc02409b470800
+      name: Suricata deployed rules artifact modification time
+      type: ZABBIX_ACTIVE
+      key: vfs.file.time[{$CORELIGHT.RULES.FILE},modify]
+      delay: 5m
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      status: DISABLED
+      tags:
+      - tag: component
+        value: rules
+    - uuid: 2c1d0ca3d2fc48c784e09f1232c98740
+      name: Corelight spool filesystem average used space
+      type: CALCULATED
+      key: corelight.storage.used_average
+      delay: 5m
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: B
+      description: Ten-minute average from the native used-space series selected by filesystem tag.
+      params: avg(avg_foreach(//vfs.fs.dependent.size[*,used]?[tag="filesystem:{$CORELIGHT.STORAGE.MOUNT}"],10m))
+      tags:
+      - tag: component
+        value: storage
+    - uuid: fbb3e5629bff4a74aed12f345e5c6ca0
+      name: Corelight spool filesystem used-space growth over one hour
+      type: CALCULATED
+      key: corelight.storage.growth
+      delay: 5m
+      history: 7d
+      trends: 90d
+      value_type: FLOAT
+      units: B
+      description: Signed change in smoothed native used-space data one hour apart.
+      params: avg(//corelight.storage.used_average,15m)-avg(//corelight.storage.used_average,15m:now-1h)
+      tags:
+      - tag: component
+        value: storage
+    - uuid: 69552e4ff35f4907aacbdfd7bc54dd2b
+      name: UTMStack last confirmed ingestion
+      type: TRAP
+      key: corelight.export.last_received[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    - uuid: 1f5927df48be4d339df435db46bec86b
+      name: Humio last confirmed ingestion
+      type: TRAP
+      key: corelight.export.last_received[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      units: unixtime
+      allowed_hosts: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      status: DISABLED
+      tags:
+      - tag: component
+        value: export
+    macros:
+    - macro: '{$CORELIGHT.POLL}'
+      value: 1m
+      description: Collector polling interval. Adjust freshness and no-data windows together.
+    - macro: '{$CORELIGHT.NODATA}'
+      value: 5m
+      description: Zabbix no-data window for regular collector and native items.
+    - macro: '{$CORELIGHT.CAPTURE.IF}'
+      value: eth0
+      description: Dedicated capture interface. Set the Agent 2 transport on the management interface.
+    - macro: '{$CORELIGHT.SERVICE}'
+      value: corelight.service
+      description: Confirm and set the actual sensor systemd unit before linking.
+    - macro: '{$CORELIGHT.ZEEK.PROC}'
+      value: zeek
+      description: Exact Linux process name. Confirm as seen by Agent 2.
+    - macro: '{$CORELIGHT.SURICATA.PROC}'
+      value: suricata
+      description: Exact Linux process name. Confirm as seen by Agent 2.
+    - macro: '{$CORELIGHT.TEMPERATURE.PATH}'
+      value: /sys/class/thermal/thermal_zone0/temp
+      description: Confirm the CPU temperature sysfs file in millidegrees Celsius.
+    - macro: '{$CORELIGHT.PI.THROTTLE.REQUIRED}'
+      value: '0'
+      description: Set to 1 after enabling and verifying the firmware check.
+    - macro: '{$CORELIGHT.STORAGE.MOUNT}'
+      value: /
+      description: Mount containing the Corelight spool. Use its exact native discovery mount name.
+    - macro: '{$CORELIGHT.STORAGE.REQUIRED}'
+      value: '0'
+      description: Set to 1 after native filesystem history is available.
+    - macro: '{$CORELIGHT.EXPORT.REPORTER.ALERT}'
+      value: '1'
+      description: Alert on matching Zeek reporter errors. Set to 0 to suppress.
+    - macro: '{$CORELIGHT.TX.MAX.PPS}'
+      value: '0'
+      description: Maximum permitted transmitted packet rate on the capture interface.
+    - macro: '{$CORELIGHT.TEMPERATURE.MAX.C}'
+      value: '80'
+      description: Maximum CPU temperature in Celsius.
+    - macro: '{$CORELIGHT.LAG.MAX.S}'
+      value: '1'
+      description: Maximum Zeek packet timestamp lag in seconds.
+    - macro: '{$CORELIGHT.LOSS.MAX.PCT}'
+      value: '1'
+      description: Overall TCP capture loss warning threshold in percent.
+    - macro: '{$CORELIGHT.LOSS.MIN.ACKS}'
+      value: '100'
+      description: Minimum ACKs in the reported window for a loss warning.
+    - macro: '{$CORELIGHT.ZEEK.DROP.MAX.PCT}'
+      value: '0.5'
+      description: Zeek interval drop warning threshold in percent.
+    - macro: '{$CORELIGHT.SURICATA.DROP.MAX.PCT}'
+      value: '0.5'
+      description: Suricata AF_PACKET drop warning threshold in percent.
+    - macro: '{$CORELIGHT.RULES.RELOAD.MAX.S}'
+      value: '604800'
+      description: Maximum age of the oldest loaded engine reload timestamp in seconds.
+    - macro: '{$CORELIGHT.RULES.FILE.MAX.S}'
+      value: '604800'
+      description: Maximum rules artifact mtime age in seconds, when enabled.
+    - macro: '{$CORELIGHT.RULES.FILE.REQUIRED}'
+      value: '0'
+      description: Set to 1 after setting the rules artifact path and enabling the item.
+    - macro: '{$CORELIGHT.RULES.FILE}'
+      value: /var/lib/suricata/rules/suricata.rules
+      description: Set to the verified deployed rules artifact before enabling its optional item.
+    - macro: '{$CORELIGHT.STORAGE.GROWTH.MAX.B}'
+      value: '1073741824'
+      description: Warn when used space grows by more than this many bytes over one hour.
+    - macro: '{$CORELIGHT.EXPORT.ERROR.WINDOW.S}'
+      value: '900'
+      description: Seconds to alert after a matching reporter error. Set at or below 1800.
+    - macro: '{$CORELIGHT.EXPORT.RECEIVE.MAX.S}'
+      value: '900'
+      description: Max seconds since the receiver last confirmed ingestion.
+    - macro: '{$CORELIGHT.EXPORT.NODATA}'
+      value: 15m
+      description: Receiver heartbeat no-data window.
+    - macro: '{$CORELIGHT.ZEEK.MAX.AGE.S}'
+      value: '720'
+      description: Alert age in seconds for Zeek worker. Collector suppression limits are documented separately.
+    - macro: '{$CORELIGHT.LOSS.MAX.AGE.S}'
+      value: '300'
+      description: Alert age in seconds for Overall capture loss. Collector suppression limits are documented separately.
+    - macro: '{$CORELIGHT.SURICATA.MAX.AGE.S}'
+      value: '90'
+      description: Alert age in seconds for Suricata. Collector suppression limits are documented separately.
+    - macro: '{$CORELIGHT.SURICATA.ERROR.MAX.PS}'
+      value: '0'
+      description: Maximum Suricata capture errors per second.
+    - macro: '{$CORELIGHT.EXPORT.UTMSTACK.REQUIRED}'
+      value: '0'
+      description: Set to 1 once receiver-side confirmation is configured and verified.
+    - macro: '{$CORELIGHT.EXPORT.UTMSTACK.SENDERS}'
+      value: 127.0.0.1
+      description: Restrict to the receiver probe sender IP or network.
+    - macro: '{$CORELIGHT.EXPORT.HUMIO.REQUIRED}'
+      value: '0'
+      description: Set to 1 once receiver-side confirmation is configured and verified.
+    - macro: '{$CORELIGHT.EXPORT.HUMIO.SENDERS}'
+      value: 127.0.0.1
+      description: Restrict to the receiver probe sender IP or network.
+    dashboards:
+    - uuid: 53e76040dc9e4d3eb70a3a7bc2554dab
+      name: Corelight Sensor
+      pages:
+      - name: Capture
+        widgets:
+        - type: graph
+          name: 'Corelight: TCP capture loss and packet drops'
+          x: '0'
+          y: '0'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: TCP capture loss and packet drops'
+        - type: graph
+          name: 'Corelight: Zeek processing lag'
+          x: '36'
+          y: '0'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: Zeek processing lag'
+        - type: graph
+          name: 'Corelight: Suricata capture rates'
+          x: '0'
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: Suricata capture rates'
+        - type: graph
+          name: 'Corelight: Capture interface TX'
+          x: '36'
+          y: '5'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: Capture interface TX'
+        - type: item
+          name: Zeek sample age
+          x: '0'
+          y: '10'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.zeek_sample_age_s
+        - type: item
+          name: Loss sample age
+          x: '18'
+          y: '10'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.loss_sample_age_s
+        - type: item
+          name: Suricata sample age
+          x: '36'
+          y: '10'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.suricata_sample_age_s
+        - type: item
+          name: Bridge sample age
+          x: '54'
+          y: '10'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.bridge_sample_age_s
+      - name: Sensor health
+        widgets:
+        - type: graph
+          name: 'Corelight: Pi temperature'
+          x: '0'
+          y: '0'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: Pi temperature'
+        - type: graph
+          name: 'Corelight: Spool filesystem growth'
+          x: '36'
+          y: '0'
+          width: '36'
+          height: '5'
+          fields:
+          - type: INTEGER
+            name: source_type
+            value: '0'
+          - type: GRAPH
+            name: graphid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              name: 'Corelight: Spool filesystem growth'
+        - type: item
+          name: Systemd active
+          x: '0'
+          y: '5'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.service.active
+        - type: item
+          name: Zeek processes
+          x: '18'
+          y: '5'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: proc.num[{$CORELIGHT.ZEEK.PROC}]
+        - type: item
+          name: Suricata processes
+          x: '36'
+          y: '5'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: proc.num[{$CORELIGHT.SURICATA.PROC}]
+        - type: item
+          name: Pi throttling
+          x: '54'
+          y: '5'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.pi_throttle_now
+        - type: item
+          name: Oldest rules reload age
+          x: '0'
+          y: '7'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.suricata_rules_reload_age_s
+        - type: item
+          name: Last exporter error
+          x: '18'
+          y: '7'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.export_error_at
+        - type: item
+          name: UTMStack confirmation
+          x: '36'
+          y: '7'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.export.last_received[utmstack]
+        - type: item
+          name: Humio confirmation
+          x: '54'
+          y: '7'
+          width: '18'
+          height: '2'
+          fields:
+          - type: ITEM
+            name: itemid.0
+            value:
+              host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+              key: corelight.export.last_received[humio]
+  triggers:
+  - uuid: 16a11681ddba476a8bd3c3c1a7a35a66
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Statistics collector is missing'
+    priority: AVERAGE
+  - uuid: 99dcfea7798a40a89a6b292b5026c8b8
+    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s,{$CORELIGHT.NODATA})=1
+      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s)>{$CORELIGHT.ZEEK.MAX.AGE.S})
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Zeek worker telemetry is absent or stale'
+    priority: WARNING
+  - uuid: 485725e8a7b34569bdf7b055f6c8cd44
+    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_sample_age_s,{$CORELIGHT.NODATA})=1
+      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_sample_age_s)>{$CORELIGHT.LOSS.MAX.AGE.S})
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Overall capture loss telemetry is absent or stale'
+    priority: WARNING
+  - uuid: b4f9cd07344e4ede851bd3f6aa3e6656
+    expression: (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=1
+      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)>{$CORELIGHT.SURICATA.MAX.AGE.S})
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.stats,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Suricata telemetry is absent or stale'
+    priority: WARNING
+  - uuid: 2ae1a3f0b39049e58df347fe5c1b6146
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.read_errors)>0 and
+      nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.read_errors,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Collector reports read errors'
+    priority: WARNING
+  - uuid: ef875eb9422140219575067058d1aada
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.limits)>0 and nodata(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.collector.limits,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Collector reports read limit hits'
+    priority: WARNING
+  - uuid: 5a4caf14e46a4662ae32d88c858680a9
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.conflicts)>0 and
+      nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.collector.conflicts,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Collector reports conflicting observations'
+    priority: WARNING
+  - uuid: c86d20e235cc49048e4c4cd666d725b2
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_drop_percent)>{$CORELIGHT.ZEEK.DROP.MAX.PCT}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_drop_percent,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: High Zeek packet drops'
+    priority: WARNING
+  - uuid: cae0788143534b4abb6db79116efbe0e
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_packet_lag_s)>{$CORELIGHT.LAG.MAX.S}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_packet_lag_s,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: High Zeek packet processing lag'
+    priority: WARNING
+  - uuid: 0898448c42d146e29c20128ae752be6c
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_percent)>{$CORELIGHT.LOSS.MAX.PCT}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_percent,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_acks)>={$CORELIGHT.LOSS.MIN.ACKS}
+    name: 'Corelight: High overall TCP capture loss'
+    priority: WARNING
+  - uuid: 41fc8193764b4596a42338ca1a5074d7
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent)>{$CORELIGHT.SURICATA.DROP.MAX.PCT}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: High Suricata AF_PACKET drops'
+    priority: WARNING
+  - uuid: 7c00c5922e594efbaabf6bfe8bbc4dfc
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s)>{$CORELIGHT.SURICATA.ERROR.MAX.PS}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Suricata capture errors'
+    priority: WARNING
+  - uuid: c0362ae001e4473ba92db1c4964021e4
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s)>{$CORELIGHT.RULES.RELOAD.MAX.S}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Old Suricata detection engine reload'
+    priority: WARNING
+  - uuid: 6955d5e7b7cd482baa992e48d47480a2
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=1
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=0
+      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)<=90
+    name: 'Corelight: Suricata rule reload timestamp is absent'
+    priority: WARNING
+  - uuid: 32d8b46ee8844ec6979ae8b831fa5f0d
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed)>0 and
+      nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Suricata reported rules that failed to load'
+    priority: WARNING
+  - uuid: 1ead4b074e474ff49fbcc884bd5a5acc
+    expression: '{$CORELIGHT.EXPORT.REPORTER.ALERT}=1 and now()-last(/CyberCon Corelight Software Sensor by Zabbix
+      Agent 2/corelight.export_error_at)<={$CORELIGHT.EXPORT.ERROR.WINDOW.S}'
+    name: 'Corelight: Zeek reporter logged an export error'
+    priority: WARNING
+    description: Sensor-side evidence of an error. Consult destination receiver telemetry for delivery.
+  - uuid: 87d72723a3774b048df5681e3e180b3f
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/net.if.out[{$CORELIGHT.CAPTURE.IF},packets])>{$CORELIGHT.TX.MAX.PPS}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/net.if.out[{$CORELIGHT.CAPTURE.IF},packets],{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Unexpected capture interface transmission'
+    priority: WARNING
+  - uuid: e005f9ec4cce483b87f76792d1ae532a
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/net.if.out[{$CORELIGHT.CAPTURE.IF},packets],{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Capture interface TX telemetry is absent'
+    priority: WARNING
+  - uuid: b67695567cb343dc934b0aaad3a8dbd1
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active)=0 and nodata(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Sensor systemd unit is inactive'
+    priority: HIGH
+  - uuid: b21ecef89f95403fadbafa051137f661
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Sensor systemd state is absent'
+    priority: WARNING
+  - uuid: 223cd254cf1b46009469c5163ccef9c0
+    expression: (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}])=0
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=0)
+      or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Zeek process is absent or unreadable'
+    priority: AVERAGE
+  - uuid: f505ae7bdf9d464db5bba571afee80af
+    expression: (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}])=0
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=0)
+      or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Suricata process is absent or unreadable'
+    priority: AVERAGE
+  - uuid: f22eae5d6dab4e68bca72cc9a5385d66
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi.temperature)>{$CORELIGHT.TEMPERATURE.MAX.C}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi.temperature,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Pi CPU temperature is high'
+    priority: WARNING
+  - uuid: ed3585bdb44c4f9db3234a20ac0f71db
+    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi.temperature,{$CORELIGHT.NODATA})=1
+    name: 'Corelight: Pi CPU temperature telemetry is absent'
+    priority: WARNING
+  - uuid: 3558efed13594f328f949a15ce0ee155
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi_throttle_now)>0 and nodata(/CyberCon
+      Corelight Software Sensor by Zabbix Agent 2/corelight.pi_throttle_now,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Pi is throttling'
+    priority: WARNING
+  - uuid: 492f48c75eaa47a1b876c602d849a668
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi_undervoltage_now)>0 and
+      nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.pi_undervoltage_now,{$CORELIGHT.NODATA})=0
+    name: 'Corelight: Pi is reporting undervoltage'
+    priority: WARNING
+  - uuid: df6f520ab0564bffa2170efab0041454
+    expression: '{$CORELIGHT.PI.THROTTLE.REQUIRED}=1 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent
+      2/corelight.pi_throttled_flags,{$CORELIGHT.NODATA})=1'
+    name: 'Corelight: Pi firmware throttling telemetry is absent'
+    priority: WARNING
+  - uuid: 2d9a3a556c8a429cbd3fb981bab0975f
+    expression: '{$CORELIGHT.RULES.FILE.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent
+      2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify],20m)=1 or now()-last(/CyberCon Corelight Software Sensor by
+      Zabbix Agent 2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify])>{$CORELIGHT.RULES.FILE.MAX.S})'
+    name: 'Corelight: Old or absent Suricata rules artifact timestamp'
+    priority: WARNING
+  - uuid: 19fe93b71dae42d0a545a03dc24e5ff3
+    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.growth)>{$CORELIGHT.STORAGE.GROWTH.MAX.B}
+      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.storage.growth,20m)=0 and {$CORELIGHT.STORAGE.REQUIRED}=1
+    name: 'Corelight: Spool filesystem is growing quickly'
+    priority: WARNING
+  - uuid: f053272f4dcb402384553d632a7601c9
+    expression: '{$CORELIGHT.STORAGE.REQUIRED}=1 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent
+      2/corelight.storage.growth,20m)=1'
+    name: 'Corelight: Spool filesystem growth telemetry is absent'
+    priority: WARNING
+  - uuid: f30b2f86481d49988476107aab80d75f
+    expression: '{$CORELIGHT.EXPORT.UTMSTACK.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix
+      Agent 2/corelight.export.last_received[utmstack],{$CORELIGHT.EXPORT.NODATA})=1 or now()-last(/CyberCon Corelight
+      Software Sensor by Zabbix Agent 2/corelight.export.last_received[utmstack])>{$CORELIGHT.EXPORT.RECEIVE.MAX.S}
+      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.export.last_received[utmstack])>now()+30)'
+    name: 'Corelight: UTMStack ingestion confirmation is missing or stale'
+    priority: WARNING
+  - uuid: f0e50c83a46e44649e2ee6baf980adfa
+    expression: '{$CORELIGHT.EXPORT.HUMIO.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix
+      Agent 2/corelight.export.last_received[humio],{$CORELIGHT.EXPORT.NODATA})=1 or now()-last(/CyberCon Corelight
+      Software Sensor by Zabbix Agent 2/corelight.export.last_received[humio])>{$CORELIGHT.EXPORT.RECEIVE.MAX.S}
+      or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.export.last_received[humio])>now()+30)'
+    name: 'Corelight: Humio ingestion confirmation is missing or stale'
+    priority: WARNING
+  graphs:
+  - uuid: 97c42382a16f4beeb187703f01749cb0
+    name: 'Corelight: TCP capture loss and packet drops'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.loss_percent
+    - sortorder: '1'
+      color: D32F2F
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.zeek_drop_percent
+    - sortorder: '2'
+      color: 00897B
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.suricata_drop_percent
+  - uuid: 31c3eb7821474e94871d4f36838defa4
+    name: 'Corelight: Zeek processing lag'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.zeek_packet_lag_s
+  - uuid: 2ba0a04fe2c54b7aa9869e7b5ac9b20e
+    name: 'Corelight: Suricata capture rates'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.suricata_packets_s
+    - sortorder: '1'
+      color: D32F2F
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.suricata_drops_s
+    - sortorder: '2'
+      color: 00897B
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.suricata_errors_s
+  - uuid: bd0fd7c3b70c4a86800b4a98579706dd
+    name: 'Corelight: Capture interface TX'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: net.if.out[{$CORELIGHT.CAPTURE.IF},packets]
+  - uuid: f3bd5537a3c9442ca1c58bb7cc0338b0
+    name: 'Corelight: Pi temperature'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.pi.temperature
+  - uuid: 85724a3f324547799a6844b79746d256
+    name: 'Corelight: Spool filesystem growth'
+    graph_items:
+    - sortorder: '0'
+      color: 1976D2
+      item:
+        host: CyberCon Corelight Software Sensor by Zabbix Agent 2
+        key: corelight.storage.growth

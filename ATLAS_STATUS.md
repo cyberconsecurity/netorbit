@@ -51,3 +51,28 @@
 **Lifecycle.** The Atlas uses a separate private Home Assistant store with a four MiB cap. Settings control the retention of cached observations and changes. Restored evidence remains stale until a collector refreshes it. Captured operating rates still need two continuous readings after restart.
 
 **Known limits.** Live acceptance requires authorized reads from representative devices and comparison against verified cabling, including switches with missing MIB columns, aggregate members and multiple peers. The SNMP collector supports the original LLDP-MIB tables. Utilization requires consecutive continuous high-capacity counters and a reported interface speed. The mDNS regression used an isolated loopback port. [LLDP-MIB](https://mibs.librenms.org/mib/LLDP-MIB/) · [IF-MIB](https://www.rfc-editor.org/rfc/rfc2863.html) · [Ethernet-Like MIB](https://www.rfc-editor.org/rfc/rfc3635.html) · [IEEE8023-LAG-MIB](https://mibs.librenms.org/mib/IEEE8023-LAG-MIB/)
+
+## Corelight remediation and live acceptance
+
+The [Corelight Zabbix 8.0 package](monitoring/corelight/README.md) covers sensor-side statistics, native Agent 2 checks, and the filesystem cutover procedure. Raspberry Pi 5 and destination acceptance remain pending an approved change window. Confirm active and rotated log access under the Agent 2 identity, systemd and process identifiers, the capture and management interface roles, Pi telemetry, and preserved filesystem history.
+
+| Outstanding item | Live follow-up |
+| --- | --- |
+| GeoIP database | Confirm an approved database, supported installation source and update cadence. |
+| DNS tunnel detector warning | Resolve the reported warning and confirm the detector runs with the expected inputs. |
+| Scanner redefinition warning | Resolve the duplicate policy definition and confirm clean startup. |
+| Missing whitelist files | Confirm the intended files, ownership and policy loading. |
+| Broker connection errors | Verify the approved peer endpoints and sustained session health. |
+| Threat intelligence feed | Confirm an approved feed and validate successful refreshes. |
+| Suricata rule maintenance | Verify the source, deployed artifact, reload cadence and rule errors. |
+| Capture blind spots | Check TAP copies, directions and coverage against verified test traffic. |
+| Local network classification | Confirm local prefixes and expected classification. |
+| Sensitive payload collection | Review policy scope, access, retention and permitted payload collection. |
+| Storage monitoring failures | Migrate the failing SNMP OIDs and duplicate items using native Agent 2 discovery and verify history on the original item IDs. |
+| Unexpected capture interface TX | Correlate TX rates with verified host-originated traffic on the capture interface. |
+| OT protocol decoding validation | Confirm representative authorized OT traffic is decoded as expected. |
+| Sustained performance and capture-loss validation | Run a representative extended workload and correlate TAP delivery, kernel drops, processing lag and TCP gap estimates. |
+| UTMStack and Humio ingestion validation | Verify both destinations receive this sensor's events independently of sensor-side reporter errors. |
+| Post-upgrade validation | Recheck collection, rotation permissions, ingestion, filesystem history and rate continuity after upgrading. |
+
+**Corelight package validation.** Six synthetic log streams and the template contract passed 16 tests. NetOrbit regression passed with 395 Python tests and 7 skips after isolating mDNS on a loopback port, plus 65 frontend tests. A disposable Zabbix 8.0.0 stack imported and reimported the template, built its six graphs and two dashboard pages, and received active Agent 2 observations. Native discovery and preprocessed filesystem history supplied storage growth with seeded historical data. The smoke test covered exporter receipt push, TX and temperature thresholds, drop and reporter alerts, installation and rollback. Physical capture, Raspberry Pi firmware, the installed systemd unit, long-duration load and receiver integrations still require live acceptance.

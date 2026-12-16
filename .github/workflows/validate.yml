@@ -34,6 +34,7 @@ jobs:
           # Read the manifest as a file: importing the conversation package needs these very requirements.
           pip install $(python -c "import json, pathlib, importlib.util; root = pathlib.Path(importlib.util.find_spec('homeassistant').origin).parent; print(' '.join(json.loads((root / 'components' / 'conversation' / 'manifest.json').read_text())['requirements']))")
       - run: pytest -q
+      - run: python -m unittest discover -s monitoring/corelight
       - uses: actions/setup-node@v7
         with:
           node-version: "22"

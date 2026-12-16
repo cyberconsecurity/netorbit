@@ -1,0 +1,3 @@
+{"ts":"2030-01-01T00:05:00.000000Z","peer":"fixture.worker-1","pkts_proc":1800,"pkts_dropped":19,"pkts_link":1900,"pkt_lag":0.32}
+{"ts":"2030-01-01T00:10:00.000000Z","peer":"fixture.worker-1","pkts_proc":1900,"pkts_dropped":3,"pkts_link":2000,"pkt_lag":0.16}
+{"ts":"2030-01-01T00:10:03.000000Z","peer":"fixture.logger","pkts_proc":0}

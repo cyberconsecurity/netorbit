@@ -1,0 +1,6 @@
+{
+  "active_dir": "/var/corelight/spool/logger",
+  "archive_dir": "/var/corelight/spool/logger",
+  "zeek_peer": null,
+  "read_throttling": false
+}

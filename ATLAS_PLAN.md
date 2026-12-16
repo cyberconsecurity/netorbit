@@ -18,3 +18,11 @@ Develop sequentially on `feature/network-atlas` through release candidate readin
 | 12 · Release candidate | Full Python and frontend regression, synthetic end-to-end coverage across all topology layers, failure/conflict/restart/migration tests, configuration compatibility and rollback checks, security checks, representative performance, and isolated Home Assistant integration and frontend validation. Produce a candidate package, setup instructions, test checklist, rollback procedure and release notes. Record live acceptance needs and security findings. |
 
 The baseline is NetOrbit v2026.11.7 at `cc0028c`. Preserve existing configuration and behavior. Production release publication, deployment and changes to `main` are outside this authorization.
+
+## Corelight monitoring and follow-up
+
+The Zabbix 8.0 sensor package extends Phase 6 with read-only Corelight Software Sensor 1.26.0 monitoring, a bounded local collector, native Agent 2 filesystem cutover, and Atlas metric mappings. Use synthetic data for development. Production deployment and the following sensor remediation remain separately authorized work.
+
+- GeoIP database, DNS tunnel detector warning, scanner redefinition warning, missing whitelist files, Broker connection errors, and threat intelligence feed.
+- Suricata rule maintenance, capture blind spots, local network classification, sensitive payload collection, storage monitoring failures, and unexpected capture interface TX.
+- OT protocol decoding validation, sustained performance and capture-loss validation, UTMStack and Humio ingestion validation, and post-upgrade validation.

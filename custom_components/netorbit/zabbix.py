@@ -27,7 +27,7 @@ MAX_HOSTS = 512
 MAX_PROBLEMS = 256
 MAX_ITEMS = 2048
 _API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get"})
-_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "vm.memory.size")
+_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "vm.memory.size", "corelight.")
 _INTERFACE_INDEX = re.compile(r"^if[A-Za-z]+\.([0-9]{1,10})$")
 
 
@@ -153,7 +153,7 @@ def _problem(raw: dict) -> dict[str, Any] | None:
 def _metric(raw: dict) -> dict[str, Any] | None:
     host, item = zabbix_id(raw.get("hostid")), zabbix_id(raw.get("itemid"))
     key = _text(raw.get("key_"))
-    if not host or not item or not key or not key.startswith(_METRIC_PREFIXES):
+    if not host or not item or not key or key == "corelight.stats" or not key.startswith(_METRIC_PREFIXES):
         return None
     name, _, parameter = key.partition("[")
     interface = parameter.split(",", 1)[0].removesuffix("]").strip('"') if name.startswith("net.if.") else None

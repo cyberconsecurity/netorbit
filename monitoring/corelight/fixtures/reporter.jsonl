@@ -1,0 +1,2 @@
+{"ts":"2030-01-01T00:09:00.000000Z","level":"Reporter::ERROR","message":"Synthetic export diagnostic containing a private-looking marker: sentinel-example.invalid"}
+{"ts":"2030-01-01T00:10:25.000000Z","level":"Reporter::WARNING","message":"Synthetic unrelated warning"}
