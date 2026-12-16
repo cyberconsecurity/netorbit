@@ -159,9 +159,31 @@ For cable endpoints, use a NetOrbit device key or a unique inventory identifier.
 
 ### Zabbix monitoring
 
-Open **Zabbix monitoring** in NetOrbit options. Use your Zabbix web interface's HTTPS address, including its installation path when applicable. Grant a dedicated token read access to the intended host groups and the `host.get`, `problem.get`, `trigger.get` and `item.get` methods.
+Open **Zabbix monitoring** in NetOrbit options. Use your Zabbix web interface's HTTPS address, including its installation path when applicable. Grant a dedicated token read access to the intended host groups and the read methods listed under [Zabbix role for NetOrbit](#zabbix-role-for-netorbit).
 
 NetOrbit correlates configured Zabbix addresses, DNS names and inventory MACs against discovered devices. To confirm an identity explicitly, set a device's **Zabbix host ID** field to its numeric host ID. The polling interval sets a minimum time between reads. Reads run on the next Home Assistant update after that interval.
+
+#### Zabbix role for NetOrbit
+
+When Performance names a Zabbix method that the role does not allow, a Zabbix administrator can fix it without giving NetOrbit write access:
+
+1. In **Users → User roles**, create a role of type **User**. Turn off every UI and action option it does not need.
+2. Keep **Access to API** on. Set **API methods** to **Allow list** and add `host.get`, `problem.get`, `item.get`, `trigger.get`, `history.get`, `event.get` and `map.get`.
+3. In **Users → User groups**, create a group with **Read** permission on only the host groups NetOrbit should show.
+4. Create one user with that role and group, then create an API token for it with an expiry date.
+5. Maps are private by default. Share each map that Atlas should link to with the group, as read-only.
+
+Without `history.get`, current values still work but trends do not. Without `event.get`, recent recoveries and Zabbix-tagged detections that have cleared are missing. Without `map.get`, only the map links are missing. NetOrbit reports each of these separately and keeps the other reads running.
+
+Performance lists monitored hosts it could not place, with the reason. Choose a device there to save its **Zabbix host ID**. If Zabbix and the device use different port names, set the device's **Zabbix interfaces** field, for example `ens18 = port1, ens19 = port2`.
+
+### UTMStack security alerts
+
+Open **UTMStack security alerts** in NetOrbit options. It supports UTMStack 12 over verified HTTPS. Enter the address without a path, and an API key belonging to a user whose only permission is `loganalyzer.read`. A private CA or exact server certificate works the same way as for Zabbix.
+
+NetOrbit makes one kind of request: a [documented alert search](https://docs.utmstack.com/api-documentation/api-documentation/alerts-api) for the newest 100 alerts of the last 24 hours. It never changes an alert. Raw events and usernames are not kept.
+
+Security shows only detections: UTMStack alerts, and Zabbix problems tagged as a threat, intrusion or malware. Other Zabbix problems stay in Performance, and ad blocking is not shown as a threat. "No active security detections" means no connected source reported one. It is not proof that the network is safe.
 
 ### Trace a candidate path
 

@@ -113,3 +113,28 @@ The focused package suite passed 35 tests and 3 subtests. The Raspberry Pi servi
 The consolidated regression passed 398 Python tests with 7 skips, 35 Corelight package tests with 3 subtests, and 65 frontend tests. The Python run isolated the existing mDNS test on a loopback port. Isolated Zabbix 8.0.0 imported and reimported the final template, accepted active Agent 2 samples and dependent observations, and ran the original hardcoded-root formula and the RC5 calculation. An independent check matched 100 calculated growth values to the stored history windows. Initial growth stayed unready without the required history. Reimport and rollback retained the original item IDs, measurements and host settings. The isolated HTTPS receiver fixtures exercised fresh and delayed indexed results and authenticated PSK sender delivery to actual Zabbix trapper items. The package install, upgrade, restore and reinstall procedures passed under an isolated Agent 2 identity.
 
 Chromium and WebKit passed the isolated Home Assistant 2026.2.3 browser acceptance for the Virtual, Physical, TAP, Performance and Security interactions, including search, pagination, synchronized relationships and saved placements. Home Assistant upgraded from RC4.post1 to RC5, rolled back, and reinstalled RC5 while retaining the entity identity, manual placement and configured private HTTPS trust. The [RC5 installation guide](docs/ATLAS_RC5.md) describes the packages staged under `/tmp/netorbit-atlas-2026.12.0rc5/`. Production verification remains open for the installed receivers, Pi, switch and TAP data, and deployment approval.
+
+## Network Atlas 2026.12.0rc6
+
+State: candidate for live acceptance. Not accepted for production. Everything below was tested with synthetic data in isolated environments.
+
+| Area | Result in RC6 | Still to confirm live |
+| --- | --- | --- |
+| DEF-003, DEF-006 | Identities are reconciled once and shared by every view. Ambiguous matches stay unresolved and say why. | Garland management device, FortiGate port names, IoT switch identity. |
+| DEF-007, DEF-009, DEF-012 | TAP shows inline pairs, each copied direction, capture cables, multiple destinations, and unused or uncabled outputs. | Copies, directions and outputs against the verified TAP records. |
+| DEF-010 | Virtual lanes run from physical NIC to bridge to guest NIC, with explicit membership. | Physical bridge uplinks on the installed hosts. |
+| DEF-026 | CA and exact-certificate trust is unchanged, and also covers UTMStack. | The installed certificates. |
+| UniFi | Health and cache are kept per config entry. | The healthy entry beside the offline one. |
+| Zabbix | Failures name the method. Unmatched hosts can be mapped in the card. | Role changes by a Zabbix administrator. |
+| Security | Detections are separate from control health. The UTMStack provider follows the published API contract. | A real UTMStack 12 server. No live response has been read. |
+| CL-035 to CL-039 | No collector or template change. No defect was demonstrated. | The earlier acceptance items remain open. |
+
+Validation:
+
+- Python: 412 passed, 7 skipped. Six skips are screenshot helpers that only run on request, and one needs Home Assistant 2026.10 or later.
+- Card: 71 passed. Dense synthetic checks of all eight views and the existing Overview interactions passed in Chromium and WebKit.
+- Home Assistant 2026.2.3, isolated: setup, all collectors over private HTTPS trust, and the Atlas views passed in Chromium and WebKit with no NetOrbit errors in the log.
+- RC5 to RC6 upgrade, rollback to RC5 and reinstall kept entity registry IDs, options, manual placement, dashboard and trust file.
+- Disposable Zabbix 8.0.0: a full role read every method. A restricted role failed only the methods it lacked.
+
+The [RC6 guide](docs/ATLAS_RC6.md) has installation, rollback and the live acceptance steps. The Communications layer is reserved for later work.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.0rc6
+
+- Redesign the Physical, Virtual, TAP/Monitoring, Wireless and Performance views around shared device identities, with named ports, readable routing and one line per link. Uncertain identities are labeled instead of guessed.
+- Keep each UniFi config entry separate, so an offline controller no longer affects a healthy one.
+- Virtual draws one lane per Proxmox host, from physical NIC to bridge to guest. TAP separates configured copies, capture cables, packet delivery and ingestion.
+- Security shows only real detections, with endpoints, ports, times, severity and source. General Zabbix problems stay in Performance. Add optional read-only UTMStack 12 alerts.
+- Performance adds a device and port inspector, on-demand history and a panel for mapping monitored hosts that were not matched.
+- Name the exact Zabbix method a role does not allow, and document a least-privilege role.
+
 ## 2026.12.0rc5
 
 - Add bounded Zabbix inventory, trigger association, event, numeric history and map reads. Show collection causes and performance and security overlays.
