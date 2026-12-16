@@ -175,3 +175,26 @@ async def test_unifi_presence_needs_a_recent_last_seen_and_can_be_turned_off(has
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert _node_states(hass)["nas"].state != "online"
+
+
+def test_unifi_home_assistant_port_cache_reuses_reported_identity_and_freshness():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from custom_components.netorbit.sources import unifi_ports
+
+    raw = {"mac": "00:00:5e:00:53:44", "last_seen": 500, "port_table": [
+        {"port_idx": 2, "ifname": "eth2", "name": "Reported uplink", "speed": 2500, "up": True,
+         "poe_enable": True, "poe_power": "6.5", "ifindex": 17},
+    ]}
+    device = SimpleNamespace(area_id="laboratory", connections={("mac", raw["mac"])})
+    entry = SimpleNamespace(entry_id="unifi-fixture", runtime_data=SimpleNamespace(
+        api=SimpleNamespace(devices={"switch": SimpleNamespace(raw=raw)})))
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda domain: [entry]))
+    with patch("custom_components.netorbit.sources.dr.async_get", return_value=SimpleNamespace(devices=[device])):
+        records, reasons = unifi_ports(hass, 600)["unifi-fixture"]
+        assert not reasons
+        assert records[1]["if_index"] == 17 and records[1]["port"] == 2
+        assert records[1]["area_id"] == "laboratory" and records[1]["poe_watts"] == 6.5
+        records, reasons = unifi_ports(hass, 900)["unifi-fixture"]
+        assert records[1]["freshness"] == "stale" and "controller_observations_stale" in reasons

@@ -498,6 +498,57 @@ async def add_proxmox_fixture(ha: HA) -> None:
     raise RuntimeError("The isolated Proxmox fixture produced no virtual interface evidence")
 
 
+async def add_zabbix_fixture(ha: HA) -> None:
+    entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
+    options = "/api/config/config_entries/options/flow"
+    flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
+    path = f"{options}/{flow['flow_id']}"
+    await ha.post(path, {"next_step_id": "zabbix"})
+    result = await ha.post(path, {
+        "url": "https://192.0.2.200:8443", "token": "synthetic-token", "interval": 30,
+        "ca_file": "/config/netorbit/certs/synthetic-proxmox.pem",
+    })
+    assert result["type"] == "create_entry", result.get("errors")
+    for _ in range(35):
+        states = await ha.get("/api/states")
+        rows = [row for state in states for row in state["attributes"].get("relationship_evidence") or ()]
+        if any(row["relationship_type"] == "monitoring_metric" and row["context"].get("history") for row in rows):
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("The isolated Zabbix fixture produced no recent metric history")
+
+
+async def check_rc5_overlays(page, card, engine: str, out: pathlib.Path) -> None:
+    selector = card.locator(".atlas-view")
+    graph = card.locator(".atlas-graph")
+    await selector.select_option("performance")
+    await graph.locator(".atlas-box.overlay-warning").wait_for(state="visible")
+    await card.locator(".atlas-drill > summary").click()
+    await card.get_by_role("button", name="Next", exact=True).click()
+    assert "41–" in await card.locator(".atlas-pages").inner_text()
+    await card.get_by_role("button", name="Previous", exact=True).click()
+    query = card.get_by_role("searchbox", name="Search devices and interfaces")
+    await query.fill("Example host CPU")
+    await card.locator(".atlas-results summary").first.click()
+    assert await graph.locator(".atlas-trend").is_visible()
+    await query.fill("")
+    await selector.select_option("security")
+    await graph.locator(".atlas-box.overlay-security").wait_for(state="visible")
+    await graph.locator("[data-device]").first.focus()
+    await page.keyboard.press("Enter")
+    assert "Example security evidence" in await graph.locator(".atlas-graph-detail").inner_text()
+    assert await card.locator(".atlas-results").get_by_text("Example exporter health").count() == 0
+    await page.screenshot(path=str(out / f"{engine}-security.png"))
+    await selector.select_option("monitoring")
+    wire = graph.locator('[data-kind="monitor_copy"]').first
+    await wire.focus()
+    await page.keyboard.press("Enter")
+    assert await card.locator(".atlas-results details[data-atlas-selected]").count() == 1
+    assert await wire.get_attribute("aria-pressed") == "true"
+    await selector.select_option("overview")
+    summary.append(f"{engine}: RC5 overlays, history, pagination and synchronized relationship selection")
+
+
 async def check_virtual_graph(page, card, engine: str, out: pathlib.Path) -> None:
     selector = card.locator(".atlas-view")
     query = card.get_by_role("searchbox", name="Search devices and interfaces")
@@ -522,7 +573,7 @@ async def check_virtual_graph(page, card, engine: str, out: pathlib.Path) -> Non
     await page.keyboard.press("Enter")
     assert "198.51.100.42/24" in await details.inner_text()
     await query.fill("")
-    await graph.get_by_role("button", name="eno1 · Physical NIC · Link up", exact=True).focus()
+    await graph.get_by_role("button", name=re.compile("^eno1 · Physical NIC · Link up")).focus()
     await page.keyboard.press("Enter")
     assert "1 Gb/s" in await details.inner_text()
     await graph.get_by_role("button", name="Open Physical", exact=True).click()
@@ -652,7 +703,7 @@ async def check_share(ha: HA, card, title: str, engine: str) -> None:
         summary.append(f"{engine}: Share opens with names hidden, no addresses or names in the image")
 
 
-async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False) -> None:
+async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False, atlas_rc5: bool = False) -> None:
     title = f"{engine}:"
     browser = await getattr(pw, engine).launch()
     try:
@@ -702,6 +753,8 @@ async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path
                 await check_virtual_graph(page, card, engine, out)
             if atlas_rc2 or atlas_rc4:
                 await check_atlas_graph(page, card, engine, out)
+            if atlas_rc5:
+                await check_rc5_overlays(page, card, engine, out)
 
         banners = [text for _, text in console if "NETORBIT" in text]
         if not banners:
@@ -857,6 +910,8 @@ async def run(args) -> int:
                 await add_proxmox_fixture(ha)
             if args.atlas_rc2 or args.atlas_rc4:
                 await add_atlas_fixture(ha, virtual_uplink=args.atlas_rc4)
+            if args.atlas_rc5:
+                await add_zabbix_fixture(ha)
             await make_dashboard(ha)
         except Exception as err:  # noqa: BLE001
             fail("Home Assistant setup failed", f"{type(err).__name__}: {err}")
@@ -865,7 +920,7 @@ async def run(args) -> int:
         async with async_playwright() as pw:
             for engine in args.browsers.split(","):
                 try:
-                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4)
+                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4, args.atlas_rc5)
                 except Exception as err:  # noqa: BLE001
                     fail(f"{engine}: browser check crashed", f"{type(err).__name__}: {err}")
             if "chromium" in args.browsers:
@@ -969,6 +1024,7 @@ def main() -> int:
     r.add_argument("--atlas-rc2", action="store_true", help="load and verify the synthetic modular TAP fixture")
     r.add_argument("--atlas-rc4", action="store_true",
                    help="check Virtual topology using the isolated HTTPS fixture and its local trust file")
+    r.add_argument("--atlas-rc5", action="store_true", help="check Zabbix overlays and drill-down against the isolated HTTPS fixture")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
     args = parser.parse_args()
@@ -978,6 +1034,8 @@ def main() -> int:
         return 0
     if args.cmd == "check-log":
         return check_log(args.paths)
+    if args.atlas_rc5:
+        args.atlas_rc4 = True
     return asyncio.run(run(args))
 
 

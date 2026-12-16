@@ -3791,6 +3791,42 @@ zabbix_export:
       tags:
       - tag: component
         value: stability
+    - uuid: 097db3643f10449a89354380599bd42d
+      name: Corelight YARA configuration evidence source
+      type: DEPENDENT
+      key: corelight.yara.configured_source
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.yara.configured_source
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: yara
+    - uuid: 00a9c73824d04b20bcf819fd79a31c62
+      name: Corelight boot epoch collection state
+      type: DEPENDENT
+      key: corelight.boot.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.boot.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: stability
     macros:
     - macro: '{$CORELIGHT.POLL}'
       value: 1m

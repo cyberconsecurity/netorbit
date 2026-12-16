@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from collections.abc import Set
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 import re
 from typing import Any
 
@@ -32,6 +33,7 @@ class Tap:
     management_device: str | None
     aggregate_ports: tuple[str, ...]
     modules: dict[str, str]
+    deliveries: tuple[dict[str, str], ...] = ()
 
 
 def _text(value: Any, limit: int = 160) -> str:
@@ -135,10 +137,19 @@ def parse_taps(value: Any) -> list[Tap]:
         for row in _items(raw.get("visibility_gaps", [])):
             origin, destination = _direction(row, network)
             gaps.append({"from": origin, "to": destination, "description": _text(row.get("description"), 320)})
+        deliveries = []
+        for row in _items(raw.get("delivery_observations", [])):
+            origin, destination = _direction(row, network)
+            output = row.get("output")
+            stamp = datetime.fromisoformat(_text(row.get("observed_at")))
+            if (origin, destination, output) not in copies or stamp.tzinfo is None:
+                raise ValueError("invalid_tap")
+            deliveries.append({"from": origin, "to": destination, "output": output, "observed_at": stamp.isoformat(),
+                               "reference": _text(row.get("reference"), 320)})
         device = _text(raw["management_device"]) if raw.get("management_device") else None
         taps[key] = Tap(
             key, model, reference, when.isoformat(), network, monitor, forwarding, tuple(dict.fromkeys(copies)),
-            tuple(cables), tuple(gaps), device, aggregation, modules,
+            tuple(cables), tuple(gaps), device, aggregation, modules, tuple(deliveries),
         )
     return list(taps.values())
 
@@ -146,17 +157,17 @@ def parse_taps(value: Any) -> list[Tap]:
 def tap_evidence(
     tap: Tap, known_nodes: Set[str], reported_interfaces: dict[str, list[dict[str, Any]]],
     *, endpoints: PhysicalEndpoints | None = None, management_key: str | None = None,
-    management_status: str | None = None,
+    management_status: str | None = None, now: datetime | None = None,
 ) -> list[RelationshipEvidence]:
     key = f"tap:{tap.id}"
     rows = []
 
     def record(
         kind: str, layer: str, port: str, *, remote: str | None = None, remote_interface: str | int | None = None,
-        classification: str = "confirmed", observed_at: str = tap.verified_at, **data: Any,
+        classification: str = "confirmed", observed_at: str = tap.verified_at, freshness: str = "current", **data: Any,
     ) -> None:
         rows.append(RelationshipEvidence(
-            key, port, None, kind, "manual_tap", observed_at, "current", classification, remote, remote_interface,
+            key, port, None, kind, "manual_tap", observed_at, freshness, classification, remote, remote_interface,
             {"layer": layer, "tap_id": key, "model": tap.model, "reference": tap.reference, **data},
         ))
 
@@ -197,6 +208,11 @@ def tap_evidence(
             if port in tap.monitor_ports:
                 binding["capture_link"] = endpoints.link_status(peer, canonical_port) if port_state == "resolved" else "unknown"
                 binding["capture_delivery"] = "unverified"
+                detail = endpoints.interface_details(peer, canonical_port) if port_state == "resolved" else None
+                if detail:
+                    binding["capture_interface"] = {field: detail[field] for field in (
+                        "name", "if_index", "source", "observed_at", "freshness", "speed_mbps", "traffic",
+                    ) if detail.get(field) is not None}
         is_monitor = port in tap.monitor_ports
         record(
             "monitor_cabling" if is_monitor else "physical_cabling", "monitoring" if is_monitor else "physical", port,
@@ -229,4 +245,88 @@ def tap_evidence(
             "visibility_gap", "monitoring", row["from"],
             observed_direction={"from": row["from"], "to": row["to"]}, detail=row["description"],
         )
+    now = now or datetime.now(UTC)
+    observed = set()
+    for delivery in tap.deliveries:
+        origin, destination, output = delivery["from"], delivery["to"], delivery["output"]
+        stamp = delivery["observed_at"]
+        age = (now - datetime.fromisoformat(stamp)).total_seconds()
+        freshness = "unknown" if age < -30 else "current" if age <= 900 else "stale"
+        if freshness == "current":
+            observed.add((origin, destination, output))
+        record("capture_delivery", "monitoring", output, remote=key, remote_interface=origin,
+               observed_at=stamp, freshness=freshness, verification_status="observed_at_capture",
+               observed_direction={"from": origin, "to": destination}, verification_reference=delivery["reference"])
+    for origin, destination, output in tap.copies:
+        if output in connected and (origin, destination, output) not in observed:
+            record("visibility_gap", "monitoring", output, remote=key, remote_interface=origin,
+                   classification="unknown", verification_status="pending_packet_delivery",
+                   observed_direction={"from": origin, "to": destination},
+                   detail="Verify this copied direction at the capture interface with an authorized packet observation.")
     return rows
+
+
+def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tuple[list[RelationshipEvidence], bool]:
+    """Follow known virtual configuration from cabled capture NICs, with a shared work budget."""
+    attachments = defaultdict(list)
+    telemetry = defaultdict(list)
+    for row in evidence:
+        kind, c = row["relationship_type"], row["context"]
+        source = row["local_device"], row["local_interface"]
+        peer = row["remote_device"], row["remote_interface"]
+        if kind == "virtual_bridge_membership" and c.get("member_type") in ("bridge", "bond"):
+            attachments[source].append((peer, row, c.get("member_resolution")))
+        elif kind == "virtual_interface" and row["remote_interface"]:
+            attachments[peer].append((source, row, c.get("bridge_resolution")))
+        elif kind == "monitoring_metric" and (
+            (c.get("reported_interface") and row["local_interface"] is not None) or
+            c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop", "corelight.export.last_received"))
+        ):
+            telemetry[source].append(row)
+    paths = []
+    for cable in evidence:
+        if cable["relationship_type"] != "monitor_cabling" or cable["classification"] != "confirmed":
+            continue
+        base = cable["context"]
+        if base.get("remote_interface_resolution") != "resolved":
+            continue
+        start = cable["remote_device"], cable["remote_interface"]
+        seen, traversed = {start}, set()
+        queue = deque([(start, 0)])
+        while queue:
+            endpoint, depth = queue.popleft()
+            if depth >= 8 and attachments.get(endpoint):
+                return paths, True
+            for target, row, resolution in attachments[endpoint]:
+                edge = endpoint, target
+                if edge in traversed:
+                    continue
+                if len(paths) >= maximum:
+                    return paths, True
+                traversed.add(edge)
+                paths.append(RelationshipEvidence(
+                    endpoint[0], endpoint[1], None, "capture_path", row["source"], row["observed_at"],
+                    row["freshness"], "confirmed" if resolution == "resolved" else "unknown", target[0], target[1],
+                    {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
+                     "tool": base.get("tool"), "verification_status": "configured_path",
+                     "capture_delivery": "unverified", "vlan_id": row["context"].get("vlan_id")},
+                ))
+                if target not in seen and resolution == "resolved" and row["freshness"] == "current":
+                    seen.add(target)
+                    queue.append((target, depth + 1))
+            for metric in telemetry[endpoint] + telemetry[(endpoint[0], None)]:
+                if len(paths) >= maximum:
+                    return paths, True
+                c = metric["context"]
+                receipt = c["key"].startswith("corelight.export.last_received")
+                current = metric["freshness"] == "current" and metric["classification"] == "confirmed" and c.get("value") is not None
+                if receipt and current:
+                    current = 0 <= now.timestamp() - c["value"] <= 900
+                paths.append(RelationshipEvidence(
+                    endpoint[0], endpoint[1], None, "application_ingestion" if receipt else "capture_telemetry",
+                    metric["source"], metric["observed_at"], "current" if current else "stale", metric["classification"],
+                    None, None, {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
+                                 "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
+                                 "verification_status": "receiver_confirmation" if receipt else "counters_only"},
+                ))
+    return paths, False

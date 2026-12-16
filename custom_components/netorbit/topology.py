@@ -27,6 +27,7 @@ class CollectionStatus:
     status: str
     last_attempt_at: str
     last_success_at: str | None
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass

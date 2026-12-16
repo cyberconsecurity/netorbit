@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ import aiohttp
 from .collector_http import bounded_json
 from .collector_tls import certificate_path, request_ssl
 from .logic import normalize_mac
-from .topology import ObservationSnapshot, RelationshipEvidence
+from .topology import CollectionStatus, ObservationSnapshot, RelationshipEvidence
 
 MIN_POLL_SECONDS = 30
 DEFAULT_POLL_SECONDS = 60
@@ -26,9 +27,22 @@ MAX_POLL_SECONDS = 3600
 MAX_HOSTS = 512
 MAX_PROBLEMS = 256
 MAX_ITEMS = 2048
-_API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get"})
-_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "vm.memory.size", "corelight.")
-_INTERFACE_INDEX = re.compile(r"^if[A-Za-z]+\.([0-9]{1,10})$")
+_API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get", "history.get", "event.get", "map.get"})
+_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.size", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "corelight.")
+_INTERFACE_INDEX = re.compile(r"^(?:if[A-Za-z]+\.|ifIndex[=:])([0-9]{1,10})$", re.I)
+_CORELIGHT_STATUS = {
+    "corelight.export.probe_state[humio]": {"fresh", "missing_credentials", "authentication_failure", "api_failure",
+                                           "no_recent_events", "delayed_ingestion", "clock_mismatch", "unsupported_configuration"},
+    "corelight.yara.configured": {"enabled", "disabled", "unknown"},
+    "corelight.yara.configured_source": {"operator_setting", "unconfigured", "policy_projection", "policy_unavailable", "policy_incomplete"},
+    "corelight.yara.broker_state": {"listening", "expected_disabled", "configuration_unknown",
+                                   "unexpectedly_unavailable", "unexpected_listener", "unavailable"},
+    **dict.fromkeys(("corelight.boot.state", "corelight.yara.state", "corelight.tcp.state", "corelight.processes.state", "corelight.ntp.state",
+                     "corelight.system.disk_state", "corelight.system.kernel_state", "corelight.system.state"),
+                    {"fresh", "incomplete", "unavailable", "unconfigured"}),
+}
+_CORELIGHT_STATUS["corelight.export.probe_state[utmstack]"] = _CORELIGHT_STATUS["corelight.export.probe_state[humio]"]
+
 _CORELIGHT_LIVE_METRIC = re.compile(r"^corelight\.(peer_loss|zeek|loss|suricata|bridge)_")
 
 
@@ -69,10 +83,19 @@ async def zabbix_get(session: aiohttp.ClientSession, config: ZabbixConnection, m
         json={"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
         allow_redirects=False, ssl=request_ssl(config.ca_file, config.ssl_context), timeout=aiohttp.ClientTimeout(total=6),
     ) as response:
+        if response.status in (401, 403):
+            raise ZabbixReadError("authentication_or_role_denied")
         if response.status != 200:
             return None
         reply = await bounded_json(response)
-        if isinstance(reply, dict) and reply.get("id") == 1 and reply.get("jsonrpc") == "2.0" and "error" not in reply:
+        if isinstance(reply, dict) and reply.get("id") == 1 and reply.get("jsonrpc") == "2.0":
+            if isinstance(error := reply.get("error"), dict):
+                # Match known diagnostic classes without relaying server-supplied text.
+                details = error.get("data")
+                if isinstance(details, str) and any(term in details.lower() for term in
+                                                    ("not authorized", "no permissions", "permission", "re-login")):
+                    raise ZabbixReadError("authentication_or_role_denied")
+                raise ZabbixReadError("api_method_or_parameters_rejected")
             return reply.get("result")
         return None
 
@@ -83,6 +106,17 @@ class ZabbixSnapshot:
     problems: ObservationSnapshot[list[dict[str, Any]]] = field(default_factory=ObservationSnapshot)
     items: ObservationSnapshot[list[dict[str, Any]]] = field(default_factory=ObservationSnapshot)
     triggers: ObservationSnapshot[dict[str, list[str]]] = field(default_factory=ObservationSnapshot)
+    events: ObservationSnapshot[list[dict[str, Any]]] = field(default_factory=ObservationSnapshot)
+    maps: ObservationSnapshot[list[dict[str, Any]]] = field(default_factory=ObservationSnapshot)
+    history: ObservationSnapshot[dict[str, list[list[int | float]]]] = field(default_factory=ObservationSnapshot)
+    sweeps: dict[str, ZabbixSweep] = field(default_factory=dict)
+    problem_cursor: int | None = None
+    problem_rows: dict[str, dict] = field(default_factory=dict)
+    event_cursor: int | None = None
+    event_rows: dict[str, dict] = field(default_factory=dict)
+    trigger_ids: tuple[str, ...] = ()
+    trigger_position: int = 0
+    history_position: int = 0
 
 
 def _text(value: Any) -> str | None:
@@ -100,7 +134,7 @@ def _timestamp(value: Any) -> str | None:
         ticks = int(value)
         if ticks > 0:
             return datetime.fromtimestamp(ticks, UTC).isoformat()
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError, OSError):
         pass
     return None
 
@@ -134,8 +168,37 @@ def _host(raw: dict) -> dict[str, Any] | None:
     return {
         "host_id": key, "technical_name": _text(raw.get("host")), "name": _text(raw.get("name")),
         "monitoring_enabled": {"0": True, "1": False}.get(str(raw.get("status"))),
-        "macs": macs, "interfaces": interfaces,
+        "macs": macs, "interfaces": interfaces, "interfaces_truncated": isinstance(reported, list) and len(reported) > 64,
     }
+
+
+def _category(raw: dict) -> str:
+    tags = raw.get("tags")
+    values = {str(row.get("value", "")).casefold() for row in (tags[:64] if isinstance(tags, list) else ())
+              if isinstance(row, dict) and str(row.get("tag", "")).casefold() in ("scope", "category", "component")}
+    if values & {"security", "threat", "ids", "intrusion"}:
+        return "security"
+    if values & {"application", "app", "sensor", "export", "yara", "reporter"}:
+        return "application"
+    return "operational"
+
+
+def _map(raw: dict) -> dict | None:
+    if ident := zabbix_id(raw.get("sysmapid")):
+        return {"map_id": ident, "name": _text(raw.get("name")),
+                "map_elements": len(raw["selements"]) if isinstance(raw.get("selements"), list) else None,
+                "map_links": len(raw["links"]) if isinstance(raw.get("links"), list) else None}
+    return None
+
+
+def _event(raw: dict) -> dict | None:
+    if row := _problem(raw):
+        hosts = raw.get("hosts")
+        row["host_ids"] = [ident for host in (hosts[:64] if isinstance(hosts, list) else ())
+                           if isinstance(host, dict) and (ident := zabbix_id(host.get("hostid")))]
+        row["event_value"] = {"0": "recovery", "1": "problem"}.get(str(raw.get("value")))
+        return row
+    return None
 
 
 def _problem(raw: dict) -> dict[str, Any] | None:
@@ -147,22 +210,28 @@ def _problem(raw: dict) -> dict[str, Any] | None:
         "event_id": event, "trigger_id": trigger, "name": _text(raw.get("name")),
         "severity": int(severity) if severity in "012345" and len(severity) == 1 else None,
         "started_at": _timestamp(raw.get("clock")), "acknowledged": str(raw.get("acknowledged")) == "1",
-        "suppressed": str(raw.get("suppressed")) == "1",
+        "suppressed": str(raw.get("suppressed")) == "1", "category": _category(raw),
     }
 
 
 def _metric(raw: dict) -> dict[str, Any] | None:
     host, item = zabbix_id(raw.get("hostid")), zabbix_id(raw.get("itemid"))
     key = _text(raw.get("key_"))
-    if not host or not item or not key or key == "corelight.stats" or not key.startswith(_METRIC_PREFIXES):
+    if not host or not item or not key or key in ("corelight.stats", "corelight.operations") or not key.startswith(_METRIC_PREFIXES):
         return None
     name, _, parameter = key.partition("[")
-    interface = parameter.split(",", 1)[0].removesuffix("]").strip('"') if name.startswith("net.if.") else None
+    interface = None
+    if name.startswith("net.if.") and parameter.endswith("]"):
+        try:
+            interface = next(iter(next(csv.reader([parameter[:-1]], strict=True))), None)
+        except csv.Error:
+            pass
     if_index = _INTERFACE_INDEX.fullmatch(interface) if interface else None
     stamp = _timestamp(raw.get("lastclock"))
     sample = None
     value = raw.get("lastvalue")
-    if stamp and isinstance(value, (str, int, float)) and len(str(value)) < 48:
+    status_value = value if stamp and isinstance(value, str) and value in _CORELIGHT_STATUS.get(key, ()) else None
+    if stamp and isinstance(value, (str, int, float)) and len(str(value)) < 48 and str(raw.get("value_type")) in ("0", "3"):
         try:
             sample = int(value) if str(raw.get("value_type")) == "3" else float(value)
         except (ValueError, OverflowError):
@@ -170,9 +239,9 @@ def _metric(raw: dict) -> dict[str, Any] | None:
         if sample is not None and not math.isfinite(sample):
             sample = None
     return {
-        "host_id": host, "item_id": item, "key": key, "metric": name, "name": _text(raw.get("name")),
+        "host_id": host, "item_id": item, "value_type": 3 if str(raw.get("value_type")) == "3" else 0, "key": key, "metric": name, "name": _text(raw.get("name")),
         "interface": interface, "if_index": int(if_index[1]) if if_index else None, "units": _text(raw.get("units")),
-        "value": sample, "sample_at": stamp, "supported": {"0": True, "1": False}.get(str(raw.get("state"))),
+        "value": sample, "status_value": status_value, "sample_at": stamp, "supported": {"0": True, "1": False}.get(str(raw.get("state"))),
     }
 
 
@@ -185,63 +254,323 @@ def _read_rows(raw: Any, limit: int, parser: Callable) -> tuple[list[dict] | Non
     return parsed, len(parsed) != len(raw)
 
 
+@dataclass
+class ZabbixSweep:
+    keys: list[str]
+    position: int = 0
+    rows: dict[str, dict] = field(default_factory=dict)
+    reasons: set[str] = field(default_factory=set)
+
+
+def _status(previous, rows, now, reasons=(), *, complete=True):
+    if rows is None:
+        last = previous.status.last_success_at if previous.status else None
+        return ObservationSnapshot(previous.data, CollectionStatus("failed", now, last, tuple(reasons)))
+    last = now if complete else previous.status.last_success_at if previous.status else None
+    return ObservationSnapshot(rows, CollectionStatus("partial" if reasons else "success", now, last, tuple(reasons)))
+
+
+class ZabbixReadError(ValueError):
+    pass
+
+
 async def collect_zabbix(
     get: Callable[[str, dict], Awaitable[Any]], previous: ZabbixSnapshot, now: str,
 ) -> ZabbixSnapshot:
-    async def read(method: str, params: dict) -> Any:
+    """Use explicit ID batches where Zabbix has no offset and keyset paging for events."""
+    async def read(method, params):
         try:
-            return await get(method, params)
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
-            return None
+            result = await get(method, params)
+            return (result, None) if isinstance(result, list) else (None, "invalid_or_unsupported_response")
+        except ZabbixReadError as error:
+            return None, str(error)
+        except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientSSLError):
+            return None, "tls_verification_failed"
+        except TimeoutError:
+            return None, "request_timeout"
+        except (aiohttp.ClientError, OSError):
+            return None, "connection_failed"
+        except (ValueError, RecursionError):
+            return None, "invalid_response"
 
-    host_raw, problem_raw = await asyncio.gather(
-        read("host.get", {
-            "output": ["hostid", "host", "name", "status"],
-            "selectInterfaces": ["interfaceid", "ip", "dns", "useip", "type", "available"],
-            "selectInventory": ["macaddress_a", "macaddress_b"], "sortfield": "hostid", "limit": MAX_HOSTS + 1,
-        }),
-        read("problem.get", {
-            "output": ["eventid", "objectid", "name", "severity", "clock", "acknowledged", "suppressed"],
-            "object": 0, "source": 0, "sortfield": "eventid", "sortorder": "DESC", "limit": MAX_PROBLEMS + 1,
-        }),
+    async def inventory(scope, method, params, key, ids_param, parser, limit):
+        old = getattr(previous, scope)
+        pending = previous.sweeps.get(scope)
+        if pending is None:
+            raw, error = await read(method, {**params, "limit": limit + 1, "sortfield": key})
+            if raw is None and error not in ("request_timeout", "invalid_or_unsupported_response"):
+                return _status(old, None, now, [error]), None
+            rows, malformed = _read_rows(raw, limit, parser)
+            if raw is not None and len(raw) <= limit:
+                return _status(old, rows, now, ["invalid_rows"] if malformed or rows is None else []), None
+            detail_error = error
+            id_limit = limit * 8
+            index_params = {name: value for name, value in params.items() if not name.startswith("select") and name != "limitSelects"}
+            ids, error = await read(method, {**index_params, "output": [key], "limit": id_limit + 1, "sortfield": key})
+            if ids is None:
+                return _status(old, rows, now, ["detail_limit", error], complete=False), None
+            keys = list(dict.fromkeys(id_ for row in ids[:id_limit]
+                                      if isinstance(row, dict) and (id_ := zabbix_id(row.get(key)))))
+            reasons = {"inventory_id_limit"} if len(ids) > id_limit else set()
+            if detail_error:
+                reasons.add("detail_response_too_large_or_timed_out")
+            if len(keys) != min(id_limit, len(ids)):
+                reasons.add("invalid_inventory_ids")
+            if not keys:
+                return _status(old, rows, now, ["detail_limit", "invalid_inventory_ids"], complete=False), None
+            # Retain already-read rows for the first batch and fetch all remaining IDs in bounded polls.
+            initial = {str(row[key]): row for row in (raw or ())[:limit] if isinstance(row, dict) and zabbix_id(row.get(key))}
+            pending = ZabbixSweep(keys, rows=initial, reasons=reasons)
+        # Copy incremental state so a canceled coordinator refresh leaves the prior snapshot intact.
+        current = ZabbixSweep(pending.keys, pending.position, dict(pending.rows), set(pending.reasons))
+        page = current.keys[current.position:current.position + limit]
+        missing = [ident for ident in page if ident not in current.rows]
+        if missing:
+            # Large host/interface responses need smaller bounded requests than numeric items.
+            size = 64 if scope == "hosts" else 256
+            groups = [missing[start:start + size] for start in range(0, len(missing), size)]
+            if len(groups) > 4:
+                groups = groups[:4]
+                page = page[:page.index(groups[-1][-1]) + 1]
+            replies = await asyncio.gather(*(read(method, {
+                **params, ids_param: batch, "limit": len(batch) + 1,
+            }) for batch in groups))
+            for batch, (raw, error) in zip(groups, replies, strict=True):
+                if raw is None:
+                    current.reasons.add(error)
+                    continue
+                requested = set(batch)
+                returned = {ident: row for row in raw if isinstance(row, dict)
+                            and (ident := zabbix_id(row.get(key))) in requested}
+                current.rows.update(returned)
+                if len(returned) != len(batch) or len(raw) != len(returned):
+                    current.reasons.add("inventory_changed_or_inaccessible")
+        current.position += len(page)
+        done = current.position >= len(current.keys)
+        rows, malformed = _read_rows(list(current.rows.values()), len(current.keys), parser)
+        if malformed or rows is None:
+            current.reasons.add("invalid_rows")
+        if scope == "hosts" and any(len(row.get("interfaces") or []) > 64 for row in current.rows.values()):
+            current.reasons.add("host_interface_limit")
+        if not done or current.reasons - {"detail_response_too_large_or_timed_out"}:
+            id_name = "host_id" if scope == "hosts" else "item_id"
+            merged = {row[id_name]: row for row in old.data or ()}
+            merged.update((row[id_name], row) for row in rows or ())
+            rows = list(merged.values())[-limit * 8:]
+        reasons = sorted(current.reasons - {"detail_response_too_large_or_timed_out"} if done else
+                         current.reasons | {"inventory_sweep_in_progress"})
+        return _status(old, rows, now, reasons, complete=done and not reasons), None if done else current
+
+    host_params = {
+        "output": ["hostid", "host", "name", "status"],
+        "selectInterfaces": ["interfaceid", "ip", "dns", "useip", "type", "available"],
+        "selectInventory": ["macaddress_a", "macaddress_b"], "limitSelects": 65,
+    }
+    problem_params = {
+        "output": ["eventid", "objectid", "name", "severity", "clock", "acknowledged", "suppressed"],
+        "selectTags": ["tag", "value"], "object": 0, "source": 0, "sortfield": "eventid", "sortorder": "ASC",
+        "limit": MAX_PROBLEMS + 1,
+    }
+
+    async def event_page(method, old, params, parser, cursor, buffered, maximum):
+        if cursor is not None:
+            params = {**params, "eventid_from": str(cursor)}
+        raw, error = await read(method, params)
+        if raw is None:
+            return _status(old, None, now, [error]), cursor, buffered
+        rows, malformed = _read_rows(raw[:maximum], maximum, parser)
+        window = dict(buffered)
+        if method == "event.get":
+            from_clock = _timestamp(params["time_from"])
+            window = {key: row for key, row in window.items() if row["started_at"] and row["started_at"] >= from_clock}
+        rows = window | {row["event_id"]: row for row in rows or ()}
+        limited = len(raw) > maximum
+        reasons = {"invalid_rows"} if malformed and not limited else set()
+        if limited:
+            last = raw[maximum - 1]
+            ident = zabbix_id(last.get("eventid")) if isinstance(last, dict) else None
+            if ident is None or cursor is not None and int(ident) < cursor:
+                reasons.add("event_order_invalid")
+                return _status(old, list(rows.values()), now, sorted(reasons), complete=False), None, {}
+            if len(rows) >= maximum * 8:
+                reasons.add("event_inventory_limit")
+                if method == "problem.get":
+                    return _status(old, list(rows.values()), now, sorted(reasons), complete=False), None, {}
+                rows = dict(list(rows.items())[-(maximum * 8 - maximum):])
+            reasons.add("event_sweep_in_progress")
+            in_view = {row["event_id"]: row for row in old.data or ()} | rows
+            return _status(old, list(in_view.values())[-maximum * 8:], now, sorted(reasons), complete=False), int(ident) + 1, rows
+        if method == "event.get":
+            high = str(max(map(int, rows), default=0))
+            next_event = int(high) + 1 if rows else cursor
+            if len(rows) >= maximum * 8 - maximum:
+                reasons.add("event_inventory_limit")
+            return _status(old, list(rows.values()), now, sorted(reasons)), next_event, rows
+        return _status(old, list(rows.values()), now, sorted(reasons)), None, {}
+
+    host_read, problem_read = await asyncio.gather(
+        inventory("hosts", "host.get", host_params, "hostid", "hostids", _host, MAX_HOSTS),
+        event_page("problem.get", previous.problems, problem_params, _problem,
+                   previous.problem_cursor, previous.problem_rows, MAX_PROBLEMS),
     )
-    hosts, partial_hosts = _read_rows(host_raw, MAX_HOSTS, _host)
-    problems, partial_problems = _read_rows(problem_raw, MAX_PROBLEMS, _problem)
-    host_ids = [host["host_id"] for host in (hosts if hosts is not None else previous.hosts.data or ())]
-    trigger_ids = sorted({p["trigger_id"] for p in (problems if problems is not None else previous.problems.data or ())})
+    hosts, host_sweep = host_read
+    problems, problem_cursor, problem_rows = problem_read
+    if hosts.status.status == "success" and any(h.get("interfaces_truncated") for h in hosts.data or ()):
+        hosts = _status(previous.hosts, hosts.data, now, ["host_interface_limit"], complete=False)
+    host_ids = [host["host_id"] for host in hosts.data or ()]
+    item_params = {
+        "hostids": host_ids, "monitored": True, "filter": {"value_type": [0, 3]},
+        "search": {"key_": _METRIC_PREFIXES}, "searchByAny": True, "startSearch": True,
+        "output": ["itemid", "hostid", "key_", "name", "units", "lastclock", "lastvalue", "value_type", "state"],
+    }
 
-    async def items():
+    async def items_read():
         if not host_ids:
-            return [] if hosts is not None else None
-        return await read("item.get", {
-            "hostids": host_ids, "monitored": True, "filter": {"value_type": [0, 3]},
-            "search": {"key_": _METRIC_PREFIXES}, "searchByAny": True, "startSearch": True,
-            "output": ["itemid", "hostid", "key_", "name", "units", "lastclock", "lastvalue", "value_type", "state"],
-            "sortfield": "itemid", "limit": MAX_ITEMS + 1,
+            ready = hosts.data is not None
+            return _status(previous.items, [] if ready else None, now, [] if ready else ["host_inventory_unavailable"]), None
+        snapshot, sweep = await inventory("items", "item.get", item_params, "itemid", "itemids", _metric, MAX_ITEMS)
+        status_raw, error = await read("item.get", {
+            **item_params, "filter": {"key_": list(_CORELIGHT_STATUS), "value_type": [1]}, "search": {},
+            "searchByAny": False, "limit": MAX_ITEMS + 1, "sortfield": "itemid",
         })
+        if snapshot.data is not None:
+            states, partial = _read_rows(status_raw, MAX_ITEMS, _metric)
+            reasons = list(snapshot.status.reasons)
+            if status_raw is None:
+                reasons.append(error)
+            elif partial:
+                reasons.append("corelight_status_limit")
+            if hosts.status.status != "success":
+                reasons.append("host_inventory_partial")
+            numeric = [row for row in snapshot.data if row["key"] not in _CORELIGHT_STATUS]
+            previous_states = [row for row in previous.items.data or () if row["key"] in _CORELIGHT_STATUS]
+            if states is None:
+                states = previous_states
+            elif partial:
+                retained = {row["item_id"]: row for row in previous_states}
+                retained.update((row["item_id"], row) for row in states)
+                states = list(retained.values())[-MAX_ITEMS:]
+            if snapshot.status.status != "failed":
+                snapshot = _status(previous.items, numeric + states, now, reasons, complete=not reasons)
+        return snapshot, sweep
 
-    async def triggers():
-        if not trigger_ids:
-            return [] if problems is not None else None
-        return await read("trigger.get", {"triggerids": trigger_ids, "output": ["triggerid"], "selectHosts": ["hostid"]})
+    async def trigger_read():
+        trigger_ids = {row["trigger_id"] for row in problems.data or ()}
+        if problems.data is None:
+            return _status(previous.triggers, None, now, ["problem_inventory_unavailable"]), 0
+        cached = {key: value for key, value in (previous.triggers.data or {}).items() if key in trigger_ids}
+        missing = sorted(trigger_ids - cached.keys(), key=int)
+        # Cycle cached and inaccessible triggers too. An unresolved first page cannot block the rest.
+        if trigger_ids != set(previous.trigger_ids):
+            order, position = missing + sorted(cached, key=int), 0
+        else:
+            order, position = list(previous.trigger_ids), previous.trigger_position
+        batch = order[position:position + MAX_PROBLEMS]
+        if not batch:
+            return _status(previous.triggers, {}, now), 0
+        raw, error = await read("trigger.get", {
+            "triggerids": batch, "output": ["triggerid"], "selectHosts": ["hostid"],
+            "selectItems": ["itemid", "hostid"], "limitSelects": 65, "limit": len(batch) + 1,
+        })
+        if raw is None:
+            return _status(previous.triggers, None, now, [error]), position
+        returned = {}
+        for row in raw:
+            if not isinstance(row, dict) or (ident := zabbix_id(row.get("triggerid"))) not in batch:
+                continue
+            direct, via_items = row.get("hosts"), row.get("items")
+            matches = {host for entries in (direct, via_items) if isinstance(entries, list)
+                       for entry in entries if isinstance(entry, dict) and (host := zabbix_id(entry.get("hostid")))}
+            if matches:
+                returned[ident] = sorted(matches, key=int)
+        cached.update(returned)
+        reasons = []
+        if trigger_ids - cached.keys():
+            reasons.append("trigger_host_mappings_missing")
+        if len(order) > len(batch) and position + len(batch) < len(order):
+            reasons.append("trigger_sweep_in_progress")
+        if any(len(row.get("hosts") or ()) >= 65 for row in raw if isinstance(row, dict)):
+            reasons.append("trigger_host_limit")
+        return _status(previous.triggers, cached, now, reasons), (position + len(batch)) % len(order)
 
-    item_raw, trigger_raw = await asyncio.gather(items(), triggers())
-    metrics, partial_items = _read_rows(item_raw, MAX_ITEMS, _metric)
-    dependencies = None
-    if isinstance(trigger_raw, list):
-        dependencies = {
-            trigger_id: [hostid for h in row.get("hosts", ()) if isinstance(h, dict) and (hostid := zabbix_id(h.get("hostid")))]
-            for row in trigger_raw[:MAX_PROBLEMS] if isinstance(row, dict) and (trigger_id := zabbix_id(row.get("triggerid")))
-            and isinstance(row.get("hosts"), list)
-        }
-    return ZabbixSnapshot(
-        previous.hosts.with_result(hosts, now, partial=partial_hosts),
-        previous.problems.with_result(problems, now, partial=partial_problems),
-        previous.items.with_result(metrics, now, partial=partial_items or partial_hosts),
-        previous.triggers.with_result(
-            dependencies, now, partial=dependencies is not None and bool(set(trigger_ids) - dependencies.keys()),
-        ),
+    async def maps_read():
+        raw, error = await read("map.get", {
+            "output": ["sysmapid", "name"], "selectSelements": ["selementid"], "selectLinks": ["linkid"],
+            "sortfield": "name", "limit": 65,
+        })
+        if raw is None:
+            return _status(previous.maps, None, now, [error])
+        rows, partial = _read_rows(raw, 64, _map)
+        return _status(previous.maps, rows, now, ["map_inventory_limit" if len(raw) > 64 else "invalid_rows"]
+                       if partial or rows is None else [])
+
+    time_from = int(datetime.fromisoformat(now).timestamp()) - 86400
+    events_params = {**problem_params, "output": ["eventid", "objectid", "clock", "value", "severity", "name"],
+                     "selectHosts": ["hostid"], "limit": 129, "time_from": time_from}
+    item_read, trigger_result, maps, event_result = await asyncio.gather(
+        items_read(), trigger_read(), maps_read(),
+        event_page("event.get", previous.events, events_params, _event,
+                   previous.event_cursor, previous.event_rows, 128),
     )
+    metrics, item_sweep = item_read
+    triggers, trigger_position = trigger_result
+    events, event_cursor, event_rows = event_result
+    new_triggers = {row["trigger_id"] for row in problems.data or ()}
+    trigger_order = tuple(previous.trigger_ids) if set(previous.trigger_ids) == new_triggers else tuple(
+        sorted(new_triggers - (previous.triggers.data or {}).keys(), key=int)
+        + sorted(new_triggers & (previous.triggers.data or {}).keys(), key=int))
+    history, history_position = await collect_history(read, previous, metrics, now)
+    return ZabbixSnapshot(
+        hosts, problems, metrics, triggers, events, maps, history,
+        {name: sweep for name, sweep in (("hosts", host_sweep), ("items", item_sweep)) if sweep},
+        problem_cursor, problem_rows, event_cursor, event_rows, trigger_order, trigger_position, history_position,
+    )
+
+
+async def collect_history(read, previous, metrics, now):
+    candidates = [row for row in metrics.data or () if row["supported"] and row["value"] is not None
+                  and row["metric"] in {"net.if.in", "net.if.out", "system.cpu.util", "vm.memory.size",
+                                       "corelight.storage.growth", "corelight.loss_percent", "corelight.suricata_drops_s"}]
+    candidates.sort(key=lambda row: (row["host_id"], row["item_id"]))
+    if not candidates:
+        return _status(previous.history, {}, now), 0
+    start = previous.history_position % len(candidates)
+    window = (candidates[start:] + candidates[:start])[:8]
+    stamp = int(datetime.fromisoformat(now).timestamp())
+    cache = {key: values for key, values in (previous.history.data or {}).items()
+             if values and values[-1][0] >= stamp - 3600}
+    reasons = set()
+    if len(candidates) > len(window):
+        reasons.add("rotating_selected_history")
+    replies = await asyncio.gather(*(read("history.get", {
+        "history": row["value_type"], "itemids": [row["item_id"]],
+        "time_from": max(stamp - 3600, cache.get(row["item_id"], [[0]])[-1][0]), "time_till": stamp,
+        "output": ["clock", "ns", "value"], "sortfield": ["clock", "ns"], "sortorder": "DESC", "limit": 25,
+    }) for row in window))
+    for metric, (raw, error) in zip(window, replies, strict=True):
+        if raw is None:
+            reasons.add(error)
+            continue
+        points = []
+        for row in raw[:24]:
+            try:
+                at, value = int(row["clock"]), float(row["value"])
+                if stamp - 3600 <= at <= stamp and math.isfinite(value):
+                    points.append([at, value])
+                else:
+                    reasons.add("invalid_history_value")
+            except (KeyError, ValueError, TypeError, OverflowError):
+                reasons.add("invalid_history_value")
+        retained = cache.pop(metric["item_id"], ())
+        merged = {tuple(point) for point in [*retained, *points] if point[0] >= stamp - 3600}
+        if merged:
+            cache[metric["item_id"]] = [list(point) for point in sorted(merged)[-24:]]
+        if len(raw) > 24:
+            reasons.add("history_window_limit")
+    if len(cache) > 256:
+        cache = dict(list(cache.items())[-256:])
+        reasons.add("history_cache_limit")
+    return _status(previous.history, cache, now, sorted(reasons)), (start + len(window)) % len(candidates)
 
 
 def zabbix_evidence(
@@ -251,6 +580,7 @@ def zabbix_evidence(
     snapshots = {
         "zabbix_hosts": snapshot.hosts, "zabbix_problems": snapshot.problems,
         "zabbix_items": snapshot.items, "zabbix_triggers": snapshot.triggers,
+        "zabbix_events": snapshot.events, "zabbix_maps": snapshot.maps, "zabbix_history": snapshot.history,
     }
     collections = {key: asdict(value.status) for key, value in snapshots.items() if value.status}
     rows: dict[str | None, list[RelationshipEvidence]] = {}
@@ -259,10 +589,12 @@ def zabbix_evidence(
     dns_names: dict[str, set[str]] = {}
     explicit: dict[str, set[str]] = {}
     for key, device in devices.items():
-        if address := _ip(device.get("ip")):
-            addresses.setdefault(address, set()).add(key)
-        if mac := normalize_mac(device.get("mac")):
-            macs.setdefault(mac, set()).add(key)
+        for address in (device.get("ip"), *device.get("ips", ())):
+            if value := _ip(address):
+                addresses.setdefault(value, set()).add(key)
+        for mac in (device.get("mac"), *device.get("macs", ())):
+            if value := normalize_mac(mac):
+                macs.setdefault(value, set()).add(key)
         for dns in device.get("dns", ()):
             if isinstance(dns, str) and dns:
                 dns_names.setdefault(dns.casefold().rstrip("."), set()).add(key)
@@ -278,7 +610,7 @@ def zabbix_evidence(
         monitored = f"zabbix:host:{hostid}" if hostid else None
         rows.setdefault(device, []).append(RelationshipEvidence(
             device or monitored or "zabbix", interface, None, kind, source, timestamp or info["last_success_at"],
-            "stale" if stale or info["status"] == "failed" else "current", classification, monitored, None,
+            "stale" if stale or info["status"] == "failed" else "unknown" if info["status"] == "partial" and timestamp is None else "current", classification, monitored, None,
             {"layer": "monitoring", **context},
         ))
 
@@ -295,8 +627,12 @@ def zabbix_evidence(
                     candidates.update(addresses.get(interface["ip"], ()))
                 if not interface["use_ip"] and interface["dns"]:
                     candidates.update(dns_names.get(interface["dns"].casefold().rstrip("."), ()))
-            if not candidates and host["technical_name"]:
-                candidates.update(dns_names.get(host["technical_name"].casefold().rstrip("."), ()))
+            if host["technical_name"]:
+                by_name = dns_names.get(host["technical_name"].casefold().rstrip("."), set())
+                if not candidates:
+                    candidates.update(by_name)
+                elif len(candidates) > 1 and len(candidates & by_name) == 1:
+                    candidates.intersection_update(by_name)
         device = next(iter(candidates)) if len(candidates) == 1 else None
         matching[ident] = device
         add(
@@ -309,11 +645,23 @@ def zabbix_evidence(
         trigger_id, event_id = problem["trigger_id"], problem["event_id"]
         impacted = (snapshot.triggers.data or {}).get(trigger_id, []) or [None]
         for ident in impacted:
+            trigger_status = collections.get("zabbix_triggers", {}).get("status")
             add(
                 "zabbix_problems", "monitoring_problem", ident, matching.get(ident), timestamp=problem["started_at"],
-                trigger_mapping_freshness=collections["zabbix_triggers"]["status"],
+                stale=snapshot.problem_cursor is not None and event_id not in snapshot.problem_rows,
+                classification="confirmed" if ident and trigger_status != "failed" else "unknown",
+                trigger_mapping_freshness=trigger_status if ident else "unresolved",
                 url=f"{config.url}/tr_events.php?" + urlencode({"triggerid": trigger_id, "eventid": event_id}), **problem,
             )
+    for event in snapshot.events.data or ():
+        for ident in event["host_ids"] or (snapshot.triggers.data or {}).get(event["trigger_id"], ()) or [None]:
+            add("zabbix_events", "monitoring_event", ident, matching.get(ident), timestamp=event["started_at"],
+                classification="confirmed" if ident else "unknown",
+                url=f"{config.url}/tr_events.php?" + urlencode({"triggerid": event["trigger_id"], "eventid": event["event_id"]}),
+                **event)
+    for zmap in snapshot.maps.data or ():
+        add("zabbix_maps", "monitoring_map", None, None,
+            url=f"{config.url}/zabbix.php?" + urlencode({"action": "map.view", "sysmapid": zmap["map_id"]}), **zmap)
     speeds = {
         (m["host_id"], m["if_index"] or m["interface"]): m
         for m in snapshot.items.data or ()
@@ -325,18 +673,26 @@ def zabbix_evidence(
         if m["key"].startswith("corelight.source.") and m["key"].endswith(".state")
         and m["supported"] and m["sample_at"] and m["value"] is not None
     }
+    boot_times = {
+        m["host_id"]: m["value"] for m in snapshot.items.data or ()
+        if m["key"] == "corelight.boot.started_at" and m["supported"] and m["value"] is not None
+    }
     for metric in snapshot.items.data or ():
         ident = metric["host_id"]
         device = matching.get(ident)
         interface = None
         if device:
-            names = [
-                i for i in devices[device].get("interfaces", ())
-                if (metric["if_index"] is not None and i.get("if_index") == metric["if_index"])
-                or (metric["if_index"] is None and metric["interface"] is not None and i.get("name") == metric["interface"])
-            ]
+            reported = (metric["interface"] or "").casefold()
+            names = {
+                i["name"] for i in devices[device].get("interfaces", ()) if i.get("name") and (
+                    metric["if_index"] is not None and i.get("if_index") == metric["if_index"]
+                    or metric["if_index"] is None and reported and reported in {
+                        value.casefold() for value in (i["name"], i.get("alias"), *i.get("altnames", ()))
+                        if isinstance(value, str) and value
+                    })
+            }
             if len(names) == 1:
-                interface = names[0].get("name")
+                interface = names.pop()
         stamp = metric["sample_at"]
         stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > max(300, config.interval * 3))
         if stamp and not metric["key"].endswith("_sample_age_s") and (
@@ -345,7 +701,21 @@ def zabbix_evidence(
             state = corelight_states.get((ident, f"corelight.source.{stream[1]}.state"))
             if state and state["sample_at"] >= stamp and (state["value"] != 1 or state["sample_at"] > stamp):
                 stale = True
-        context = {key: value for key, value in metric.items() if key not in ("interface",)}
+        epoch = datetime.fromisoformat(stamp).timestamp() if stamp else None
+        preboot = epoch is not None and epoch < boot_times.get(ident, 0)
+        future = epoch is not None and epoch > now.timestamp() + 30
+        stale = stale or preboot or future
+        context = {key: value for key, value in metric.items() if key not in ("interface", "value_type")}
+        if metric["key"].startswith("corelight.export.last_received[") and metric["value"] is not None:
+            receipt_age = now.timestamp() - metric["value"]
+            context["receipt_age_s"] = max(0, int(receipt_age))
+            stale = stale or not -30 <= receipt_age <= 900
+        context.update(interface_resolution=("resolved" if interface else "unresolved") if metric["interface"] else None,
+                       category="application" if metric["key"].startswith("corelight.") else "operational",
+                       sample_state="pre_reboot" if preboot else "clock_mismatch" if future else "stale" if stale else
+                       "unavailable" if not metric["supported"] or not stamp else metric["status_value"] or "fresh")
+        if points := (snapshot.history.data or {}).get(metric["item_id"]):
+            context["history"] = points
         if metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale:
             speed = speeds.get((ident, metric["if_index"] or metric["interface"]))
             if speed and metric["value"] is not None and 0 <= metric["value"] <= speed["value"]:

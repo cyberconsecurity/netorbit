@@ -1011,7 +1011,7 @@ test("Atlas search and source views filter device, interface, VLAN and subnet ev
       link("route", "router", "upstream", { layer: "logical", vlan_id: 17, subnet: "198.51.100.0/24" }),
       link("monitor_copy", "tap", "capture", { layer: "monitoring" }),
       link("guest_placement", "guest", "host", { layer: "virtual" }),
-      link("monitoring_problem", "router", "zabbix", { layer: "monitoring", severity: 4, url: "https://zabbix.example.test/event" }),
+      link("monitoring_problem", "router", "zabbix", { layer: "monitoring", category: "security", severity: 4, url: "https://zabbix.example.test/event" }),
     ] }),
   ];
   const matching = NO.netorbitAtlasRows(entities, "overview", { query: "switch.example.test lab 12" }).rows;

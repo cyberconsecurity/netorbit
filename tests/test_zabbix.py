@@ -45,21 +45,30 @@ async def test_zabbix_request_limits_methods_and_redirects() -> None:
         zabbix_connection("http://192.0.2.201/zabbix", TOKEN, 60)
 
 
-async def test_zabbix_truncation_is_partial_not_empty() -> None:
-    async def get(method, _params):
-        return [{"hostid": str(n)} for n in range(1, MAX_HOSTS + 2)] if method == "host.get" else []
+async def test_zabbix_host_batches_finish_without_losing_later_hosts() -> None:
+    async def get(method, params):
+        if method != "host.get":
+            return []
+        ids = params.get("hostids", list(map(str, range(1, MAX_HOSTS + 2))))
+        return [{"hostid": ident} for ident in ids[:params["limit"]]]
 
-    snapshot = await collect_zabbix(get, ZabbixSnapshot(), "2026-01-01T00:00:00+00:00")
+    now = "2026-01-01T00:00:00+00:00"
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), now)
     assert len(snapshot.hosts.data) == MAX_HOSTS
-    assert snapshot.hosts.status.status == snapshot.items.status.status == "partial"
+    assert snapshot.hosts.status.reasons == ("inventory_sweep_in_progress",)
+    assert snapshot.items.status.reasons == ("host_inventory_partial",)
     assert snapshot.problems.data == [] and snapshot.problems.status.status == "success"
+    snapshot = await collect_zabbix(get, snapshot, now)
+    assert snapshot.hosts.status.status == "success"
+    assert len(snapshot.hosts.data) == MAX_HOSTS + 1
+    assert snapshot.hosts.data[-1]["host_id"] == str(MAX_HOSTS + 1)
 
 
 async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log() -> None:
     async def get(method, params):
         if method == "host.get":
             return [{"hostid": "101", "host": "synthetic-sensor"}]
-        if method == "item.get":
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
             assert "corelight." in params["search"]["key_"]
             assert params["filter"]["value_type"] == [0, 3]
             item = {"hostid": "101", "value_type": "0", "lastclock": "1767225600", "state": "0", "units": "%"}
@@ -106,7 +115,9 @@ async def test_monitoring_matches_without_changing_presence_and_keeps_failed_pro
     }
 
     async def get(_session, _config, method, _params):
-        return payloads[method]
+        if method == "item.get" and _params["filter"]["value_type"] == [1]:
+            return []
+        return payloads.get(method, [])
 
     def row(kind):
         return next(r for r in _node_states(hass)["core-switch"].attributes["relationship_evidence"]
@@ -133,3 +144,35 @@ async def test_monitoring_matches_without_changing_presence_and_keeps_failed_pro
         assert row("monitoring_problem") == {**before, "freshness": "stale"}
         status = _node_states(hass)["Router"].attributes["topology_collections"]
         assert status["zabbix_hosts"]["status"] == "success" and status["zabbix_problems"]["status"] == "failed"
+
+
+async def test_zabbix_incremental_event_and_history_and_partial_causes():
+    calls = []
+    async def get(method, params):
+        calls.append((method, params))
+        if method == "host.get":
+            return [{"hostid": "101", "name": "Example sensor"}]
+        if method == "item.get":
+            if params["filter"]["value_type"] == [1]:
+                return [{"hostid": "101", "itemid": "42", "key_": "corelight.yara.broker_state", "value_type": "1",
+                         "lastvalue": "expected_disabled", "lastclock": "1767225580", "state": "0"}]
+            return [{"hostid": "101", "itemid": "41", "key_": "system.cpu.util", "value_type": "0",
+                     "lastvalue": "34", "lastclock": "1767225580", "state": "0"}]
+        if method == "event.get" and "eventid_from" not in params:
+            return [{"eventid": "237", "objectid": "33", "clock": "1767225580", "value": "1",
+                     "tags": [{"tag": "scope", "value": "security"}], "hosts": [{"hostid": "101"}]}]
+        if method == "history.get":
+            return [{"clock": "1767225580", "value": "34"}]
+        if method == "map.get":
+            raise TimeoutError
+        return []
+
+    now = "2026-01-01T00:00:00+00:00"
+    first = await collect_zabbix(get, ZabbixSnapshot(), now)
+    assert first.maps.status.reasons == ("request_timeout",)
+    assert first.history.data == {"41": [[1767225580, 34.0]]}
+    second = await collect_zabbix(get, first, now)
+    assert second.events.data[0]["category"] == "security"
+    assert second.items.data[-1]["status_value"] == "expected_disabled"
+    assert [p.get("eventid_from") for method, p in calls if method == "event.get"] == [None, "238"]
+    assert [p["time_from"] for method, p in calls if method == "history.get"] == [1767222000, 1767225580]

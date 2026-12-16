@@ -67,7 +67,7 @@ def diagnose_topology(
             severity = c.get("severity") or 0
             add("monitoring_problem", "high" if severity >= 4 and current else "warning", device,
                 observed_at=when, event_id=c.get("event_id"), event_severity=severity,
-                freshness=row.get("freshness"), title=c.get("name"), source=row.get("source"))
+                freshness=row.get("freshness"), title=c.get("name"), source=row.get("source"), category=c.get("category", "operational"))
             if current and not c.get("suppressed"):
                 metric_problems[device].append(c.get("event_id"))
         if kind == "monitoring_metric" and current and (c.get("utilization_pct") or 0) >= 90:
@@ -103,7 +103,8 @@ def diagnose_topology(
         for source, collection in (device.get("collections") or {}).items():
             if collection.get("status") in ("failed", "stale", "partial"):
                 add("collector_incomplete", "warning", key, observed_at=collection.get("last_attempt_at"),
-                    source=source, state=collection["status"], last_success_at=collection.get("last_success_at"))
+                    source=source, state=collection["status"], last_success_at=collection.get("last_success_at"),
+                    reasons=collection.get("reasons", ()))
         for interface in device.get("interfaces") or ():
             if interface.get("freshness") != "current":
                 continue

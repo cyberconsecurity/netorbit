@@ -332,11 +332,11 @@ def proxmox_evidence(
     def record(
         source: str, collection_status: CollectionStatus, key: str, relationship_type: str, *,
         interface: str | None = None, remote: str | None = None, remote_interface: str | None = None,
-        stale: bool = False, **context: Any,
+        stale: bool = False, classification: str = "confirmed", **context: Any,
     ) -> None:
         rows.append(RelationshipEvidence(
             key, interface, None, relationship_type, source, collection_status.last_success_at,
-            "stale" if stale or collection_status.status == "failed" else "current", "confirmed",
+            "stale" if stale or collection_status.status == "failed" else "current", classification,
             remote, remote_interface, {"layer": "virtual", "cluster": cluster, **context},
         ))
 
@@ -358,11 +358,23 @@ def proxmox_evidence(
         host_id = f"{cluster_id}:node:{host}"
         source = f"{host_id}:network"
         sources[source] = asdict(networks.status)
-        for info in networks.data or ():
+        inventory = {info["name"]: info for info in networks.data or ()}
+        for info in inventory.values():
             record(
                 source, networks.status, host_id, "virtual_host_interface", interface=info["name"], host=host,
                 physical_reachability=reachability.get(info["mac"], []), **info,
             )
+            for kind, names in (
+                ("bridge", info["bridge_ports"]), ("bond", info["bond_members"]), ("vlan", [info["parent_interface"]]),
+            ):
+                for name in dict.fromkeys(names):
+                    if not name or name == info["name"]:
+                        continue
+                    record(source, networks.status, host_id, "virtual_bridge_membership",
+                           interface=name, remote=host_id, remote_interface=info["name"], configured=True,
+                           member_type=kind, member_resolution="resolved" if name in inventory else "unresolved",
+                           classification="confirmed" if name in inventory else "unknown",
+                           vlan_id=info["vlan_id"], bridge_vids=info["bridge_vids"])
     for vmid, networks in sorted(snapshot.guest_networks.items()):
         guest = (snapshot.guests.data or {}).get(vmid)
         if guest is None or not networks.status:
@@ -373,10 +385,15 @@ def proxmox_evidence(
         if networks.data is None:
             continue
         host = networks.data.host
+        host_snapshot = snapshot.host_networks.get(host)
+        host_interfaces = {interface["name"]: interface for interface in host_snapshot.data or ()} if host_snapshot else {}
         for info in networks.data.interfaces:
+            bridge = host_interfaces.get(info["bridge"])
+            resolution = "resolved" if bridge and bridge["interface_type"] in ("bridge", "OVSBridge") else "unresolved"
             record(
                 source, networks.status, guest_id, "virtual_interface", interface=info["name"],
                 remote=f"{cluster_id}:node:{host}", remote_interface=info["bridge"], stale=host != guest.host,
-                configured=True, physical_reachability=reachability.get(info["mac"], []), **info,
+                configured=True, bridge_resolution=resolution, classification="confirmed" if resolution == "resolved" else "unknown",
+                physical_reachability=reachability.get(info["mac"], []), **info,
             )
     return rows, sources

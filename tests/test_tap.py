@@ -184,3 +184,35 @@ async def test_tap_reconciles_management_and_virtual_endpoints_independently(has
     index = PhysicalEndpoints(entries, redirects)
     assert index.device("pve-lab") == ("pve-lab", "ambiguous")
     assert index.device("synthetic-lab/pve-lab") == (host, "resolved")
+
+
+def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> None:
+    from datetime import datetime
+
+    from custom_components.netorbit.tap import capture_paths
+
+    def row(local, interface, remote, port, kind, **context):
+        return {
+            "local_device": local, "local_interface": interface, "remote_device": remote,
+            "remote_interface": port, "relationship_type": kind, "classification": "confirmed",
+            "freshness": "current", "source": "synthetic", "observed_at": STAMP, "context": context,
+        }
+
+    tap, host, sensor = "tap:fixture", "proxmox:fixture:node:pve", "proxmox:fixture:guest:lxc:7"
+    rows = [
+        row(tap, "M1", host, "capture-nic", "monitor_cabling", remote_interface_resolution="resolved", tool="corelight"),
+        row(host, "capture-nic", host, "mirror-bridge", "virtual_bridge_membership", member_type="bridge",
+            member_resolution="resolved"),
+        row(sensor, "eth0", host, "mirror-bridge", "virtual_interface", bridge_resolution="resolved", vlan_id=40),
+        row(sensor, None, None, None, "monitoring_metric", key="corelight.export.last_received[humio]",
+            value=int(datetime.fromisoformat(STAMP).timestamp()), units="unixtime"),
+    ]
+    paths, limited = capture_paths(rows, datetime.fromisoformat(STAMP))
+    assert not limited
+    assert [(path.local_interface, path.remote_interface) for path in paths if path.relationship_type == "capture_path"] == [
+        ("capture-nic", "mirror-bridge"), ("mirror-bridge", "eth0"),
+    ]
+    assert all(path.context["capture_delivery"] == "unverified" for path in paths if path.relationship_type == "capture_path")
+    assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_confirmation"
+               for path in paths)
+    assert capture_paths(rows, datetime.fromisoformat(STAMP), maximum=1)[1]

@@ -924,6 +924,8 @@ def system_resources(config, previous_disk=None, proc="/proc", sysfs="/sys"):
         except (OSError, ValueError):
             pass
     disk = config.get("disk")
+    values["disk_state"] = "unconfigured"
+    values["kernel_state"] = "unconfigured"
     if disk:
         try:
             fields = disk_fields(f"{sysfs}/class/block/{disk}/stat")
@@ -958,13 +960,37 @@ def system_resources(config, previous_disk=None, proc="/proc", sysfs="/sys"):
     return values
 
 
+def yara_policy(config):
+    expected = config.get("yara_enabled")
+    if not config.get("read_yara_policy"):
+        return expected, "operator_setting" if expected is not None else "unconfigured"
+    try:
+        fd = os.open("/etc/netorbit/corelight-yara-policy.zeek", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as policy:
+            info = os.fstat(policy.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+                return None, "policy_unavailable"
+            text = policy.read(4097)
+    except OSError:
+        return None, "policy_unavailable"
+    if len(text) > 4096:
+        return None, "policy_incomplete"
+    matches = set(re.findall(rb"^\s*(?:redef\s+)?CorelightPackages::yara_enable\s*(?:=\s*)?([TF])\s*;?\s*(?:#[^\n]*)?$",
+                             text, re.M))
+    if len(matches) != 1:
+        return None, "policy_incomplete"
+    return matches == {b"T"}, "policy_projection"
+
+
 def operations(config):
     now = time.time()
     boot = boot_context()
+    boot["state"] = "fresh" if boot else "unavailable"
     tcp = tcp_inventory(config.get("export_destinations", {}), config.get("yara_broker_port", 51339))
-    expected = config.get("yara_enabled")
+    expected, policy_source = yara_policy(config)
     listener = tcp.get("broker_listener")
-    yara = {"configured": {True: "enabled", False: "disabled", None: "unknown"}[expected]}
+    yara = {"configured": {True: "enabled", False: "disabled", None: "unknown"}[expected],
+            "configured_source": policy_source}
     if listener is not None and expected is not None:
         yara["broker_state"] = {
             (True, 1): "listening", (True, 0): "unexpectedly_unavailable",
@@ -1012,11 +1038,11 @@ def load_config(path):
 
 def validate_operations(config):
     if not isinstance(config, dict) or set(config) - {
-        "yara_enabled", "yara_temp_dir", "yara_broker_port", "export_destinations",
+        "yara_enabled", "read_yara_policy", "yara_temp_dir", "yara_broker_port", "export_destinations",
         "supervisor_processes", "disk", "kernel_journal", "ntpsec",
     }:
         raise ValueError("invalid operations settings")
-    for key in ("yara_enabled", "kernel_journal", "ntpsec"):
+    for key in ("yara_enabled", "read_yara_policy", "kernel_journal", "ntpsec"):
         if key in config and type(config[key]) is not bool:
             raise ValueError("invalid operations flag")
     port = config.get("yara_broker_port", 51339)
@@ -1024,7 +1050,7 @@ def validate_operations(config):
         raise ValueError("invalid Broker port")
     directory = config.get("yara_temp_dir")
     if directory is not None and (not isinstance(directory, str) or not directory.startswith("/")
-                                  or len(directory) > 512 or "\x00" in directory or directory == "/"):
+                                  or len(directory) > 512 or "\x00" in directory or os.path.normpath(directory) in ("/", "//")):
         raise ValueError("invalid YARA directory")
     disk = config.get("disk")
     if disk is not None and (not isinstance(disk, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", disk)):

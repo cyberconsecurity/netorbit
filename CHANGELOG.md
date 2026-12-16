@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.0rc5
+
+- Add bounded Zabbix inventory, trigger association, event, numeric history and map reads. Show collection causes and performance and security overlays.
+- Expand configured Proxmox membership, TAP capture evidence, UniFi port metadata and synchronized relationship navigation.
+- Update the Corelight Zabbix 8.0 package with independent storage sampling, reboot-aware sensor telemetry, optional NTPsec and receiver freshness probes.
+
 ## 2026.12.0rc3 · Proxmox private CA
 
 - Save an optional private CA certificate path for each Proxmox cluster. The collector uses a dedicated trust context for the configured CA and verifies the server certificate and hostname or IP.

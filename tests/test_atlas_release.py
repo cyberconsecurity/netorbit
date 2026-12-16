@@ -50,13 +50,15 @@ async def test_release_candidate_collects_and_queries_all_layers(hass: HomeAssis
         }[path]
 
     async def zabbix(_session, _connection, method, _params):
+        if method == "item.get" and _params["filter"]["value_type"] == [1]:
+            return []
         return {
             "host.get": [{"hostid": "11", "interfaces": [{"interfaceid": "12", "ip": "192.0.2.2", "useip": "1"}]}],
             "problem.get": [{"eventid": "13", "objectid": "14", "clock": str(timestamp), "severity": "4"}],
             "trigger.get": [{"triggerid": "14", "hosts": [{"hostid": "11"}]}],
             "item.get": [{"itemid": "15", "hostid": "11", "key_": "net.if.in[ifHCInOctets.101]",
                           "lastclock": str(timestamp), "lastvalue": "100", "value_type": "3", "state": "0", "units": "bps"}],
-        }[method]
+        }.get(method, [])
 
     with (
         patch("custom_components.netorbit.coordinator.NetOrbitCoordinator._fortigate_get", autospec=True, side_effect=fortinet),

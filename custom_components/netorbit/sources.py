@@ -6,6 +6,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -220,6 +221,95 @@ def unifi_wireless(hass: HomeAssistant, now: float) -> dict[str, list[UnifiAssoc
     return out
 
 
+def unifi_ports(hass: HomeAssistant, now: float) -> dict[str, tuple[list[dict], set[str]]]:
+    """Read device and port evidence from UniFi's existing Home Assistant cache."""
+    areas = {}
+    registry = dr.async_get(hass)
+    for device in _all_devices(registry):
+        area = getattr(device, "area_id", None)
+        if area:
+            for kind, value in device.connections:
+                if kind == dr.CONNECTION_NETWORK_MAC and (mac := normalize_mac(value)):
+                    areas.setdefault(mac, set()).add(area)
+    result = {}
+    for entry in hass.config_entries.async_entries("unifi"):
+        rows, reasons = [], set()
+        result[entry.entry_id] = rows, reasons
+        api = getattr(getattr(entry, "runtime_data", None), "api", None)
+        handler = getattr(api, "devices", None)
+        if handler is None:
+            reasons.add("controller_cache_unavailable")
+            continue
+        try:
+            devices = _unifi_raw(handler, 257)
+        except Exception:  # noqa: BLE001
+            reasons.add("controller_cache_unavailable")
+            continue
+        if len(devices) > 256:
+            reasons.add("controller_device_limit")
+        port_budget = 1024
+        for raw in devices[:256]:
+            if not (mac := normalize_mac(raw.get("mac"))):
+                reasons.add("controller_device_identity_missing")
+                continue
+            when = raw.get("last_seen")
+            observed = when if type(when) in (int, float) and 0 < when <= now + 30 else None
+            if observed is None:
+                freshness = "unknown"
+                reasons.add("controller_timestamp_missing")
+            elif now - observed > UNIFI_CLIENT_FRESH:
+                freshness = "stale"
+                reasons.add("controller_observations_stale")
+            else:
+                freshness = "current"
+            uplink = raw.get("uplink")
+            upstream = normalize_mac(uplink.get("uplink_mac")) if isinstance(uplink, dict) else None
+            ports = raw.get("port_table")
+            if not isinstance(ports, list):
+                ports = []
+                reasons.add("controller_port_table_missing")
+            if len(ports) > 128:
+                reasons.add("controller_port_limit")
+            area = areas.get(mac, ())
+            fields = {
+                "mac": mac, "observed": observed, "freshness": freshness, "uplink_mac": upstream,
+                "area_id": next(iter(area)) if len(area) == 1 else None, "controller_name": _unifi_label(raw.get("name")),
+            }
+            rows.append(fields)
+            if len(ports) > port_budget:
+                reasons.add("controller_port_budget")
+            seen = set()
+            for port in ports[:min(128, port_budget)]:
+                port_budget -= 1
+                if not isinstance(port, dict):
+                    continue
+                index = port.get("port_idx")
+                if type(index) is not int or not 0 <= index <= 4096 or index in seen:
+                    reasons.add("controller_port_identity_missing")
+                    continue
+                seen.add(index)
+                speed, watts, if_index = port.get("speed"), port.get("poe_power"), port.get("ifindex")
+                try:
+                    power = float(watts)
+                    if not math.isfinite(power) or not 0 <= power <= 1000:
+                        power = None
+                except (TypeError, ValueError, OverflowError):
+                    power = None
+                rows.append({
+                    **fields, "port": index, "name": _unifi_label(port.get("ifname")) or _unifi_label(port.get("name")),
+                    "alias": _unifi_label(port.get("name")), "if_index": if_index if type(if_index) is int and if_index > 0 else None,
+                    "up": port.get("up") if type(port.get("up")) is bool else None,
+                    "speed_mbps": speed if type(speed) is int and 0 < speed <= 800_000 else None,
+                    "poe_enabled": port.get("poe_enable") if type(port.get("poe_enable")) is bool else None,
+                    "poe_watts": power,
+                })
+    return result
+
+
+def _unifi_label(value: Any) -> str | None:
+    return value.strip()[:128] if isinstance(value, str) and value.isprintable() and value.strip() else None
+
+
 def unifi_network(hass: HomeAssistant, now: float | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """({wireless client mac: AP mac}, {network device mac: IP}) read straight from the UniFi Network integration.
 
@@ -281,19 +371,21 @@ def _unifi_read(
                 mac, ip = normalize_mac(raw.get("mac")), raw.get("ip")
                 if mac and isinstance(ip, str) and ip:
                     ips[mac] = ip
-                if mac and raw.get("state") == 1:  # 1 = connected, as the UniFi integration reads it
+                seen = raw.get("last_seen")
+                stale = type(seen) in (int, float) and (not math.isfinite(seen) or not now - UNIFI_CLIENT_FRESH <= seen <= now + 30)
+                if mac and raw.get("state") == 1 and not stale:  # UniFi's connected state
                     online.add(mac)
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("NetOrbit couldn't read the UniFi client list: %s", err)
     return aps, ips, client_ips, online
 
 
-def _unifi_raw(handler: Any) -> list[dict[str, Any]]:
+def _unifi_raw(handler: Any, limit: int | None = None) -> list[dict[str, Any]]:
     """The raw dicts of a UniFi API handler (clients or devices)."""
     if handler is None:
         return []
     out = []
-    for key in list(handler):
+    for key in islice(handler, limit):
         raw = getattr(handler[key], "raw", None)
         if isinstance(raw, dict):
             out.append(raw)
