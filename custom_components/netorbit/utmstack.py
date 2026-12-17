@@ -27,6 +27,7 @@ MIN_POLL_SECONDS = 60
 DEFAULT_POLL_SECONDS = 300
 MAX_POLL_SECONDS = 3600
 MAX_ALERTS = 100
+MAX_PAGES = 2
 WINDOW_HOURS = 24
 
 
@@ -152,40 +153,58 @@ def parse_alert(raw: Any) -> dict[str, Any] | None:
 async def collect_utmstack(
     search: Callable[[dict], Awaitable[Any]], previous: ObservationSnapshot[list[dict]], now: datetime,
 ) -> ObservationSnapshot[list[dict]]:
-    """One bounded page per poll. A failed read keeps the last alerts and says why."""
+    """Read at most two pages of the same absolute window with last-good fallback."""
     stamp = now.isoformat()
 
     def failed(reason: str) -> ObservationSnapshot[list[dict]]:
         last = previous.status.last_success_at if previous.status else None
         return ObservationSnapshot(previous.data, CollectionStatus("failed", stamp, last, (reason,)))
 
-    try:
-        reply = await search(alert_query(now))
-    except UtmstackReadError as error:
-        return failed(str(error))
-    except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientSSLError):
-        return failed("tls_verification_failed")
-    except TimeoutError:
-        return failed("request_timeout")
-    except (aiohttp.ClientError, OSError):
-        return failed("connection_failed")
-    except (ValueError, RecursionError):
-        return failed("invalid_response")
-    data = reply.get("data") if isinstance(reply, dict) else None
-    # An empty page is written as null by some releases. Anything else unexpected is not "no alerts".
-    if data is None and isinstance(reply, dict) and reply.get("total") == 0:
-        data = []
-    if not isinstance(data, list):
-        return failed("invalid_response")
-    alerts = {alert["id"]: alert for raw in data[:MAX_ALERTS] if (alert := parse_alert(raw))}
-    if data and not alerts:
-        return failed("invalid_response")
-    total = reply.get("total")
-    reasons = []
-    if len(data) > MAX_ALERTS or type(total) is int and total > len(data):
-        reasons.append("alert_limit")
-    if len(alerts) < min(len(data), MAX_ALERTS):
-        reasons.append("some_alerts_unreadable")
+    async def read(page):
+        try:
+            reply = await search({**alert_query(now), "page": page})
+        except UtmstackReadError as error:
+            return None, None, str(error)
+        except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientSSLError):
+            return None, None, "tls_verification_failed"
+        except TimeoutError:
+            return None, None, "request_timeout"
+        except (aiohttp.ClientError, OSError):
+            return None, None, "connection_failed"
+        except (ValueError, RecursionError):
+            return None, None, "invalid_response"
+        data = reply.get("data") if isinstance(reply, dict) else None
+        total = reply.get("total") if isinstance(reply, dict) else None
+        if data is None and total == 0:
+            data = []
+        return (data, total, None) if isinstance(data, list) else (None, None, "invalid_response")
+
+    alerts, reasons = {}, []
+    for page in range(MAX_PAGES):
+        data, total, error = await read(page)
+        if error:
+            if not page:
+                return failed(error)
+            reasons.append(error)
+            # A partial second read does not erase recent older alerts already known.
+            since = (now - timedelta(hours=WINDOW_HOURS)).isoformat()
+            retained = [row for row in previous.data or () if row.get("started_at") and row["started_at"] >= since]
+            for row in retained:
+                if len(alerts) >= MAX_PAGES * MAX_ALERTS:
+                    break
+                alerts.setdefault(row["id"], {**row, "freshness": "stale"})
+            break
+        records = [alert for raw in data[:MAX_ALERTS] if (alert := parse_alert(raw))]
+        if data and not records and not page:
+            return failed("invalid_response")
+        alerts.update((row["id"], row) for row in records)
+        if len(records) < min(len(data), MAX_ALERTS):
+            reasons.append("some_alerts_unreadable")
+        more = type(total) is int and total > page * MAX_ALERTS + len(data)
+        if len(data) > MAX_ALERTS or more and (page + 1 == MAX_PAGES or len(data) < MAX_ALERTS):
+            reasons.append("alert_limit")
+        if len(data) != MAX_ALERTS or type(total) is int and not more:
+            break
     return ObservationSnapshot(
-        list(alerts.values()), CollectionStatus("partial" if reasons else "success", stamp, stamp, tuple(reasons)),
+        list(alerts.values()), CollectionStatus("partial" if reasons else "success", stamp, stamp, tuple(dict.fromkeys(reasons))),
     )

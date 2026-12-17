@@ -80,6 +80,20 @@ class CollectionReport:
         self.expanded_left = POLL_EXPANDED_LIMIT
         self.compressed_left = POLL_COMPRESSED_LIMIT
         self.timed_out = False
+        self.archive_at = {}
+        self.stream_expanded = defaultdict(int)
+        self.stream_compressed = defaultdict(int)
+
+    def remaining(self, stream, kind):
+        total = getattr(self, kind + "_left")
+        # One busy stream can use spare capacity within its allocation without starving the others.
+        quota = {"expanded": 14, "compressed": 10}[kind] if stream == "suricata" else 2
+        return min(total, quota * 1024 * 1024 - getattr(self, "stream_" + kind)[stream])
+
+    def consume(self, stream, kind, count):
+        field = kind + "_left"
+        setattr(self, field, max(0, getattr(self, field) - count))
+        getattr(self, "stream_" + kind)[stream] += count
 
     def note(self, source, stream, reason, counter=None):
         key = f"{source}.{stream}.{reason}"
@@ -160,28 +174,31 @@ def inflate(file, size, limit, stream, location, report):
     if size > limit:
         report.note(source, stream, "compressed_bytes", "limits")
         return None
-    if size > report.compressed_left:
-        report.note(source, stream, "poll_compressed_bytes", "limits")
+    if size > report.remaining(stream, "compressed"):
+        reason = "poll_compressed_bytes" if size > report.compressed_left else "stream_compressed_bytes"
+        report.note(source, stream, reason, "limits")
         return None
     # Use the fstat size as a snapshot boundary even when a writer is appending.
     payload = file.read(size)
-    report.compressed_left -= len(payload)
+    report.consume(stream, "compressed", len(payload))
     output = bytearray()
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(payload)) as zipped:
             while not report.expired(source, stream):
-                chunk = zipped.read1(min(READ_CHUNK, limit - len(output) + 1, report.expanded_left + 1))
+                available = report.remaining(stream, "expanded")
+                chunk = zipped.read1(min(READ_CHUNK, limit - len(output) + 1, max(0, available) + 1))
                 if not chunk:
                     return output
                 if len(output) + len(chunk) > limit:
-                    report.expanded_left = max(0, report.expanded_left - len(chunk))
+                    report.consume(stream, "expanded", len(chunk))
                     report.note(source, stream, "expanded_bytes", "limits")
                     return None
-                if len(chunk) > report.expanded_left:
-                    report.expanded_left = 0
-                    report.note(source, stream, "poll_expanded_bytes", "limits")
+                if len(chunk) > available:
+                    reason = "poll_expanded_bytes" if len(chunk) > report.expanded_left else "stream_expanded_bytes"
+                    report.consume(stream, "expanded", len(chunk))
+                    report.note(source, stream, reason, "limits")
                     return None
-                report.expanded_left -= len(chunk)
+                report.consume(stream, "expanded", len(chunk))
                 output.extend(chunk)
     except EOFError:
         # Current gzip writers may be mid-member. Keep decoded complete lines.
@@ -216,15 +233,21 @@ def read_records(location, stream, report):
             else:
                 limit = ACTIVE_LIMIT if source == "current_plain" else archive_limit
                 count = min(info.st_size, limit)
-                if count > report.expanded_left:
-                    report.note(source, stream, "poll_expanded_bytes", "limits")
+                if count > report.remaining(stream, "expanded"):
+                    reason = "poll_expanded_bytes" if count > report.expanded_left else "stream_expanded_bytes"
+                    report.note(source, stream, reason, "limits")
                     return
                 start = info.st_size - count
                 file.seek(start)
                 data = file.read(count)
-                report.expanded_left -= len(data)
+                report.consume(stream, "expanded", len(data))
+                if start and stream == "reporter":
+                    report.note(source, stream, "reporter_tail_only")
+                    report.incomplete.add(stream)
                 if start and data and os.pread(file.fileno(), 1, start - 1) != b"\n":
                     _, _, data = data.partition(b"\n")
+            if source in ("daily", "flat"):
+                report.archive_at[stream] = max(info.st_mtime, report.archive_at.get(stream, 0))
             for index, line in enumerate(io.BytesIO(data)):
                 if index % 32 == 0 and report.expired(source, stream):
                     return
@@ -325,8 +348,8 @@ class Samples:
         self.peer = peer
         self.report = report
         self.rows = defaultdict(dict)
-        self.latest_export_error = None
         self.reporter_events = {}
+        self.reporter_conflicts = set()
         self.overflow = set()
         self.ambiguous = set()
 
@@ -354,18 +377,10 @@ class Samples:
                 self.report.note(source, stream, "invalid_event_time", "invalid_rows")
                 continue
             if stream == "reporter":
-                message = row.get("message")
-                kinds = ()
-                if isinstance(message, str) and len(message) <= 2048 and age(self.now, stamp) <= REPORTER_WINDOW:
-                    kinds = frozenset(key for key, pattern in REPORTER_PATTERNS.items() if pattern.search(message))
-                    if kinds and len(self.reporter_events) < 4096:
-                        self.reporter_events[(stamp, message)] = kinds
-                    elif kinds and "reporter" not in self.report.incomplete:
-                        self.report.note(source, "reporter", "reporter_event_budget", "limits")
-                if (row.get("level") == "Reporter::ERROR" and isinstance(message, str)
-                        and (EXPORT.search(message) or any(key.startswith("syslog_") for key in kinds))
-                        and age(self.now, stamp) <= REPORTER_WINDOW):
-                    self.latest_export_error = max(self.latest_export_error or stamp, stamp)
+                self.keep_reporter(row, stamp, source)
+                # Multiple events with the same time are valid in Reporter. Track freshness separately.
+                self.keep(stream, "", stamp, Observation({}, source, modified))
+                continue
             peer = ""
             if stream in ("zeek", "peer_loss"):
                 peer = row.get("peer")
@@ -378,6 +393,33 @@ class Samples:
                 elif stream == "zeek" and not (WORKER.search(peer) or "pkts_link" in row or "pkt_lag" in row):
                     continue
             self.keep(stream, peer, stamp, Observation(row, source, modified))
+
+    def keep_reporter(self, row, stamp, source):
+        message, level = row.get("message"), row.get("level")
+        if not isinstance(message, str) or len(message) > 2048 or age(self.now, stamp) > REPORTER_WINDOW:
+            return
+        kinds = frozenset(key for key, pattern in REPORTER_PATTERNS.items() if pattern.search(message))
+        export_error = level == "Reporter::ERROR" and (
+            bool(EXPORT.search(message)) or any(key.startswith("syslog_") for key in kinds)
+        )
+        ident = row.get("event_id")
+        identifiable = isinstance(ident, str) and 0 < len(ident) <= 128
+        if not identifiable and not (kinds or export_error):
+            return
+        origin = tuple(value[:128] if isinstance(value, str) else None for value in (row.get("peer"), row.get("location")))
+        signature = (message, level if isinstance(level, str) else None)
+        key = (stamp, origin, ident if identifiable else signature)
+        previous = self.reporter_events.get(key)
+        if previous is not None:
+            if previous[0] != signature and key not in self.reporter_conflicts:
+                self.reporter_conflicts.add(key)
+                self.report.note(source, "reporter", "conflicting_event", "conflicts")
+            return
+        if len(self.reporter_events) >= 4096:
+            if "reporter" not in self.report.incomplete:
+                self.report.note(source, "reporter", "reporter_event_budget", "limits")
+            return
+        self.reporter_events[key] = signature, kinds, export_error
 
     def keep(self, stream, peer, stamp, entry):
         peers = self.rows[stream]
@@ -535,6 +577,25 @@ def stream_metrics(stream, now, rows):
     return metrics
 
 
+def publication_state(stream, report, now, started_at, interval):
+    if not interval:
+        return {"state": "unconfigured"}
+    observed = report.archive_at.get(stream)
+    if observed and observed > now + 30:
+        return {"state": "clock_mismatch"}
+    result = {"last_at": int(observed), "age_s": age(now, observed)} if observed else {}
+    deadline = interval + max(60, interval // 4)
+    if observed and now - observed <= deadline and observed >= started_at:
+        state = "on_schedule"
+    elif stream in report.incomplete or "all" in report.incomplete or report.timed_out:
+        state = "inspection_incomplete"
+    elif started_at and now - started_at <= deadline:
+        state = "awaiting_first"
+    else:
+        state = "missed"
+    return {**result, "state": state}
+
+
 def collect(config, now=None, boot=None):
     if now is None:
         now = time.time()
@@ -576,6 +637,8 @@ def collect(config, now=None, boot=None):
                         samples.ingest(stream, choices[index][2])
 
     metrics, sources, historical = {}, {}, {}
+    intervals = config.get("archive_interval_s", {})
+    publication = {stream: publication_state(stream, report, now, started_at, intervals.get(stream)) for stream in STREAMS}
     for stream in STREAMS:
         rows = samples.get(stream)
         if not rows:
@@ -589,7 +652,7 @@ def collect(config, now=None, boot=None):
             continue
         stamp, observation = rows[0]
         sample_age = age(now, stamp)
-        if observation.row is None:
+        if observation.row is None or stream == "reporter" and any(key[0] >= started_at for key in samples.reporter_conflicts):
             state = CONFLICT
         elif stamp >= started_at and sample_age <= FRESHNESS.get(stream, REPORTER_WINDOW):
             state = FRESH
@@ -614,17 +677,19 @@ def collect(config, now=None, boot=None):
             historical[stream] = {"event_at": stamp, **values}
             if started_at:
                 historical[stream]["boot_epoch"] = source["boot_epoch"]
-    if (samples.latest_export_error is not None and samples.latest_export_error >= started_at
-            and sources["reporter"]["state"] != CONFLICT):
-        metrics["export_error_at"] = int(samples.latest_export_error)
     if config.get("read_throttling", False):
         thermal_metrics(metrics)
     reporter_state = sources["reporter"]["state"]
     reporter = {"state": reporter_state}
     if reporter_state == FRESH and "reporter" not in report.incomplete and "all" not in report.incomplete and not report.timed_out:
         floor = max(now - REPORTER_WINDOW, started_at)
+        current = [(stamp, kinds, is_error) for (stamp, _origin, _identity), (_signature, kinds, is_error)
+                   in samples.reporter_events.items() if stamp >= floor]
+        errors = [stamp for stamp, _kinds, is_error in current if is_error]
+        if errors:
+            metrics["export_error_at"] = int(max(errors))
         for key in REPORTER_PATTERNS:
-            count_in_window = sum(key in kinds for (stamp, _), kinds in samples.reporter_events.items() if stamp >= floor)
+            count_in_window = sum(key in kinds for _stamp, kinds, _error in current)
             reporter[key] = count_in_window
             if not started_at or now - started_at >= REPORTER_WINDOW:
                 reporter[key + "_per_min"] = round(count_in_window * 60 / REPORTER_WINDOW, 3)
@@ -632,7 +697,7 @@ def collect(config, now=None, boot=None):
         reporter["state"] = INCOMPLETE
     return {
         "schema": 1, "metrics": metrics, "quality": report.quality, "sources": sources,
-        "historical": historical, "diagnostics": report.details, "reporter": reporter,
+        "historical": historical, "diagnostics": report.details, "reporter": reporter, "publication": publication,
         "execution_ms": round(1000 * (time.monotonic() - report.started)),
     }
 
@@ -773,7 +838,7 @@ def tcp_inventory(destinations, broker_port, proc="/proc"):
 ROLES = ("manager", "worker", "logger", "proxy", "zeek_other", "suricata", "supervisor")
 
 
-def process_sample(proc, supervisor, deadline):
+def process_sample(proc, supervisor, deadline, descriptors=True):
     rows = {}
     complete = True
     page = os.sysconf("SC_PAGE_SIZE")
@@ -794,7 +859,7 @@ def process_sample(proc, supervisor, deadline):
                     # Zeek cluster roles commonly appear in worker names and -i arguments.
                     role = next((key for key in ROLES[:4] if re.search(
                         rf"(?<![a-z]){key}(?:[-./0-9]|\x00|$)", cmd, re.I)), "zeek_other")
-                elif name == "suricata":
+                elif name.casefold() in ("suricata", "suricata-main", "suricata-engine"):
                     role = "suricata"
                 elif name in supervisor:
                     role = "supervisor"
@@ -803,21 +868,24 @@ def process_sample(proc, supervisor, deadline):
                 rss = max(0, int(fields[21])) * page
                 ticks = int(fields[11]) + int(fields[12])
                 identity = entry.name, int(fields[19])
+                sampled_at = time.monotonic()
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except (OSError, ValueError, IndexError):
                 complete = False
                 continue
-            try:
-                with os.scandir(f"{path}/fd") as descriptors:
-                    fds = 0
-                    for _ in descriptors:
-                        fds += 1
-                        if fds > 16384 or time.monotonic() >= deadline:
-                            raise ValueError("descriptor budget")
-            except (OSError, ValueError):
-                fds = None
-            rows[identity] = role, rss, ticks, fds
+            fds = None
+            if descriptors:
+                try:
+                    with os.scandir(f"{path}/fd") as handles:
+                        fds = 0
+                        for _ in handles:
+                            fds += 1
+                            if fds > 16384 or time.monotonic() >= deadline:
+                                raise ValueError("descriptor budget")
+                except (OSError, ValueError):
+                    fds = None
+            rows[identity] = role, rss, ticks, fds, sampled_at
     return rows, complete
 
 
@@ -825,14 +893,13 @@ def process_resources(proc, supervisor):
     start = time.monotonic()
     deadline = start + 1.2
     try:
-        before, first_complete = process_sample(proc, supervisor, deadline)
-        first_at = time.monotonic()
-        time.sleep(0.20)
+        before, first_complete = process_sample(proc, supervisor, deadline, descriptors=False)
+        time.sleep(0.25)
         after, second_complete = process_sample(proc, supervisor, deadline)
     except OSError:
         return {"state": "unavailable"}
-    elapsed = time.monotonic() - first_at
     groups = {}
+    ticks_per_second = os.sysconf("SC_CLK_TCK")
     for role in ROLES:
         members = {pid: row for pid, row in after.items() if row[0] == role}
         if not members and (role != "supervisor" or not supervisor):
@@ -840,10 +907,11 @@ def process_resources(proc, supervisor):
         group = {"processes": len(members), "rss_b": sum(row[1] for row in members.values())}
         if members and all(row[3] is not None for row in members.values()):
             group["fds"] = sum(row[3] for row in members.values())
-        if elapsed > 0 and members and before.keys() >= members.keys():
-            deltas = [row[2] - before[pid][2] for pid, row in members.items() if before[pid][0] == role]
-            if len(deltas) == len(members) and all(delta >= 0 for delta in deltas):
-                group["cpu_pct"] = round(100 * sum(deltas) / (elapsed * os.sysconf("SC_CLK_TCK")), 2)
+        previous = {pid for pid, row in before.items() if row[0] == role}
+        if members and first_complete and second_complete and previous == members.keys():
+            samples = [(row[2] - before[pid][2], row[4] - before[pid][4]) for pid, row in members.items()]
+            if all(delta >= 0 and elapsed >= 0.20 for delta, elapsed in samples):
+                group["cpu_pct"] = round(100 * sum(delta / elapsed for delta, elapsed in samples) / ticks_per_second, 2)
         groups[role] = group
     complete = first_complete and second_complete and all(
         group["processes"] == 0 or "fds" in group and "cpu_pct" in group for group in groups.values())
@@ -1019,7 +1087,7 @@ def load_config(path):
     if len(contents) > 4096:
         raise ValueError("configuration exceeds size limit")
     data = json.loads(contents)
-    if not isinstance(data, dict) or set(data) - {"active_dir", "archive_dir", "daily_archive_root", "zeek_peer", "read_throttling", "operations"}:
+    if not isinstance(data, dict) or set(data) - {"active_dir", "archive_dir", "daily_archive_root", "zeek_peer", "read_throttling", "operations", "archive_interval_s"}:
         raise ValueError("invalid settings")
     for key in ("active_dir", "archive_dir", "daily_archive_root"):
         path = data.get(key)
@@ -1032,6 +1100,11 @@ def load_config(path):
         raise ValueError("invalid peer selector")
     if type(data.get("read_throttling", False)) is not bool:
         raise ValueError("invalid throttling setting")
+    cadence = data.get("archive_interval_s", {})
+    if not isinstance(cadence, dict) or set(cadence) - STREAMS.keys() or any(
+        type(interval) is not int or not 300 <= interval <= 86400 for interval in cadence.values()
+    ):
+        raise ValueError("invalid archive publication interval")
     validate_operations(data.get("operations", {}))
     return data
 

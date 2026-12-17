@@ -78,6 +78,52 @@ class OperationsTest(unittest.TestCase):
         self.assertNotIn("export_reconnects_per_min", result["reporter"])
         self.assertNotIn("private-fragment", json.dumps(result))
 
+    def test_archive_cadence_is_independent_of_measurements_and_reboots(self):
+        fixture = test_collect.CollectorTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.write_daily_fixtures()
+        fixture.config["archive_interval_s"] = {"zeek": 3600}
+        now = test_collect.MAINT_NOW
+        result = collect.collect(fixture.config, now, {"started_at": now - 3600})
+        self.assertEqual(result["publication"]["zeek"], {"state": "on_schedule", "last_at": int(now - 1500), "age_s": 1500})
+        self.assertEqual(result["sources"]["zeek"]["state"], collect.DELAYED)
+        self.assertNotIn("zeek_drop_packets", result["metrics"])
+        self.assertEqual(result["publication"]["suricata"]["state"], "unconfigured")
+        after_restart = collect.collect(fixture.config, now, {"started_at": now - 600})
+        self.assertEqual(after_restart["publication"]["zeek"]["state"], "awaiting_first")
+        self.assertEqual(after_restart["historical"]["zeek"]["boot_epoch"], "previous")
+        missed = collect.collect(fixture.config, now + 4600, {"started_at": now - 600})
+        self.assertEqual(missed["publication"]["zeek"]["state"], "missed")
+
+    def test_reporter_keeps_distinct_events_and_withholds_conflicting_counts(self):
+        fixture = test_collect.CollectorTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        events = [
+            {"ts": NOW - 4, "event_id": key, "level": "Reporter::ERROR", "message": "syslog send failed"}
+            for key in ("example-A", "example-B")
+        ]
+        fixture.write("reporter", b"".join((json.dumps(row) + "\n").encode() for row in events + events))
+        self.assertEqual(fixture.collect()["reporter"]["syslog_send_errors"], 2)
+        events.append({**events[0], "message": "YARA cleanup timed out"})
+        fixture.write("reporter", b"".join((json.dumps(row) + "\n").encode() for row in events))
+        result = fixture.collect()
+        self.assertEqual(result["reporter"], {"state": collect.CONFLICT})
+        self.assertEqual(result["quality"]["conflicts"], 1)
+        self.assertNotIn("export_error_at", result["metrics"])
+
+    def test_suricata_cpu_uses_per_process_sample_clock_and_start_identity(self):
+        first = {(17, 42): ("suricata", 8192, 10, None, 2.0)}
+        second = {(17, 42): ("suricata", 8192, 35, 4, 2.5)}
+        with patch.object(collect.time, "sleep"), patch.object(collect.os, "sysconf", return_value=100):
+            with patch.object(collect, "process_sample", side_effect=[(first, True), (second, True)]):
+                self.assertEqual(collect.process_resources("/proc", None)["roles"]["suricata"]["cpu_pct"], 50)
+            with patch.object(collect, "process_sample", side_effect=[(first, True), ({(17, 43): second[(17, 42)]}, True)]):
+                result = collect.process_resources("/proc", None)
+                self.assertEqual(result["state"], "incomplete")
+                self.assertNotIn("cpu_pct", result["roles"]["suricata"])
+
     def test_ntpsec_selected_peer(self):
         result = "leap=00, stratum=2, offset=-1.5\n*192.0.2.5 .GPS. 1234 1 u 19 64 377 1.0 -1.5 0.1\n"
         with patch.object(collect, "bounded_command", return_value=result):

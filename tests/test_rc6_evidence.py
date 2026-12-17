@@ -211,6 +211,62 @@ async def test_utmstack_uses_only_the_documented_search_and_explains_failures() 
     assert limited.status.status == "partial" and limited.status.reasons == ("alert_limit",)
 
 
+async def test_utmstack_paginates_one_window_and_marks_second_page_fallback():
+    requests = []
+
+    async def search(body):
+        requests.append(body)
+        if body["page"] == 1:
+            return {"total": 101, "data": [_alert(id="example-last")]}
+        return {"total": 101, "data": [_alert(id=f"example-{i}") for i in range(100)]}
+
+    captured = await collect_utmstack(search, ObservationSnapshot(), NOW)
+    assert captured.status.status == "success" and len(captured.data) == 101
+    first, last = requests
+    assert {**first, "page": 1} == last
+
+    async def failed_tail(body):
+        if body["page"] == 1:
+            raise TimeoutError
+        return await search(body)
+
+    partial = await collect_utmstack(failed_tail, captured, NOW)
+    assert partial.status.status == "partial" and partial.status.reasons == ("request_timeout",)
+    assert next(a for a in partial.data if a["id"] == "example-last")["freshness"] == "stale"
+
+
+def test_zabbix_detection_history_retains_suppression_and_resolution():
+    def observation(kind, number, **status):
+        return {"relationship_type": kind, "local_device": "gateway", "freshness": "current",
+                "context": {"category": "security", "event_id": number, "event_value": "problem",
+                            "name": f"Synthetic detection {number}", "severity": 2, **status}}
+
+    detections = zabbix_detections([
+        observation("monitoring_event", "1", recovery_event_id="2"),
+        observation("monitoring_event", "3"),
+        observation("monitoring_problem", "3", suppressed=True),
+        observation("monitoring_problem", "4", acknowledged=True),
+    ])
+    assert {row["record_id"]: (row["workflow_status"], row["active"]) for row in detections} == {
+        "1": ("Resolved", False), "3": ("Suppressed", False), "4": ("Acknowledged", True),
+    }
+
+
+async def test_history_preserves_subsecond_samples_and_marks_unknown_intervals():
+    start = int(NOW.timestamp()) - 600
+    points = [(0, .0004), (30, .001), (60, .002), (90, .004), (420, .0012)]
+
+    async def get(method, args):
+        assert method == "history.get" and args["sortorder"] == "DESC"
+        return [{"clock": str(start + offset), "value": str(value)} for offset, value in reversed(points)]
+
+    result = await item_history(get, {"item_id": "1", "key": "icmppingsec", "name": "Latency", "units": "s",
+                                      "value_type": 0}, 1, NOW)
+    assert result["units"] == "s" and result["points"][0] == [start, .0004]
+    assert result["gaps"] == [[start + 90, start + 420]]
+    assert result["summary"] == pytest.approx({"latest": .0012, "minimum": .0004, "maximum": .004, "average": .00172})
+
+
 def test_alert_fields_are_allowlisted_and_detections_are_grouped() -> None:
     parsed = parse_alert(_alert())
     assert "secret payload" not in str(parsed) and "not-kept" not in str(parsed)

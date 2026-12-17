@@ -3827,6 +3827,228 @@ zabbix_export:
       tags:
       - tag: component
         value: stability
+    - uuid: 628aaf125d714ff797c9e8f2619ad320
+      name: Corelight zeek archive publication state
+      type: DEPENDENT
+      key: corelight.publication.zeek.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.zeek.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 5847766edd784eb4976cc03020c8cca7
+      name: Corelight zeek archive publication time
+      type: DEPENDENT
+      key: corelight.publication.zeek.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.zeek.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 07376a554230443caa0c460c22347fe3
+      name: Corelight loss archive publication state
+      type: DEPENDENT
+      key: corelight.publication.loss.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.loss.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 5d45155601034f05961f2d69d238f109
+      name: Corelight loss archive publication time
+      type: DEPENDENT
+      key: corelight.publication.loss.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.loss.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 679d3053637f42faa436bc666987a858
+      name: Corelight peer_loss archive publication state
+      type: DEPENDENT
+      key: corelight.publication.peer_loss.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.peer_loss.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: adefd794b55e4983804054706192bf08
+      name: Corelight peer_loss archive publication time
+      type: DEPENDENT
+      key: corelight.publication.peer_loss.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.peer_loss.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: feb42b0a645e4ec9b0ecb1e9ef0ddd54
+      name: Corelight suricata archive publication state
+      type: DEPENDENT
+      key: corelight.publication.suricata.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.suricata.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 62e57f634be54307b2566179c984e965
+      name: Corelight suricata archive publication time
+      type: DEPENDENT
+      key: corelight.publication.suricata.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.suricata.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 0f252af580fd4f1599549136fa0dd44f
+      name: Corelight bridge archive publication state
+      type: DEPENDENT
+      key: corelight.publication.bridge.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.bridge.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 38ea178911d64d8a91932eb0ddf85d96
+      name: Corelight bridge archive publication time
+      type: DEPENDENT
+      key: corelight.publication.bridge.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.bridge.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: 21842b7b2828496fb454442d447b770b
+      name: Corelight reporter archive publication state
+      type: DEPENDENT
+      key: corelight.publication.reporter.state
+      delay: '0'
+      history: 7d
+      trends: '0'
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.reporter.state
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
+    - uuid: aee618d0d6df4f5f88dc2ffb72729268
+      name: Corelight reporter archive publication time
+      type: DEPENDENT
+      key: corelight.publication.reporter.last_at
+      delay: '0'
+      history: 7d
+      trends: '90d'
+      value_type: UNSIGNED
+      units: unixtime
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.publication.reporter.last_at
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: publication
     macros:
     - macro: '{$CORELIGHT.POLL}'
       value: 1m
@@ -4440,6 +4662,60 @@ zabbix_export:
       - value: '4'
         newvalue: Flat archive
   triggers:
+  - uuid: 56bb20dfdb8e4f4aa3a8bd8df6e794f5
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.reporter.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.reporter.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected reporter archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
+  - uuid: cd6e00daa22d45858e728bb22147afa4
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected bridge archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
+  - uuid: 410c6f3480d345baa14d6706810d0398
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected suricata archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
+  - uuid: 287c9d35766c46c88c2f548129f982f9
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.peer_loss.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.peer_loss.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected peer_loss archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
+  - uuid: c9a0ee3ca51c4c919ca696372055877e
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.loss.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.loss.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected loss archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
+  - uuid: f7727d3e4545406d887bd77a820c3c45
+    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.zeek.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.zeek.state,{$CORELIGHT.NODATA})=0'
+    name: 'Corelight: Expected zeek archive publication missed'
+    priority: WARNING
+    tags:
+    - tag: scope
+      value: availability
+    - tag: component
+      value: publication
   - uuid: d4e126827d0e4377a60c5ba64ad7fb98
     expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>300 and nodata(/CyberCon
       Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s,3m)=0 and nodata(/CyberCon Corelight Software

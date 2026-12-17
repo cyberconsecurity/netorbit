@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "netorbit"
-VERSION: Final = "2026.12.0rc6"
+VERSION: Final = "2026.12.0rc7"
 
 # Config entry data
 CONF_SUBNET: Final = "subnet"

@@ -509,3 +509,14 @@ def test_fortigate_normalizes_display_port_names_without_guessing() -> None:
     assert inventory.interface("fgt", "Internal 5") == ("internal5", "resolved")
     inventory.entries["fgt"]["interfaces"].append({"name": "internal6", "alias": "Internal 5"})
     assert inventory.interface("fgt", "Internal 5") == ("Internal 5", "ambiguous")
+
+
+def test_policy_metadata_retains_direction_and_filters_scope_without_policy_evaluation():
+    result = parse_fortigate_logical("fortigate_policies", {"vdom": "lab", "results": [
+        {"policyid": 7, "name": "Example policy", "srcintf": [{"name": "tenant"}],
+         "dstintf": [{"name": "wan1"}, {"name": "vpn"}], "action": "accept", "status": "enable",
+         "srcaddr": [{"name": "excluded"}]},
+    ]}, "lab")
+    assert result == [{"vdom": "lab", "policy_id": 7, "name": "Example policy", "source_interfaces": ["tenant"],
+                       "destination_interfaces": ["wan1", "vpn"], "policy_action": "accept", "policy_status": "enable"}]
+    assert parse_fortigate_logical("fortigate_policies", {"vdom": "other", "results": []}, "lab") is None

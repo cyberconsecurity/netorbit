@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.0rc7
+
+- Reconcile shared identities from corroborated addresses and port observations. Preserve conflicting evidence and rank candidate paths across selected interfaces, VLANs, inline TAPs and wireless uplinks.
+- Add the Logical graph, improve graph fit and navigation, and highlight candidate hops and detection endpoints.
+- Show Zabbix active, suppressed and historical events separately. Add bounded UTMStack history and responsive charts with latency units and missing intervals.
+- Track Corelight archive publication independently of measurement freshness. Preserve storage history and add restart-aware publication, Reporter and process telemetry.
+
 ## 2026.12.0rc6
 
 - Redesign the Physical, Virtual, TAP/Monitoring, Wireless and Performance views around shared device identities, with named ports, readable routing and one line per link. Uncertain identities are labeled instead of guessed.

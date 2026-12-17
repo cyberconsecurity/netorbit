@@ -1310,3 +1310,10 @@ test("the card avoids syntax that older tablet browsers cannot read", () => {
   const source = require("node:fs").readFileSync(require.resolve("../custom_components/netorbit/frontend/netorbit-card.js"), "utf8");
   assert.deepEqual(source.split("\n").filter((line) => /\?\.[a-zA-Z[(]|\?\?|\|\|=|&&=/.test(line)), []);
 });
+
+
+test("Atlas history scales subsecond latency to readable units", () => {
+  const { noMeasure } = require("../custom_components/netorbit/frontend/netorbit-card.js");
+  assert.equal(noMeasure(.0012, "s"), "1.2 ms");
+  assert.equal(noMeasure(.0004, "s"), "400 µs");
+});

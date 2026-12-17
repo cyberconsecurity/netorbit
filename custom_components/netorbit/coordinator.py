@@ -1961,6 +1961,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             scope, "interface_configuration", row["name"], None,
                             classification="confirmed", local_device=None if is_switch else fortigate_key, layer="logical", **row,
                         )
+                    elif source == "fortigate_policies":
+                        record(scope, "policy_relationship", None, None, classification="confirmed",
+                               local_device=fortigate_key, layer="logical", policy_evaluation="unverified", **row)
                     elif source == "fortigate_zones":
                         for member in row["members"]:
                             record(

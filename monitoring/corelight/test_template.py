@@ -53,6 +53,9 @@ class TemplateTest(unittest.TestCase):
             self.assertIn(f"{stream}.state", paths["sources"])
             self.assertIn(f"{stream}.event_at", paths["sources"])
             self.assertIn(f"{stream}.publication_delay_s", paths["sources"])
+            self.assertEqual(set(sample["publication"][stream]), {"state"})
+            self.assertIn(f"{stream}.state", paths["publication"])
+            self.assertIn(f"{stream}.last_at", paths["publication"])
 
     def test_export_references_and_storage_owner(self):
         templates = [*self.export["template_groups"], self.template, *self.template["items"],

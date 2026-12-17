@@ -41,6 +41,14 @@ _CORELIGHT_STATUS = {
                      "corelight.system.disk_state", "corelight.system.kernel_state", "corelight.system.state"),
                     {"fresh", "incomplete", "unavailable", "unconfigured"}),
 }
+_CORELIGHT_STATUS.update(dict.fromkeys(
+    (f"corelight.publication.{stream}.state" for stream in ("zeek", "loss", "peer_loss", "suricata", "bridge", "reporter")),
+    {"unconfigured", "clock_mismatch", "on_schedule", "inspection_incomplete", "awaiting_first", "missed"},
+))
+_CORELIGHT_STATUS.update(dict.fromkeys(
+    (f"corelight.source.{stream}.boot_epoch" for stream in ("zeek", "loss", "peer_loss", "suricata", "bridge", "reporter")),
+    {"current", "previous"},
+))
 _CORELIGHT_STATUS["corelight.export.probe_state[utmstack]"] = _CORELIGHT_STATUS["corelight.export.probe_state[humio]"]
 
 _CORELIGHT_LIVE_METRIC = re.compile(r"^corelight\.(peer_loss|zeek|loss|suricata|bridge)_")
@@ -244,6 +252,7 @@ def _problem(raw: dict) -> dict[str, Any] | None:
         "event_id": event, "trigger_id": trigger, "name": _text(raw.get("name")),
         "severity": int(severity) if severity in "012345" and len(severity) == 1 else None,
         "started_at": _timestamp(raw.get("clock")), "acknowledged": str(raw.get("acknowledged")) == "1",
+        "recovery_event_id": zabbix_id(raw.get("r_eventid")),
         "suppressed": str(raw.get("suppressed")) == "1", "category": (category := _category(raw)),
         **({"detection": _detection(raw)} if category == "security" else {}),
     }
@@ -556,7 +565,7 @@ async def collect_zabbix(
                        if partial or rows is None else [])
 
     time_from = int(datetime.fromisoformat(now).timestamp()) - 86400
-    events_params = {**problem_params, "output": ["eventid", "objectid", "clock", "value", "severity", "name"],
+    events_params = {**problem_params, "output": ["eventid", "objectid", "clock", "value", "severity", "name", "r_eventid", "acknowledged", "suppressed"],
                      "selectHosts": ["hostid"], "limit": 129, "time_from": time_from}
     item_read, trigger_result, maps, event_result = await asyncio.gather(
         items_read(), trigger_read(), maps_read(),
@@ -660,9 +669,19 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
         if math.isfinite(value) and stamp - hours * 3600 <= at <= stamp:
             points.append((at, value))
     points.sort()
+    intervals = sorted(second[0] - first[0] for first, second in zip(points, points[1:]) if second[0] > first[0])
+    cadence = intervals[len(intervals) // 2] if len(intervals) >= 3 else None
+    gaps = [[first[0], second[0]] for first, second in zip(points, points[1:])
+            if cadence is not None and second[0] - first[0] > cadence * 3]
+    if points:
+        values = [value for _at, value in points]
+        result["summary"] = {"latest": values[-1], "minimum": min(values), "maximum": max(values),
+                             "average": math.fsum(value / len(values) for value in values)}
+    result["window"] = [stamp - hours * 3600, stamp]
+    result["gaps"] = gaps[:64]
     size = max(1, math.ceil(len(points) / MAX_HISTORY_POINTS))
     result["points"] = [
-        [group[-1][0], round(sum(value for _at, value in group) / len(group), 4)]
+        [group[-1][0], math.fsum(value / len(group) for _at, value in group)]
         for group in (points[start:start + size] for start in range(0, len(points), size))
     ]
     return {**result, "status": "partial" if len(raw) > 2000 else "success",

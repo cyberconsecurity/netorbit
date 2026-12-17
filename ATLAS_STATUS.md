@@ -142,3 +142,12 @@ The [RC6 guide](docs/ATLAS_RC6.md) has installation, rollback and the live accep
 ## Network Atlas 2026.12.0rc7
 
 Development starts from RC6 `37fa77294f4a3dac84b896c4ba1a5b63f1b59328`. The identity and path checkpoint passed 45 targeted tests covering short and qualified firewall names, competing LLDP claims, multi-homed interfaces, subnets, wireless direction, and the existing verified inline TAP cases. Controller port numbers retain their own namespace. Equivalent hops retain their source observations.
+
+| Existing record | RC7 change | Production acceptance |
+|---|---|---|
+| DEF-003, DEF-006, DEF-010 | Shared identities use corroborated addresses and source-qualified interfaces. Multi-homed and conflicting observations are retained. Logical and Virtual show scoped configuration and guest NIC membership. | Verify installed firewall aliases, AP ports, Garland and IoT switch identities, and bridge uplinks. |
+| DEF-007, DEF-009, DEF-012 | Graphs fit and pan on smaller viewports. Candidate traces rank equivalent paths by evidence. TAP preserves inline direction, configured copies, uncabled outputs, delivery and ingestion as distinct observations. | Verify inline cables, copied directions and coverage at each capture interface. |
+| DEF-026 | Existing CA and configured-leaf verification are used across collectors. Browser and Home Assistant checks use isolated HTTPS fixtures. | Verify the configured certificates against the installed endpoints. |
+| CL-035–CL-039 | Archive schedules are opt-in and independent of freshness. Restart checkpoints distinguish previous boot data. Reporter withholds conflicting totals, and archive budgets remain bounded. Zabbix 8.0.0 executed the existing calculations and retained IDs and history through template rollback and reimport. | Confirm the Pi's cadence, permissions and resource use across reboot cycles, and confirm receiver ingest timestamp fields. |
+
+The RC7 candidate passed the Python, card, isolated Home Assistant 2026.12.2, Chromium and WebKit checks listed in the release validation evidence. UTMStack analysis covers the most recent 24 hours and at most 200 alerts per poll. Missing FortiGate policy permissions and uncertain forwarding segments are visible in Atlas. Candidate paths have no packet-level firewall evaluation. See the [RC7 guide](docs/ATLAS_RC7.md) for installation and acceptance.

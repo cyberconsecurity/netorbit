@@ -124,7 +124,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await page.evaluate(() => { window.replies.trace_path = () => ({ status: "candidate", paths: [{ hops: [{ source_device: "hub:gateway", destination_device: "hub:core", source_interface: "lan1", destination_interface: "Port 1", relationship: "protocol_adjacency", classification: "confirmed", freshness: "current", vlan_ids: [] }], unknowns: ["forwarding_policy_unverified"] }] }); });
   await panels.getByRole("button", { name: "Show a possible network path" }).first().click();
   await panels.locator(".atlas-paths").waitFor();
-  assert.match(await panels.locator(".atlas-paths").innerText(), /does not show which way the observed traffic went[\s\S]*Edge firewall · lan1[\s\S]*Firewall policy is not checked/);
+  assert.match(await panels.locator(".atlas-paths").innerText(), /Candidate path from topology evidence[\s\S]*Edge firewall · lan1[\s\S]*Firewall policy is not checked/);
   await card.locator(".atlas-tracer > summary").click();
   await card.getByRole("combobox", { name: "Path from" }).fill("Edge firewall");
   await card.getByRole("combobox", { name: "Path to" }).fill("Core switch");
@@ -132,7 +132,9 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await card.locator(".atlas-trace-out ol").waitFor();
 
   await view("logical");
-  assert.ok(await card.locator("svg.map").isVisible());
+  assert.strictEqual(await card.locator("svg.map").isVisible(), false);
+  await geometry("logical");
+  assert.ok(await graph.locator('[data-kind="logical_route"]').count() >= 1);
   assert.strictEqual(await card.locator(".atlas-results details").count(), 4);
   await shot("logical");
   await view("overview");
@@ -155,11 +157,18 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.match(await panels.innerText(), /sensor restarted/);
   // A phone: the page itself never scrolls sideways.
   await page.setViewportSize({ width: 400, height: 860 });
-  for (const name of ["physical", "virtual", "wireless", "monitoring", "performance", "security"]) {
+  for (const name of ["physical", "logical", "virtual", "wireless", "monitoring", "performance", "security"]) {
     await view(name);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${name} fits a phone`);
   }
-  await graph.locator(".atlas-fit").waitFor({ state: "attached" });
+  await view("physical");
+  const fit = graph.getByRole("button", { name: "Fit diagram", exact: true });
+  if (await fit.count()) await fit.click();
+  const fitWidth = await graph.locator("svg").evaluate((svg) => svg.getBoundingClientRect().width);
+  const viewport = await graph.locator(".atlas-graph-scroll").evaluate((element) => element.clientWidth);
+  assert.ok(fitWidth <= viewport + 1, "the complete diagram fits the viewport");
+  await graph.getByRole("button", { name: "Zoom in", exact: true }).click();
+  assert.ok(await graph.locator("svg").evaluate((svg) => svg.getBoundingClientRect().width) > fitWidth, "zoom increases fitted size");
   await browser.close();
   console.log(`atlas views ok in ${ENGINE}`);
 })().catch((error) => { console.error(error); process.exit(1); });

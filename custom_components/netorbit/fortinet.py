@@ -33,6 +33,7 @@ LOGICAL_READS = {
         "format": "name|vdom|alias|type|status|mode|ip|interface|vlanid|member|fortilink|role|vrf",
     }),
     "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
+    "fortigate_policies": ("/api/v2/cmdb/firewall/policy", {"format": "policyid|name|srcintf|dstintf|action|status"}),
     "fortigate_static_routes": ("/api/v2/cmdb/router/static", {
         "format": "seq-num|status|dst|dstaddr|gateway|device|distance|priority|blackhole|vrf",
     }),
@@ -193,6 +194,16 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 "members": _names(row.get("member")), "fortilink": row.get("fortilink") == "enable",
                 "role": _text(row.get("role")), "vrf": _nonnegative(row.get("vrf")),
             }
+        elif source == "fortigate_policies":
+            ident = _nonnegative(row.get("policyid"))
+            raw_from, raw_to = row.get("srcintf"), row.get("dstintf")
+            if ident is None or any(not isinstance(side, list) or len(side) > 32 for side in (raw_from, raw_to)):
+                return None
+            origins, destinations = _names(raw_from), _names(raw_to)
+            if not origins or not destinations:
+                return None
+            item = {"policy_id": ident, "name": name, "source_interfaces": origins, "destination_interfaces": destinations,
+                    "policy_action": _text(row.get("action")), "policy_status": _text(row.get("status"))}
         elif source == "fortigate_zones":
             if not name:
                 return None
