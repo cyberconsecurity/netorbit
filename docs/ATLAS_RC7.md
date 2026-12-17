@@ -10,7 +10,7 @@ To roll back, repeat the file replacement with RC6 and restart Home Assistant. K
 
 ## Corelight and Zabbix 8.0
 
-1. Verify and extract the monitoring archive. Export the installed Zabbix template and record host overrides and any manually adjusted checks. Follow the [package upgrade instructions](../monitoring/corelight/README.md#upgrade-and-rollback).
+1. Verify and extract the monitoring archive. Export the installed Zabbix template and record host overrides and any manually adjusted checks. Follow **Upgrade and rollback** in `monitoring/corelight/README.md` inside the extracted package.
 2. Apply the in-place collector upgrade through the approved administrator procedure and retain the backup directory it prints. Preserve the local collector settings. Set `archive_interval_s` only for streams with a verified publication schedule.
 3. Import `template.yaml` with **Create missing** and **Update existing** enabled and **Delete missing** disabled. Keep the existing template linked to the sensor. RC7 adds `corelight.publication.*` dependent items and six missed-publication triggers. Existing keys, storage formulas and UUIDs stay stable.
 4. Check collector execution, active-agent values, storage history, boot identity and the configured streams' publication status. Receiver verification still uses read-only probes and the existing optional trapper items.
