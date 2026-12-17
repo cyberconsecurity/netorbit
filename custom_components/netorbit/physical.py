@@ -35,10 +35,15 @@ class PhysicalEndpoints:
             return next(iter(candidates)), "resolved"
         return reference, "ambiguous" if candidates else "unresolved"
 
+    def inventory(self, key: str) -> list[dict]:
+        canonical = self.redirects.get(key, key)
+        return [row for candidate in (canonical, *(alias for alias, target in self.redirects.items() if target == canonical))
+                for row in self.entries.get(candidate, {}).get("interfaces", ())]
+
     def interface(self, key: str, reference: str | int | None) -> tuple[str | int | None, str]:
         if reference is None:
             return None, "unspecified"
-        inventory = self.entries.get(key, {}).get("interfaces", ())
+        inventory = self.inventory(key)
         ref = str(reference).strip().casefold()
         network_names = [row for row in inventory if row.get("name") is not None]
         exact = [row for row in network_names if str(row["name"]).casefold() == ref]
@@ -53,6 +58,8 @@ class PhysicalEndpoints:
                 candidates.extend((str(port), f"bridge-port:{port}"))
             if row.get("port") is not None:
                 candidates.append(str(row["port"]))
+            if row.get("controller_port") is not None:
+                candidates.append(f"unifi-port:{row['controller_port']}")
             if row.get("name"):
                 candidates.append(f"if-name:{row['name']}")
             if ref in {str(item).casefold() for item in candidates if item is not None}:
@@ -70,7 +77,7 @@ class PhysicalEndpoints:
     def interface_details(self, key: str, port: str | int | None) -> dict:
         if port is None:
             return {}
-        inventory = self.entries.get(key, {}).get("interfaces", ())
+        inventory = self.inventory(key)
         matches = [row for row in inventory if row.get("name") == port or
                    (row.get("if_index") is not None and f"if-index:{row['if_index']}" == port)]
         return matches[0] if len(matches) == 1 else {}
@@ -87,8 +94,15 @@ class PhysicalEndpoints:
 
     @staticmethod
     def _select(inventory, matches, reference):
-        if len(matches) != 1:
-            return reference, "ambiguous" if matches else "unresolved"
+        if len(matches) > 1:
+            names = {str(row.get("name")).casefold() for row in matches}
+            indexes = {row["if_index"] for row in matches if row.get("if_index") is not None}
+            types = {row["interface_type"] for row in matches if row.get("interface_type")}
+            if len(names) != 1 or len(indexes) > 1 or len(types) > 1 or matches[0].get("name") is None:
+                return reference, "ambiguous"
+            return matches[0]["name"], "resolved"
+        if not matches:
+            return reference, "unresolved"
         row = matches[0]
         name = row.get("name")
         if name is not None and sum(

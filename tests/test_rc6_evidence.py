@@ -385,3 +385,29 @@ async def test_metric_history_service_refuses_items_the_atlas_does_not_show(hass
 
 def test_unreadable_search_error_is_a_value_error() -> None:
     assert issubclass(UtmstackReadError, ValueError)
+
+
+def test_lldp_firewall_short_name_and_fqdn_follow_corroboration_not_port_numbers():
+    from custom_components.netorbit.physical import PhysicalEndpoints
+
+    nodes = {"hub:gateway": {"ip": "192.0.2.1", "names": ("edge", "edge.lab.example"), "mac": "00:00:5e:00:53:11"},
+             "hub:ap": {"ip": "192.0.2.6", "names": ("hall-ap",), "mac": "00:00:5e:00:53:12"}}
+
+    def adjacency(peer, address, name):
+        return {"relationship_type": "protocol_adjacency", "local_device": "hub:core", "remote_device": peer,
+                "freshness": "current", "context": {"system_name": name, "management_ip": address}}
+
+    rows = reconcile_identities(nodes, [adjacency("EDGE.", "192.0.2.1", "edge.lab.example"),
+                                       adjacency("edge.lab.example", "192.0.2.1", "edge"),
+                                       adjacency("ambiguous", "192.0.2.1", "edge"),
+                                       adjacency("ambiguous", "192.0.2.6", "hall-ap")], {})
+    by_alias = {row.local_device: row for row in rows}
+    assert by_alias["EDGE."].remote_device == by_alias["edge.lab.example"].remote_device == "hub:gateway"
+    assert by_alias["ambiguous"].classification == "conflicting" and by_alias["ambiguous"].remote_device is None
+    inventory = PhysicalEndpoints({"hub:core": {"interfaces": [
+        {"name": "eth1", "if_index": 4, "bridge_ports": [7]},
+        {"name": "eth4", "if_index": 7, "controller_port": 4},
+    ]}})
+    assert inventory.interface("hub:core", "7") == ("eth1", "resolved")
+    assert inventory.interface("hub:core", "if-index:7") == ("eth4", "resolved")
+    assert inventory.interface("hub:core", "unifi-port:4") == ("eth4", "resolved")

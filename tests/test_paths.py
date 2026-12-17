@@ -74,3 +74,50 @@ async def test_trace_path_service_uses_collected_evidence(hass: HomeAssistant, f
     assert result["status"] == "candidate"
     assert result["paths"][0]["hops"][0]["relationship"] == "mac_reachability"
     assert result["paths"][0]["hops"][0]["classification"] == "inferred"
+
+
+def test_multihomed_endpoint_uses_selected_interface_and_keeps_provenance():
+    devices = {
+        "test-host": {"kind": "device", "name": "Test host", "interfaces": [
+            {"name": "eth0", "addresses": ["192.0.2.10/24"]},
+            {"name": "eth1", "addresses": ["198.51.100.10/24"]},
+        ]},
+        "hub:lab": {"kind": "hub", "name": "Lab switch", "interfaces": [
+            {"name": "lane0", "if_index": 41}, {"name": "lane1", "if_index": 42},
+        ]},
+    }
+    cable = _row("physical_cabling", "test-host", "hub:lab", "eth1", "lane1")
+    rows = [
+        _row("physical_cabling", "test-host", "hub:lab", "eth0", "lane0"), cable,
+        {**cable, "relationship_type": "protocol_adjacency", "remote_interface": "if-index:42", "source": "other-fixture"},
+    ]
+    assert trace_path(devices, rows, "Test host/eth0", "Lab switch/lane1")["status"] == "unknown_path"
+    result = trace_path(devices, rows, "198.51.100.10", "Lab switch/lane1")
+    [path] = result["paths"]
+    [hop] = path["hops"]
+    assert hop["source_interface"] == "eth1" and hop["relationship"] == "physical_cabling"
+    assert {row["source"] for row in hop["observations"]} == {"synthetic", "other-fixture"}
+
+
+def test_wireless_direction_and_virtual_membership_are_preserved():
+    rows = [
+        _row("controller_uplink", "ap-child", "ap-parent", "mesh0", "mesh1", layer="wireless"),
+        _row("wireless_association", "client", "ap-child", "radio0", "access-radio", layer="wireless", vlan_id=17),
+    ]
+    devices = {"ap-child": {"name": "Child", "role": "access_point"},
+               "ap-parent": {"name": "Parent", "role": "access_point"}}
+    forward = trace_path(devices, rows, "Child/mesh0", "Parent/mesh1", layer="wireless")
+    reverse = trace_path(devices, rows, "Parent/mesh1", "Child/mesh0", layer="wireless")
+    assert forward["paths"][0]["hops"][0]["detail"]["reported_direction"] == "child_to_parent"
+    assert reverse["paths"][0]["hops"][0]["detail"]["reported_direction"] == "parent_to_child"
+    assert trace_path(devices, rows, "Child", "Parent", layer="physical")["status"] == "unknown_path"
+
+
+def test_known_interface_subnet_anchors_route_without_claiming_delivery():
+    nodes = {"hub:gw": {"kind": "hub", "name": "Gateway"}}
+    rows = [_row("interface_configuration", "hub:gw", None, "vlan17", None,
+                 vlan_id=17, vdom="lab", subnet="192.0.2.1/24")]
+    found = trace_path(nodes, rows, "Gateway/vlan17", "192.0.2.99", vlan=17, vdom="lab")
+    assert found["paths"][0]["hops"][0]["relationship"] == "subnet_attachment"
+    assert found["policy_reachability"] == "unverified"
+    assert trace_path(nodes, rows, "Gateway", "192.0.2.99", vlan=18, vdom="lab")["status"] == "unknown_path"

@@ -105,7 +105,7 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .identity import SOURCE as IDENTITY_SOURCE, guest_aliases, parse_interface_map, reconcile_identities
+from .identity import SOURCE as IDENTITY_SOURCE, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
 from .physical import PhysicalEndpoints, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
@@ -2023,10 +2023,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
                 root.topology_collections = {**(root.topology_collections or {}), **statuses}
 
+        self._attach_identities(nodes)
         self._attach_zabbix(nodes)
         self._attach_taps(nodes)
         self._attach_detections(nodes)
-        self._attach_identities(nodes)
 
     def _attach_detections(self, nodes: dict[str, Node]) -> None:
         root = nodes[f"hub:{ROOT_HUB_ID}"]
@@ -2057,9 +2057,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def _attach_identities(self, nodes: dict[str, Node]) -> None:
         root = nodes[f"hub:{ROOT_HUB_ID}"]
         evidence = [row for node in nodes.values() for row in node.relationship_evidence or ()]
-        _entries, redirects = self._physical_entries(nodes, root)
+        entries, redirects = self._physical_entries(nodes, root)
         known = {
-            key: {"mac": node.mac, "ip": node.ip, "names": (node.name, node.hostname, node.fqdn), "label": node.name}
+            key: {"mac": node.mac, "ip": node.ip, "names": entries[key]["aliases"], "label": node.name}
             for key, node in nodes.items() if node.kind in ("hub", "device")
         }
         rows = reconcile_identities(known, evidence, {**guest_aliases(root.relationship_evidence or (), self._endpoint_macs(nodes)), **redirects})
@@ -2142,6 +2142,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             taps = []
         root = nodes[f"hub:{ROOT_HUB_ID}"]
         entries, redirects = self._physical_entries(nodes, root)
+        redirects.update(canonical_aliases(root.relationship_evidence or ()))
         management = PhysicalEndpoints(entries, redirects)
         bindings = {tap.id: management.device(tap.management_device) for tap in taps if tap.management_device}
         claims = Counter(key for key, state in bindings.values() if state == "resolved")
@@ -2291,8 +2292,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         for node in nodes.values():
             for row in node.relationship_evidence or ():
                 context = row["context"]
-                if row["relationship_type"] == "protocol_adjacency" and row["remote_device"] in endpoints.entries:
-                    port, state = endpoints.interface(row["remote_device"], row["remote_interface"])
+                if row["relationship_type"] == "protocol_adjacency":
+                    peer = endpoints.redirects.get(row["remote_device"], row["remote_device"])
+                    port, state = endpoints.interface(peer, row["remote_interface"])
+                    if peer != row["remote_device"]:
+                        context["remote_reference"] = row["remote_device"]
+                        row["remote_device"] = peer
                     if state == "resolved" and port != row["remote_interface"]:
                         context["remote_interface_reference"] = row["remote_interface"]
                         row["remote_interface"] = port
@@ -2324,6 +2329,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 for rows in peers.values():
                     for row in rows:
                         row["classification"] = "conflicting"
+
+        observations = [row for node in nodes.values() for row in node.relationship_evidence or ()
+                        if row["relationship_type"] in ("physical_cabling", "monitor_cabling", "protocol_adjacency")]
+        for raw, normalized in zip(observations, classify_conflicts([RelationshipEvidence(**row) for row in observations]), strict=True):
+            raw["classification"] = normalized.classification
 
     def _refresh_unifi_wireless(self, now: datetime) -> None:
         snapshots = {}
@@ -2425,10 +2435,6 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     matches = [row for row in inventory if
                                record["if_index"] is not None and row.get("if_index") == record["if_index"]
                                or row.get("name") and row["name"].casefold() == interface.casefold()]
-                    if not matches:
-                        # SNMP names the same socket differently. Its bridge port number is the controller's port number.
-                        numbered = [row for row in inventory if record["port"] in (row.get("bridge_ports") or ())]
-                        matches = numbered if len(numbered) == 1 else []
                     if len(matches) == 1:
                         interface = matches[0]["name"] or interface
                         if record["freshness"] == "current":

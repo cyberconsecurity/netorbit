@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
+from .physical import identity
 from .snmp import parse_mac
 from .topology import RelationshipEvidence
 
@@ -42,6 +43,34 @@ def parse_interface_map(text: str | None) -> dict[str, str]:
     return out
 
 
+def canonical_aliases(rows: Iterable[dict]) -> dict[str, str]:
+    """Resolve consistent evidence chains. A conflict or cycle leaves its origins distinct."""
+    claims = defaultdict(set)
+    blocked = set()
+    for row in rows:
+        local, remote = row.get("local_device"), row.get("remote_device")
+        kind, context = row.get("relationship_type"), row.get("context") or {}
+        if kind == "tap_port" and (management := context.get("management_node_key")):
+            claims[management].add(local)
+        if kind != "identity_match" or row.get("freshness") != "current":
+            continue
+        if row.get("classification") == "conflicting":
+            blocked.add(local)
+        elif remote and row.get("classification") in ("confirmed", "inferred"):
+            claims[local].add(remote)
+    aliases = {key: next(iter(targets)) for key, targets in claims.items() if len(targets) == 1 and key not in blocked}
+    resolved = {}
+    for key in aliases:
+        seen = {key}
+        target = aliases[key]
+        while target in aliases and target not in seen:
+            seen.add(target)
+            target = aliases[target]
+        if target not in seen and target not in blocked:
+            resolved[key] = target
+    return resolved
+
+
 def reconcile_identities(
     nodes: dict[str, dict[str, Any]], evidence: list[dict], redirects: dict[str, str],
 ) -> list[RelationshipEvidence]:
@@ -53,12 +82,15 @@ def reconcile_identities(
     by_ip, by_mac, by_name = (defaultdict(set) for _ in range(3))
     for key, node in nodes.items():
         if node.get("ip"):
-            by_ip[node["ip"]].add(key)
+            by_ip[identity(node["ip"])].add(key)
         if mac := parse_mac(node.get("mac")):
             by_mac[mac].add(key)
         for name in node.get("names") or ():
             if name:
-                by_name[str(name).casefold().rstrip(".")].add(key)
+                normalized = identity(str(name))
+                by_name[normalized].add(key)
+                if "." in normalized and not normalized[0].isdigit():
+                    by_name[normalized.split(".", 1)[0]].add(key)
     rows: dict[str, RelationshipEvidence] = {}
 
     def record(alias: str, target: str | None, classification: str, observed: dict | None = None, **context: Any) -> None:
@@ -87,7 +119,7 @@ def reconcile_identities(
         if not key.startswith("unifi:"):
             owners[mac] = key
             continue
-        matches = by_ip.get(address, set()) if address else set()
+        matches = by_ip.get(identity(address), set()) if address and row["freshness"] == "current" else set()
         named = by_name.get((context.get("controller_name") or "").casefold(), set())
         if len(matches) == 1:
             peer = next(iter(matches))
@@ -104,29 +136,50 @@ def reconcile_identities(
             record(key, None, "unknown", row, label=label, ip=address, mac=mac, candidates=candidates,
                    reason="several_devices_use_this_address" if matches else "same_name_only" if named else "not_on_the_map")
             owners[mac] = key
+    bssid_claims = defaultdict(set)
     for mac, owner in owners.items():
         row = controller[mac]
-        if mac not in by_mac:
+        if mac not in by_mac and row["freshness"] == "current":
             record(mac, owner, "confirmed", row, basis="controller hardware address", label=row["context"].get("controller_name"))
         for network in row["context"].get("networks") or ():
             bssid = network.get("bssid")
-            if bssid and bssid != mac and bssid not in by_mac:
-                record(bssid, owner, "confirmed", row, basis="access point BSSID", label=row["context"].get("controller_name"))
+            if bssid and bssid != mac and bssid not in by_mac and row["freshness"] == "current":
+                bssid_claims[bssid].add(owner)
+    for bssid, peers in bssid_claims.items():
+        if len(peers) == 1:
+            record(bssid, next(iter(peers)), "confirmed", basis="access point BSSID")
+        else:
+            record(bssid, None, "conflicting", candidates=sorted(peers)[:8], reason="several_devices_report_this_radio")
 
+    advertised = defaultdict(list)
     for row in evidence:
         if row["relationship_type"] != "protocol_adjacency":
             continue
         peer, context = row["remote_device"], row["context"]
         if not peer or peer in nodes or peer in rows or peer.startswith(("proxmox:", "tap:", "unifi:")):
             continue
-        name = (context.get("system_name") or "").casefold().rstrip(".")
-        matches = set(by_name.get(name, ())) if name else set()
-        address = context.get("management_ip")
-        located = by_ip.get(address, set()) if address else set()
+        advertised[peer].append(row)
+    for peer, reports in advertised.items():
+        sources = [row for row in reports if row["freshness"] == "current"]
+        candidates, located = set(), set()
+        for row in sources:
+            context = row["context"]
+            for name in (context.get("system_name"), peer):
+                if name:
+                    candidates.update(by_name.get(identity(name), ()))
+            if address := context.get("management_ip"):
+                located.update(by_ip.get(identity(address), ()))
+            for mac in (parse_mac(peer), parse_mac(context.get("chassis_id"))):
+                if mac:
+                    located.update(by_mac.get(mac, ()))
+        best = max(sources or reports, key=lambda row: row.get("observed_at") or "")
+        context = best["context"]
+        fields = {"label": context.get("system_name"), "ip": context.get("management_ip"),
+                  "mac": parse_mac(peer), "candidates": sorted(candidates | located)[:8]}
         if len(located) == 1:
-            record(peer, next(iter(located)), "inferred", row, basis="advertised management address", label=context.get("system_name"), ip=address)
-            continue
-        record(peer, None, "unknown", row, label=context.get("system_name"), ip=address, mac=parse_mac(peer),
-               candidates=sorted(matches | located)[:8],
-               reason="same_name_only" if matches else "neighbor_not_on_the_map")
+            record(peer, next(iter(located)), "inferred", best, basis="LLDP chassis or management address", **fields)
+        elif located:
+            record(peer, None, "conflicting", best, reason="neighbor_identity_conflict", **fields)
+        else:
+            record(peer, None, "unknown", best, reason="same_name_only" if candidates else "neighbor_not_on_the_map", **fields)
     return list(rows.values())

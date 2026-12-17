@@ -138,3 +138,7 @@ Validation:
 - Disposable Zabbix 8.0.0: a full role read every method. A restricted role failed only the methods it lacked.
 
 The [RC6 guide](docs/ATLAS_RC6.md) has installation, rollback and the live acceptance steps. The Communications layer is reserved for later work.
+
+## Network Atlas 2026.12.0rc7
+
+Development starts from RC6 `37fa77294f4a3dac84b896c4ba1a5b63f1b59328`. The identity and path checkpoint passed 45 targeted tests covering short and qualified firewall names, competing LLDP claims, multi-homed interfaces, subnets, wireless direction, and the existing verified inline TAP cases. Controller port numbers retain their own namespace. Equivalent hops retain their source observations.

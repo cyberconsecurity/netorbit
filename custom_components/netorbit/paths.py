@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass, replace
 from heapq import heappop, heappush
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_address, ip_interface, ip_network
 from itertools import count
 import re
 from typing import Any
+
+from .identity import canonical_aliases
+from .physical import PhysicalEndpoints, identity
 
 MAX_HOPS = 12
 MAX_VISITS = 5000
@@ -36,6 +39,7 @@ class PathHop:
     classification: str
     vlan_ids: tuple[int, ...] = ()
     detail: dict | None = None
+    observations: tuple[dict, ...] = ()
 
     @property
     def weight(self) -> int:
@@ -49,6 +53,8 @@ class PathHop:
         return replace(
             self, source_device=self.destination_device, destination_device=self.source_device,
             source_interface=self.destination_interface, destination_interface=self.source_interface,
+            detail={**self.detail, "reported_direction": "parent_to_child"} if self.detail and
+            self.detail.get("reported_direction") == "child_to_parent" else self.detail,
         )
 
 
@@ -97,7 +103,10 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
                 # An advertisement or learned address can pass through a TAP. It does not bypass
                 # the verified cable on that port or the chassis's configured direction.
                 continue
-        if kind in ("interface_configuration", "virtual_host_interface"):
+        if kind == "virtual_bridge_membership" and local == remote:
+            hop = _hop(row, local, "virtual", details={"configured": True, "member_resolution": context.get("member_resolution")})
+            hops.extend((hop, hop.reverse()))
+        elif kind in ("interface_configuration", "virtual_host_interface"):
             parents = [context["parent_interface"]] if context.get("parent_interface") else []
             members = [*(context.get("members") or ()), *(context.get("bridge_ports") or ()), *(context.get("bond_members") or ())]
             for name in [*parents, *members]:
@@ -106,7 +115,11 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
                                (row.get("local_interface"), name), {"configured": True})
                     hops.extend((hop, hop.reverse()))
         elif kind in _LAYERS and remote:
-            detail = {k: context[k] for k in ("ssid", "vdom", "vrf", "bridge", "protocol", "if_index", "fdb_id") if context.get(k) is not None}
+            detail = {k: context[k] for k in ("ssid", "vdom", "vrf", "bridge", "protocol", "if_index", "fdb_id",
+                                                "bridge_resolution", "remote_interface_resolution", "local_interface_resolution")
+                      if context.get(k) is not None}
+            if kind in ("wireless_association", "controller_uplink"):
+                detail["reported_direction"] = "child_to_parent"
             hop = _hop(row, remote, "wireless" if context.get("layer") == "wireless" else _LAYERS[kind], details=detail or None)
             hops.append(hop)
             if kind != "tap_forwarding":
@@ -126,22 +139,28 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
 def _routed_hops(rows: list[dict], address, vdom: str | None) -> list[PathHop]:
     groups = defaultdict(list)
     for row in rows:
-        if row.get("relationship_type") != "route":
+        kind, c = row.get("relationship_type"), row.get("context") or {}
+        if kind not in ("route", "interface_configuration") or vdom is not None and vdom != c.get("vdom"):
             continue
-        c = row.get("context") or {}
-        if vdom is not None and vdom != c.get("vdom") or not c.get("subnet"):
-            continue
-        try:
-            network = ip_network(c["subnet"], strict=False)
-        except ValueError:
-            continue
-        if address in network:
-            scope = (row["local_device"], c.get("vdom"), c.get("vrf"))
-            groups[scope].append((network.prefixlen, row))
+        for value in (c.get("subnet"), *(c.get("addresses") or ())):
+            try:
+                network = ip_network(value, strict=False)
+            except ValueError:
+                continue
+            if address in network:
+                scope = (row["local_device"], c.get("vdom"), c.get("vrf"))
+                candidate = row if kind == "route" else {
+                    **row, "relationship_type": "subnet_attachment",
+                    "context": {**c, "subnet": str(network), "configured": True},
+                }
+                groups[scope].append((network.prefixlen, candidate))
     hops = []
     for candidates in groups.values():
-        active = [record for record in candidates if not record[1]["context"].get("configured")]
-        available = active or candidates
+        active = [record for record in candidates if not record[1]["context"].get("configured")
+                  and record[1]["freshness"] == "current"]
+        longer_configured = [record for record in candidates if record[1]["relationship_type"] == "subnet_attachment" and
+                             record[1]["freshness"] == "current" and all(record[0] > route[0] for route in active)]
+        available = active + longer_configured or candidates
         longest = max(prefix for prefix, _row in available)
         for prefix, row in available:
             c = row["context"]
@@ -162,15 +181,22 @@ def _resolve(reference: str, names: dict[str, set[str]], interfaces: dict[str, d
         comparable = re.sub(r"[\s_-]+", " ", value)
         return {key for name, keys in names.items() if re.sub(r"[\s_-]+", " ", name) == comparable for key in keys}
 
-    folded = reference.strip().casefold()
+    folded = identity(reference)
     direct = sorted(device_keys(folded))
     if len(direct) == 1:
         return direct[0], None, []
     if len(direct) > 1:
         return None, None, direct
     if "/" in folded:
-        base, iface = folded.split("/", 1)
-        matches = sorted(key for key in device_keys(base) if iface in interfaces[key])
+        matches = []
+        # A qualified device name can itself contain slashes, as can the interface name.
+        for split in (index for index, char in enumerate(folded) if char == "/"):
+            base, iface = folded[:split], folded[split + 1:]
+            matches.extend((key, iface) for key in device_keys(base) if iface in interfaces[key])
+        if len(matches) == 1:
+            key, iface = matches[0]
+            return key, interfaces[key][iface], []
+        return None, None, sorted({key for key, _iface in matches})
     else:
         iface = folded
         matches = sorted(key for key, reported in interfaces.items() if iface in reported)
@@ -205,34 +231,56 @@ def trace_path(
     *, layer: str = "combined", vlan: int | None = None, vdom: str | None = None,
 ) -> dict[str, Any]:
     """Return bounded paths with evidence and explicit gaps, without transmitting probes."""
-    aliases = {
-        row["context"]["management_node_key"]: row["local_device"]
-        for row in evidence if row["relationship_type"] == "tap_port" and (row.get("context") or {}).get("management_node_key")
-    }
-    # A device proven to be the same under another key takes part in paths once. Uncertain matches stay separate.
+    aliases = canonical_aliases(evidence)
+    inventory = defaultdict(list)
+    for key, node in devices.items():
+        inventory[key].extend(node.get("interfaces") or ())
     for row in evidence:
-        if row["relationship_type"] == "identity_match" and row.get("remote_device") and row.get("classification") in ("confirmed", "inferred"):
-            aliases.setdefault(row["local_device"], aliases.get(row["remote_device"], row["remote_device"]))
-    if aliases:
-        evidence = [{
-            **row, "local_device": aliases.get(row.get("local_device"), row.get("local_device")),
-            "remote_device": aliases.get(row.get("remote_device"), row.get("remote_device")),
-        } for row in evidence]
+        key, kind = row.get("local_device"), row.get("relationship_type")
+        context = row.get("context") or {}
+        if key and kind in ("virtual_interface", "virtual_host_interface", "interface_configuration", "tap_port"):
+            if (port := row.get("local_interface")) is not None:
+                inventory[key].append({**context, "name": port, "altnames": [*(context.get("altnames") or ()), context.get("guest_name")]})
+    endpoints = PhysicalEndpoints({key: {"interfaces": items} for key, items in inventory.items()}, aliases)
+
+    def canonical_endpoint(row, side):
+        key, port = row.get(side + "_device"), row.get(side + "_interface")
+        device = aliases.get(key, key)
+        if port is not None and device:
+            port, _state = endpoints.interface(device, port)
+        return device, port
+
+    normalized = []
+    for row in evidence:
+        local, local_port = canonical_endpoint(row, "local")
+        remote, remote_port = canonical_endpoint(row, "remote")
+        normalized.append({**row, "local_device": local, "remote_device": remote,
+                           "local_interface": local_port, "remote_interface": remote_port})
+    evidence = normalized
     hops = _topology_hops(evidence)
     names = defaultdict(set)
     interfaces = defaultdict(dict)
-    transit = {key for key, node in devices.items() if node.get("kind") == "hub" or node.get("role") in _ROLES}
+    transit = {aliases.get(key, key) for key, node in devices.items() if node.get("kind") == "hub" or node.get("role") in _ROLES}
+    address_ports = defaultdict(set)
+    for alias, canonical in aliases.items():
+        names[identity(alias)].add(canonical)
     for key, node in devices.items():
         canonical = aliases.get(key, key)
         for value in (key, node.get("name"), node.get("ip"), node.get("mac"), node.get("hostname"), node.get("fqdn")):
             if value:
-                names[str(value).casefold()].add(canonical)
+                names[identity(str(value))].add(canonical)
         for iface in node.get("interfaces") or ():
             reported = iface.get("name") or iface.get("if_index")
             if reported is not None:
-                for value in (iface.get("name"), iface.get("if_index"), iface.get("id")):
+                for value in (iface.get("name"), iface.get("if_index"), iface.get("id"), *(iface.get("altnames") or ())):
                     if value is not None:
-                        interfaces[canonical][str(value).casefold()] = str(reported).casefold()
+                        canonical_port, state = endpoints.interface(canonical, value)
+                        if state == "resolved":
+                            interfaces[canonical][str(value).casefold()] = str(canonical_port).casefold()
+                        elif value == iface.get("if_index"):
+                            known = [entry for entry in endpoints.inventory(canonical) if entry.get("if_index") == value]
+                            if len(known) == 1 and not any(value in (entry.get("bridge_ports") or ()) for entry in endpoints.inventory(canonical)):
+                                interfaces[canonical][str(value)] = str(reported).casefold()
     for row in evidence:
         key, kind = row.get("local_device"), row.get("relationship_type")
         if key and kind in ("virtual_host", "guest_placement", "tap_port", "interface_inventory"):
@@ -241,6 +289,22 @@ def trace_path(
                 names[node_name.casefold()].add(key)
             if kind != "guest_placement":
                 transit.add(key)
+    for key, items in inventory.items():
+        canonical = aliases.get(key, key)
+        for iface in items:
+            for address in iface.get("addresses") or ():
+                try:
+                    host = str(ip_interface(address).ip)
+                except ValueError:
+                    continue
+                names[host].add(canonical)
+                if iface.get("name") is not None:
+                    address_ports[canonical, host].add(str(iface["name"]).casefold())
+            for alias in (*tuple(iface.get("altnames") or ()), iface.get("name")):
+                if alias is not None:
+                    canonical_port, state = endpoints.interface(canonical, alias)
+                    if state == "resolved":
+                        interfaces[canonical][str(alias).casefold()] = str(canonical_port).casefold()
     for hop in hops:
         key, port = hop.source_device, hop.source_interface
         names[key.casefold()].add(key)
@@ -253,20 +317,43 @@ def trace_path(
             "status": "ambiguous" if source_matches or destination_matches else "unknown_endpoint",
             "source_matches": source_matches[:20], "destination_matches": destination_matches[:20], "paths": [],
         }
+    if source_port is None and len(choices := address_ports[start, identity(source)]) == 1:
+        source_port = next(iter(choices))
+    if end_port is None and len(choices := address_ports[end, identity(destination)]) == 1:
+        end_port = next(iter(choices))
     if end.startswith("ip:") and layer != "physical":
         hops.extend(_routed_hops(evidence, ip_address(end[3:]), vdom))
-    graph = defaultdict(list)
-    for hop in sorted(hops, key=lambda h: (
+    equivalents = defaultdict(list)
+    ordered = sorted(hops, key=lambda h: (
         h.weight, h.source_device, h.destination_device, str(h.source_interface), str(h.destination_interface),
         h.evidence_source or "", h.observed_at or "",
-    )):
+    ))
+    for hop in ordered:
         if layer != "combined" and hop.layer != layer:
             continue
         if vlan is not None and hop.vlan_ids and vlan not in hop.vlan_ids:
             continue
         if vdom is not None and (hop.detail or {}).get("vdom") not in (None, vdom):
             continue
-        graph[hop.source_device].append(hop)
+        scope = (hop.detail or {}).get("vdom"), (hop.detail or {}).get("vrf")
+        key = (hop.source_device, hop.destination_device, str(hop.source_interface).casefold(),
+               str(hop.destination_interface).casefold(), scope, hop.vlan_ids,
+               (hop.detail or {}).get("gateway"))
+        equivalents[key].append(hop)
+    graph = defaultdict(list)
+    for matches in equivalents.values():
+        first = matches[0]
+        provenance = tuple({
+            "source": hop.evidence_source, "relationship": hop.relationship, "observed_at": hop.observed_at,
+            "classification": hop.classification, "freshness": hop.freshness,
+        } for hop in matches[:12])
+        graph[first.source_device].append(replace(
+            first, observations=provenance,
+            classification="conflicting" if any(h.classification == "conflicting" and h.freshness == "current" for h in matches)
+            else first.classification,
+        ))
+    for edges in graph.values():
+        edges.sort(key=lambda hop: hop.weight)
 
     sequence = count()
     pending = [(0, next(sequence), start, source_port, (), frozenset({(start, source_port)}))]
@@ -283,7 +370,7 @@ def trace_path(
                 gaps = ["forwarding_policy_unverified"]
                 if any(hop.relationship == "protocol_adjacency" for hop in path):
                     gaps.append("protocol_adjacency_without_cable_verification")
-                if any(hop.relationship == "controller_uplink" for hop in path):
+                if any(hop.relationship == "controller_uplink" and hop.layer != "wireless" for hop in path):
                     gaps.append("controller_uplink_without_cable_verification")
                 if any(hop.relationship in ("mac_reachability", "ip_reachability", "controller_client_port") for hop in path):
                     gaps.append("intermediate_hops_unverified")
@@ -293,9 +380,14 @@ def trace_path(
                     gaps.append("stale_or_unknown_observation")
                 if end.startswith("ip:"):
                     gaps.append("remaining_route_hops_unknown")
+                if any("unresolved" in (hop.detail or {}).values() for hop in path):
+                    gaps.append("interface_membership_unresolved")
+                if any(hop.source_interface is None or hop.destination_interface is None for hop in path):
+                    gaps.append("interface_evidence_incomplete")
                 if vlan is not None and any(not hop.vlan_ids for hop in path):
                     gaps.append("vlan_coverage_incomplete")
-                candidates.append({"hops": [asdict(hop) for hop in path], "unknowns": gaps})
+                candidates.append({"hops": [asdict(hop) for hop in path], "unknowns": gaps,
+                                   "evidence_cost": score, "layers": list(dict.fromkeys(hop.layer for hop in path))})
             continue
         if len(path) >= MAX_HOPS or (path and at not in transit):
             continue
@@ -318,4 +410,5 @@ def trace_path(
         "paths": candidates, "bounded": bool(pending and (visits >= MAX_VISITS or len(candidates) >= MAX_PATHS)),
         "potential_dependents": downstream(devices, end, 50),
         "dependency_basis": "layout", "policy_reachability": "unverified",
+        "unresolved": [] if candidates else ["no_evidence_chain_for_selected_endpoints"],
     }
