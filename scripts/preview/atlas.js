@@ -138,6 +138,9 @@
     // Logical evidence, enough for the list.
     [10, 20, 30].forEach((vlan) => put("interface_configuration", "fortigate_interface_config", fw, "vlan" + vlan, null, null, { layer: "logical", vlan_id: vlan, parent_interface: "lan1", address: `198.51.100.${vlan}/28`, zone: "inside", configured: true }));
     put("route", "fortigate_routes", fw, "wan1", "isp:provider", null, { layer: "logical", subnet: "0.0.0.0/0", gateway: "198.51.100.1" });
+    if (options.dense) for (let i = 0; i < 310; i++) put("route", "fortigate_routes", fw, "wan1", null, null, {
+      layer: "logical", subnet: `198.18.${Math.floor(i / 64)}.${i % 64 * 4}/30`, gateway: "198.51.100.1",
+    });
 
     const status = (value, reasons, label) => ({ status: value, last_attempt_at: now(), last_success_at: value === "failed" ? old(4000) : now(), reasons: reasons || [], label });
     const top = states["sensor.netorbit_edge_firewall"].attributes;
@@ -148,5 +151,5 @@
     states["sensor.netorbit_devices_online"] = { entity_id: "sensor.netorbit_devices_online", state: "60", attributes: { netorbit: true, kind: "summary", stale_hours: 24, mode: "manual", config_entry_id: "preview", suggested_hubs: [], new_devices: [] } };
     return states;
   }
-  Object.assign(window.NETORBIT_SCENARIOS, { atlas: scenario({}), atlasquiet: scenario({ quiet: true, warm: true }) });
+  Object.assign(window.NETORBIT_SCENARIOS, { atlas: scenario({}), atlasdense: scenario({ dense: true }), atlasquiet: scenario({ quiet: true, warm: true }) });
 })();

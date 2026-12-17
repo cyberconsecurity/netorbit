@@ -1209,8 +1209,8 @@ test("virtual graph shows configured bridge memberships, guests, and only verifi
   assert.equal(graph.nodes.find((node) => node.label === "eno1").jump.view, "physical");
   // Guest NICs are rows of their guest. The unused NIC is listed on the host, not drawn as a loose box.
   const qemu = graph.nodes.find((node) => node.key === vm), container = graph.nodes.find((node) => node.key === lxc);
-  assert.deepEqual([...qemu.ports.values()].map((p) => [p.label, p.stale]), [["net0 · VLAN 40", true]]);
-  assert.deepEqual([...container.ports.keys()], ["eth0 · VLAN 17 · 198.51.100.42/24"]);
+  assert.deepEqual([...qemu.ports.values()].map((p) => [p.label, p.stale]), [["net0 · Configured VLAN 40", true]]);
+  assert.deepEqual([...container.ports.keys()], ["eth0 · Configured VLAN 17 · 198.51.100.42/24"]);
   assert.equal(graph.nodes.some((node) => node.label === "eno2"), false);
   assert.deepEqual(graph.lanes.map((lane) => [lane.label, lane.guests, lane.loose.map((i) => i.name)]), [["pve-lab", 2, ["eno2"]]]);
   const closed = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host]));
@@ -1250,7 +1250,9 @@ test("Atlas draws one device and one link when several sources report them", () 
   const graph = NO.netorbitEvidenceGraph(entities, "physical");
   assert.deepEqual(graph.nodes.map((node) => node.label).sort(), ["Barn switch", "Core switch", "Gateway"]);
   assert.equal(graph.nodes.find((node) => node.label === "Core switch").role, "Switch");
-  assert.deepEqual(graph.edges.map((e) => [e.kind, e.p.label, e.q.label, e.observations.length]).sort(), [["physical_cabling", "lan2", "Port 2", 2], ["protocol_adjacency", "lan1", "Port 1", 2]]);
+  assert.deepEqual(graph.edges.map((e) => [e.kind, e.p.label, e.q.label, e.observations.length]).sort(), [
+    ["controller_uplink", "Port not reported", "Port not reported", 1], ["physical_cabling", "lan2", "Port 2", 1], ["protocol_adjacency", "lan1", "Port 1", 2],
+  ]);
   const barn = graph.nodes.find((node) => node.label === "Barn switch");
   assert.equal(barn.identity, "unknown");
   assert.match(NO.netorbitAtlasPanels(entities, "physical", {}, () => null), /Barn switch.*Only the name matches a map device.*Core switch/s);
@@ -1316,4 +1318,25 @@ test("Atlas history scales subsecond latency to readable units", () => {
   const { noMeasure } = require("../custom_components/netorbit/frontend/netorbit-card.js");
   assert.equal(noMeasure(.0012, "s"), "1.2 ms");
   assert.equal(noMeasure(.0004, "s"), "400 µs");
+  assert.equal(noMeasure(.0004, "bps"), "0.0004 b/s");
+});
+
+test("Logical topology opens bounded groups and can find a route past the former display limit", () => {
+  const gateway = "hub:gateway";
+  const rows = Array.from({ length: 300 }, (_, i) => atlasRow("route", gateway, "lan1", null, null,
+    { layer: "logical", vdom: "root", subnet: `198.51.${Math.floor(i / 64) + 4}.${i % 64 * 4}/30`, configured: false }));
+  rows.push(atlasRow("interface_configuration", gateway, "lan1", null, null, { layer: "logical", vdom: "root", interface_type: "physical" }));
+  const entities = [atlasState(gateway, "Fixture gateway", { relationship_evidence: rows })];
+  const open = new Set();
+  let graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
+  assert.ok(graph.nodes.length <= 4 && !graph.truncated);
+  open.add(graph.nodes.find((node) => node.label === "root").key);
+  graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
+  open.add(graph.nodes.find((node) => node.label === "Routes").key);
+  graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
+  assert.ok(graph.nodes.length <= 15 && graph.nodes.some((node) => node.role === "Group" && node.group));
+  const query = rows[299].context.subnet;
+  graph = NO.netorbitEvidenceGraph(entities, "logical", { query }, undefined, open);
+  assert.ok(graph.nodes.some((node) => node.label === query));
+  assert.match(NO.netorbitEvidenceSvg(graph, "logical"), /Logical topology/);
 });

@@ -116,7 +116,8 @@ def test_parse_fortigate_ports_keeps_physical_ports_and_matches_lldp() -> None:
     ports, nbs = parse_fortigate_ports(INTERFACES, LLDP)
     assert [p["name"] for p in ports.values()] == ["wan1", "wan2", "internal1", "internal2", "internal3", "a", "b"]
     by = {p["name"]: (n, p) for n, p in ports.items()}
-    assert by["internal2"][1] == {"name": "internal2", "label": "int2", "alias": None, "speed": 100, "up": True}
+    assert by["internal2"][1] == {"name": "internal2", "label": "int2", "alias": None, "speed": 100, "up": True,
+                                "mac": "00:00:5e:00:53:e4"}
     assert by["wan2"][1]["up"] is False and by["wan2"][1]["speed"] is None and by["wan2"][1]["alias"] == "Management_Use"
     assert [(nb["port_name"], nb["system_name"]) for nb in nbs] == [
         ("b", CORE), ("internal2", "core-switch"), ("nonexistent", "x"),

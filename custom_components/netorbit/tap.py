@@ -282,7 +282,8 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
             attachments[peer].append((source, row, c.get("bridge_resolution")))
         elif kind == "monitoring_metric" and (
             (c.get("reported_interface") and row["local_interface"] is not None) or
-            c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop", "corelight.export.last_received"))
+            c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop",
+                                         "corelight.suricata_packets", "corelight.zeek_pkts", "corelight.export.last_received"))
         ):
             telemetry[source].append(row)
     paths = []
@@ -317,11 +318,12 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                 if target not in seen and resolution == "resolved" and row["freshness"] == "current":
                     seen.add(target)
                     queue.append((target, depth + 1))
-            for metric in telemetry[endpoint] + telemetry[(endpoint[0], None)]:
+            for metric in telemetry[endpoint] + (telemetry[(endpoint[0], None)] if endpoint[1] is not None else []):
                 if len(paths) >= maximum:
                     return paths, True
                 c = metric["context"]
                 receipt = c["key"].startswith("corelight.export.last_received")
+                processing = c["key"].startswith(("corelight.suricata_packets", "corelight.zeek_pkts"))
                 current = metric["freshness"] == "current" and metric["classification"] == "confirmed" and c.get("value") is not None
                 if receipt and current:
                     current = 0 <= now.timestamp() - c["value"] <= 900
@@ -330,6 +332,7 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                     metric["source"], metric["observed_at"], "current" if current else "stale", metric["classification"],
                     None, None, {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
                                  "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
-                                 "verification_status": "receiver_confirmation" if receipt else "counters_only"},
+                                 "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),
+                                 "verification_status": "receiver_confirmation" if receipt else "application_counters" if processing else "counters_only"},
                 ))
     return paths, False

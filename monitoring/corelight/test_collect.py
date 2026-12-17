@@ -185,7 +185,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(result["metrics"]["zeek_sample_age_s"], 2017)
         self.assertEqual(result["sources"]["zeek"], {
             "state": collect.DELAYED, "event_at": int(MAINT_NOW) - 2018,
-            "location": collect.SOURCE_CODES["daily"], "publication_delay_s": 517,
+            "location": collect.SOURCE_CODES["daily"], "publication_delay_s": 517, "inspection": "complete",
         })
         self.assertEqual(result["diagnostics"]["current_gzip.zeek.empty"], 1)
         self.assertNotIn("zeek_drop_packets", result["metrics"])
@@ -271,6 +271,20 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(result["sources"]["loss"]["state"], collect.DELAYED)
         self.assertGreater(result["metrics"]["loss_sample_age_s"], 71 * 86400)
         self.assertNotIn("loss", result["historical"])
+
+    def test_fresh_pair_avoids_inflating_older_flat_suricata(self):
+        self.ingest_fixture("suricata_stats")
+        filename = self.archive / "suricata_stats-30-01-01_00.00.00.log.gz"
+        filename.write_bytes(gzip.compress(b"x" * (collect.SURICATA_ARCHIVE_LIMIT + 1)))
+        os.utime(filename, (NOW - 500, NOW - 500))
+        result = self.collect()
+        self.assertEqual(result["diagnostics"]["flat.suricata.older_archive_metadata_only"], 1)
+        self.assertEqual(result["quality"]["limits"], 0)
+        self.assertEqual(result["sources"]["suricata"]["inspection"], "complete")
+        (self.active / "suricata_stats.log").unlink()
+        result = self.collect()
+        self.assertEqual(result["diagnostics"]["flat.suricata.expanded_bytes"], 1)
+        self.assertEqual(result["sources"]["suricata"]["inspection"], "incomplete")
 
     def test_reconciles_families_by_event_and_deduplicates_offset_variants(self):
         self.write_daily_fixtures()

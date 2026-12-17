@@ -235,6 +235,57 @@ async def test_utmstack_paginates_one_window_and_marks_second_page_fallback():
     assert next(a for a in partial.data if a["id"] == "example-last")["freshness"] == "stale"
 
 
+async def test_utmstack_11_4_8_search_contract_and_unsupported_version():
+    """The tagged ElasticsearchResource returns a list and a total header, with one-based search offsets."""
+    import json
+
+    pages = []
+    legacy = _alert(severity=3, status=6, protocol="tcp")
+    legacy.pop("parentId", None)
+
+    class Reply:
+        status = 200
+        headers = {"X-Total-Count": "101"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        @property
+        def content(self):
+            async def chunks(_limit):
+                ids = range(100) if pages[-1] == 1 else [100]
+                yield json.dumps([{**legacy, "id": f"synthetic-{i}"} for i in ids]).encode()
+
+            return SimpleNamespace(iter_chunked=chunks)
+
+    def post(url, **request):
+        assert url == "https://192.0.2.60/api/elasticsearch/search"
+        assert request["headers"]["Utm-Api-Key"] == "example-key" and request["ssl"] is True
+        assert request["allow_redirects"] is False and request["timeout"].total == 10
+        params = request["params"]
+        assert {**params, "page": 1} == {"page": 1, "size": 100, "top": 201, "indexPattern": "v11-alert-*", "sort": "@timestamp,desc"}
+        assert request["json"] == [{"field": "parentId", "operator": "DOES_NOT_EXIST"},
+                                    {"field": "@timestamp", "operator": "IS_BETWEEN", "value": ["2025-12-31T12:00:00Z", "2026-01-01T12:00:00Z"]}]
+        pages.append(params["page"])
+        return Reply()
+
+    config = utmstack_connection("https://192.0.2.60", "example-key", 300, version="11.4.8")
+
+    async def search(body):
+        return await utmstack_search(SimpleNamespace(post=post), config, body)
+
+    result = await collect_utmstack(search, ObservationSnapshot(), NOW, config.version)
+    assert pages == [1, 2] and len(result.data) == 101 and result.status.status == "success"
+    alert = result.data[0]
+    assert (alert["severity"], alert["status"], alert["protocol"]) == ("high", "False positive", "tcp")
+    assert not utmstack_detections([alert])[0]["active"]
+    unsupported = await collect_utmstack(search, ObservationSnapshot(), NOW, "11.5")
+    assert unsupported.status.reasons == ("unsupported_utmstack_version",) and pages == [1, 2]
+
+
 def test_zabbix_detection_history_retains_suppression_and_resolution():
     def observation(kind, number, **status):
         return {"relationship_type": kind, "local_device": "gateway", "freshness": "current",
@@ -281,7 +332,7 @@ def test_alert_fields_are_allowlisted_and_detections_are_grouped() -> None:
         return {"relationship_type": "monitoring_problem", "local_device": "hub:x", "freshness": "current", "context": {
             "event_id": event, "category": category, "name": "Example sensor match", "severity": 4, "started_at": "2026-01-01T11:55:00+00:00", **extra}}
 
-    flow = {"source_ip": "203.0.113.9", "destination_ip": "192.0.2.10", "destination_port": 443}
+    flow = {"source_ip": "203.0.113.9", "destination_ip": "192.0.2.10", "destination_port": 443, "signature": records[0]["name"]}
     zabbix = zabbix_detections([problem("1", "operational"), problem("2", "security_control"), problem("3", "security", detection=flow)])
     assert [row["record_id"] for row in zabbix] == ["3"]
     groups = corroborate([records[0], *zabbix])

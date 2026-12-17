@@ -13,7 +13,7 @@ from .topology import RelationshipEvidence
 
 MAX_DETECTIONS = 200
 CORROBORATION_WINDOW = 900
-_CLOSED = {"completed", "merged"}
+_CLOSED = {"completed", "merged", "ignored", "false positive"}
 # Ad and tracker filtering is an ordinary DNS policy result, not a threat.
 _FILTERING = re.compile(r"\b(ad[- ]?block\w*|ad[- ]?guard|pi-?hole|advertis\w*|tracker (?:domain|block)\w*)\b", re.I)
 
@@ -42,7 +42,7 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
         if is_filtering(alert["name"], alert["category"], alert["data_type"]):
             continue
         status = (alert["status"] or "").casefold()
-        false_positive = any(tag.casefold() == "false positive" for tag in alert["tags"])
+        false_positive = status == "false positive" or any(tag.casefold() == "false positive" for tag in alert["tags"])
         source, target = alert["adversary"], alert["target"]
         out.append({
             "provider": "utmstack", "source": "utmstack_alerts", "record_id": alert["id"], "name": alert["name"],
@@ -55,7 +55,7 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
             "source_ip": source["ip"], "source_host": source["host"], "source_mac": source["mac"], "source_port": source["port"],
             "destination_ip": target["ip"], "destination_host": target["host"], "destination_mac": target["mac"],
             "destination_port": target["port"], "protocol": alert["protocol"],
-            "direction": _direction(source["ip"], target["ip"]), "direction_basis": "address_scope",
+            "direction": _direction(source["ip"], target["ip"]), "direction_basis": "address_scope", "provider_version": alert.get("version"),
             "reported_by": " · ".join(v for v in (alert["data_type"], alert["data_source"]) if v) or None,
             "freshness": alert.get("freshness", "current"),
         })
@@ -107,8 +107,7 @@ def _at(value: str | None) -> float | None:
 def corroborate(records: list[dict]) -> list[list[dict]]:
     """Group reports of one detection. Every report stays available inside its group.
 
-    Reports join when both name the same source and destination, and either carry the same detection
-    name or come from different providers within fifteen minutes on the same destination port.
+    Reports join when they name the same detection and endpoint pair within fifteen minutes.
     """
     groups: list[list[dict]] = []
     ordered = sorted(records, key=lambda row: (-row["severity_rank"], row["started_at"] or "", row["record_id"]))
@@ -125,9 +124,7 @@ def corroborate(records: list[dict]) -> list[list[dict]]:
             near = when is not None and other is not None and abs(when - other) <= CORROBORATION_WINDOW
             same_name = first["name"].casefold() == record["name"].casefold()
             protocols = {row["protocol"].casefold() for row in (first, record) if row.get("protocol")}
-            corroborates = (first["provider"] != record["provider"] and first["destination_port"] is not None
-                            and record["destination_port"] is not None)
-            if near and len(ports) < 2 and len(protocols) < 2 and (same_name or corroborates):
+            if near and len(ports) < 2 and len(protocols) < 2 and same_name and first["provider"] != record["provider"]:
                 home = group
                 break
         if home is None:

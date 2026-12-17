@@ -133,6 +133,8 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await view("logical");
   assert.strictEqual(await card.locator("svg.map").isVisible(), false);
+  await graph.getByRole("button", { name: "Expand Interfaces", exact: true }).click();
+  await graph.getByRole("button", { name: "Expand Routes", exact: true }).click();
   await geometry("logical");
   assert.ok(await graph.locator('[data-kind="logical_route"]').count() >= 1);
   assert.strictEqual(await card.locator(".atlas-results details").count(), 4);
@@ -149,6 +151,20 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await page.evaluate(() => window.pushHass());
   assert.strictEqual(await panels.locator("[data-map-host]").first().inputValue(), "hub:core");
   assert.ok(await inspect.isVisible());
+
+  await open("atlasdense");
+  await view("logical");
+  assert.ok(await graph.locator(".atlas-box").count() < 10);
+  await geometry("dense logical initial");
+  await graph.getByRole("button", { name: "Expand Routes", exact: true }).click();
+  assert.ok(await graph.locator(".atlas-box").count() < 18);
+  await query.fill("198.18.4.212/30");
+  await device("198.18.4.212/30").click();
+  await graph.getByRole("button", { name: "Fit selection" }).click();
+  await geometry("dense logical selection");
+  assert.ok(Number(await graph.locator("svg").getAttribute("data-atlas-scale")) >= 0.72);
+  assert.match(await inspect.innerText(), /198.18.4.212\/30[\s\S]*Next hop 198.51.100.1/);
+  await shot("logical-focused");
 
   await open("atlasquiet");
   await view("security");

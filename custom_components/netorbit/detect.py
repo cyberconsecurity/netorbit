@@ -30,6 +30,7 @@ _AP_RE = re.compile(r"(^|[^a-z])(uap|u6|u7|eap\d*|wap|ap|access[- ]?point|ac-?li
 _SWITCH_RE = re.compile(r"(^|[^a-z])(usw|switch|sw\d*|sg\d+|gs\d+|poe|tl-sg)([^a-z]|$)")
 _SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe|switch-?\d+)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
+_CONSOLE_RE = re.compile(r"\b(?:nintendo|switch[- ]console|playstation|xbox|steam[- ]?deck)\b", re.I)
 
 AUTO_SCORE = 3
 SUGGEST_SCORE = 2
@@ -89,6 +90,8 @@ def _kind_from_text(text: str) -> str | None:
 
 def classify(ev: Evidence) -> Verdict:
     """Score the evidence."""
+    if not ev.snmp_bridge and consumer_console(ev.hostname, ev.vendor, ev.registry_model, ev.registry_name, ev.label):
+        return Verdict(0, None, [])
     score = 0
     reasons: list[str] = []
     kind: str | None = None
@@ -139,6 +142,10 @@ def classify(ev: Evidence) -> Verdict:
         reasons.append(f"made by {ev.vendor}")
 
     return Verdict(score=score, hub_type=kind, reasons=reasons)
+
+
+def consumer_console(*names: str | None) -> bool:
+    return any(name and _CONSOLE_RE.search(name) for name in names)
 
 
 def pretty_vendor(vendor: str | None) -> str | None:

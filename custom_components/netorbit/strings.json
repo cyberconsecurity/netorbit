@@ -91,10 +91,11 @@
       },
       "utmstack": {
         "title": "UTMStack security alerts",
-        "description": "Reads alerts from UTMStack 12. Create an API key for a user that only holds the loganalyzer.read permission. Leave the address empty to turn this off.",
+        "description": "Reads alerts from UTMStack 11.4.8 or 12. Select the installed version and enter its API key. Leave the address empty to turn this off.",
         "data": {
           "url": "UTMStack address (HTTPS)",
           "api_key": "UTMStack API key",
+          "version": "UTMStack server version",
           "interval": "Minimum polling interval",
           "ca_file": "Private CA or exact server certificate file",
           "use_system_ca": "Use system trust"

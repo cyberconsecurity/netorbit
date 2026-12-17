@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from homeassistant.core import HomeAssistant
 
+from custom_components.netorbit.detect import Evidence, classify
+from custom_components.netorbit.identity import reconcile_identities
 from custom_components.netorbit.paths import trace_path
+from custom_components.netorbit.physical import PhysicalEndpoints
 
 from .test_auto_and_tools import _network
 from .test_integration import _entry, _setup
@@ -121,3 +126,46 @@ def test_known_interface_subnet_anchors_route_without_claiming_delivery():
     assert found["paths"][0]["hops"][0]["relationship"] == "subnet_attachment"
     assert found["policy_reachability"] == "unverified"
     assert trace_path(nodes, rows, "Gateway", "192.0.2.99", vlan=18, vdom="lab")["status"] == "unknown_path"
+
+
+def test_managed_interface_mac_reconciles_case_variant_and_keeps_real_ambiguity():
+    ap, managed, raw, other = "hub:ap", "hub:media", "00:00:5e:00:53:24", "00:00:5e:00:53:25"
+    devices = {
+        ap: {"kind": "hub", "name": "Example AP"},
+        managed: {"kind": "hub", "name": "Example Media", "interfaces": [
+            {"name": "0/12", "mac": "00:00:5e:00:53:24", "alias": "North jack"},
+        ]},
+        raw: {"kind": "device", "name": "example media"},
+    }
+    inventory = {
+        managed: {"managed": True, "names": ["Example Media"], "macs": ["0000.5E00.5324"], "verified_names": ["lab-media"]},
+        raw: {"label": "example media", "mac": "00-00-5e-00-53-24", "names": ["example media"]},
+    }
+    link = _row("protocol_adjacency", ap, raw, "uplink", "local Port 12")
+    cable = _row("physical_cabling", ap, managed, "uplink", "North jack")
+    addresses = PhysicalEndpoints(devices)
+    for ref in ("Port 12", "local Port 12", "North jack", "00-00-5E-00-53-24"):
+        assert addresses.interface(managed, ref) == ("0/12", "resolved")
+    reconciled = [asdict(row) for row in reconcile_identities(inventory, [link, cable], {})]
+    result = trace_path(devices, [link, cable, *reconciled], "Example AP", "EXAMPLE MEDIA")
+    assert result["destination"] == managed and len(result["paths"]) == 1
+    hop = result["paths"][0]["hops"][0]
+    assert (hop["relationship"], hop["destination_interface"]) == ("physical_cabling", "0/12")
+    assert {row["relationship"] for row in hop["observations"]} == {"physical_cabling", "protocol_adjacency"}
+    assert trace_path(devices, [cable, *reconciled], "Example AP", "lab-media/Port 12")["status"] == "candidate"
+    devices[other] = {"kind": "device", "name": "Example Media"}
+    ambiguity = trace_path(devices, [link, cable, *reconciled], "Example AP", "Example Media")
+    assert ambiguity["status"] == "ambiguous" and set(ambiguity["destination_matches"]) == {managed, other}
+    assert trace_path(devices, [link, cable, *reconciled], "Example AP", managed)["status"] == "candidate"
+
+
+def test_passive_capture_lldp_cannot_enter_forwarding_graph():
+    devices = {"sensor": {"kind": "device"}, "switch": {"kind": "hub"}}
+    observed = _row("protocol_adjacency", "sensor", "switch", "rx0", "port2")
+    capture = _row("monitor_cabling", "tap:pair", "sensor", "MON", "rx0")
+    assert trace_path(devices, [observed, capture], "sensor", "switch")["status"] == "unknown_path"
+
+
+def test_consumer_console_needs_independent_infrastructure_evidence():
+    assert not classify(Evidence(hostname="Nintendo Switch", registry_name="Nintendo Switch", registry_domain="unifi")).auto
+    assert classify(Evidence(hostname="Nintendo Switch", snmp_bridge=True)).auto

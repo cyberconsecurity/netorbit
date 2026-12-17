@@ -19,6 +19,7 @@ import aiohttp
 from .collector_http import bounded_json
 from .collector_tls import certificate_path, request_ssl
 from .logic import normalize_mac
+from .physical import PhysicalEndpoints
 from .topology import CollectionStatus, ObservationSnapshot, RelationshipEvidence
 
 MIN_POLL_SECONDS = 30
@@ -28,7 +29,7 @@ MAX_HOSTS = 512
 MAX_PROBLEMS = 256
 MAX_ITEMS = 2048
 _API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get", "history.get", "event.get", "map.get"})
-_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.size", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "corelight.")
+_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "vfs.fs.size", "corelight.")
 _INTERFACE_INDEX = re.compile(r"^(?:if[A-Za-z]+\.|ifIndex[=:])([0-9]{1,10})$", re.I)
 _CORELIGHT_STATUS = {
     "corelight.export.probe_state[humio]": {"fresh", "missing_credentials", "authentication_failure", "api_failure",
@@ -48,6 +49,10 @@ _CORELIGHT_STATUS.update(dict.fromkeys(
 _CORELIGHT_STATUS.update(dict.fromkeys(
     (f"corelight.source.{stream}.boot_epoch" for stream in ("zeek", "loss", "peer_loss", "suricata", "bridge", "reporter")),
     {"current", "previous"},
+))
+_CORELIGHT_STATUS.update(dict.fromkeys(
+    (f"corelight.source.{stream}.inspection" for stream in ("zeek", "loss", "peer_loss", "suricata", "bridge", "reporter")),
+    {"complete", "incomplete"},
 ))
 _CORELIGHT_STATUS["corelight.export.probe_state[utmstack]"] = _CORELIGHT_STATUS["corelight.export.probe_state[humio]"]
 
@@ -258,6 +263,13 @@ def _problem(raw: dict) -> dict[str, Any] | None:
     }
 
 
+def _cadence(value: Any) -> int | None:
+    match = re.fullmatch(r"([1-9][0-9]{0,7})([smhdw]?)", str(value))
+    if not match:
+        return None
+    return int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[match[2]]
+
+
 def _metric(raw: dict) -> dict[str, Any] | None:
     host, item = zabbix_id(raw.get("hostid")), zabbix_id(raw.get("itemid"))
     key = _text(raw.get("key_"))
@@ -286,6 +298,7 @@ def _metric(raw: dict) -> dict[str, Any] | None:
         "host_id": host, "item_id": item, "value_type": 3 if str(raw.get("value_type")) == "3" else 0, "key": key, "metric": name, "name": _text(raw.get("name")),
         "interface": interface, "if_index": int(if_index[1]) if if_index else None, "units": _text(raw.get("units")),
         "value": sample, "status_value": status_value, "sample_at": stamp, "supported": {"0": True, "1": False}.get(str(raw.get("state"))),
+        "sampling_interval_s": _cadence(raw.get("delay")), "master_item_id": zabbix_id(raw.get("master_itemid")),
     }
 
 
@@ -478,7 +491,7 @@ async def collect_zabbix(
     item_params = {
         "hostids": host_ids, "monitored": True, "filter": {"value_type": [0, 3]},
         "search": {"key_": _METRIC_PREFIXES}, "searchByAny": True, "startSearch": True,
-        "output": ["itemid", "hostid", "key_", "name", "units", "lastclock", "lastvalue", "value_type", "state"],
+        "output": ["itemid", "hostid", "key_", "name", "units", "lastclock", "lastvalue", "value_type", "state", "delay", "master_itemid"],
     }
 
     async def items_read():
@@ -801,29 +814,28 @@ def zabbix_evidence(
         m["host_id"]: m["value"] for m in snapshot.items.data or ()
         if m["key"] == "corelight.boot.started_at" and m["supported"] and m["value"] is not None
     }
+    intervals = {m["item_id"]: m["sampling_interval_s"] for m in snapshot.items.data or () if m.get("sampling_interval_s")}
+    inventory = PhysicalEndpoints(devices)
     for metric in snapshot.items.data or ():
         ident = metric["host_id"]
         device = matching.get(ident)
         interface = basis = None
         if device:
-            inventory = [i for i in devices[device].get("interfaces", ()) if i.get("name")]
             mapped = (devices[device].get("interface_map") or {}).get((metric["interface"] or "").casefold())
-            names = {i["name"] for i in inventory if mapped and str(i["name"]).casefold() == mapped.casefold()}
-            basis = "manual"
-            if not names and metric["if_index"] is not None:
-                names = {i["name"] for i in inventory if i.get("if_index") == metric["if_index"]}
-                basis = "if_index"
-            if not names:
-                # The port name in Zabbix's item title still identifies a port when its ifIndex is unknown here.
-                labels = _interface_names(metric)[:1] if metric["if_index"] is not None else (metric["interface"],)
-                wanted = {value.casefold() for value in labels if value}
-                names = {i["name"] for i in inventory if wanted & {
-                    str(value).casefold() for value in (i["name"], i.get("alias"), *(i.get("altnames") or ())) if value}}
-                basis = "name"
-            if len(names) == 1:
-                interface = names.pop()
+            labels = _interface_names(metric)
+            for reference, method in ((mapped, "manual"),
+                                      (f"if-index:{metric['if_index']}" if metric["if_index"] is not None else None, "if_index"),
+                                      (labels[0] if labels else metric["interface"], "name")):
+                reported, state = inventory.interface(device, reference)
+                if state == "resolved":
+                    interface, basis = reported, method
+                    break
+                if state == "ambiguous":
+                    break
         stamp = metric["sample_at"]
-        stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > max(300, config.interval * 3))
+        cadence = metric.get("sampling_interval_s") or intervals.get(metric.get("master_item_id"))
+        threshold = max(300, config.interval * 3, (cadence or 0) * 2 + config.interval)
+        stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > threshold)
         if stamp and not metric["key"].endswith("_sample_age_s") and (
             stream := _CORELIGHT_LIVE_METRIC.match(metric["key"])
         ):
@@ -840,12 +852,13 @@ def zabbix_evidence(
             context["receipt_age_s"] = max(0, int(receipt_age))
             stale = stale or not -30 <= receipt_age <= 900
         label = _interface_names(metric)
-        context.update(interface_resolution=("resolved" if interface else "unresolved") if metric["interface"] else None,
+        context.update(sampling_interval_s=cadence, interface_resolution=("resolved" if interface else "unresolved") if metric["interface"] else None,
                        interface_basis=basis if interface else None, interface_label=label[0] if label else None,
                        interface_alias=label[1] if len(label) > 1 else None,
                        category="application" if metric["key"].startswith("corelight.") else "operational",
                        sample_state="pre_reboot" if preboot else "clock_mismatch" if future else "stale" if stale else
-                       "unavailable" if not metric["supported"] or not stamp else metric["status_value"] or "fresh")
+                       "unsupported" if metric["supported"] is False else "not_yet_collected" if not stamp else
+                       metric["status_value"] or ("unavailable" if metric["value"] is None else "fresh"))
         if points := (snapshot.history.data or {}).get(metric["item_id"]):
             context["history"] = points
         if metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale:

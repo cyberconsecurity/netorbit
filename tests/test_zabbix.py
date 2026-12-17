@@ -176,3 +176,28 @@ async def test_zabbix_incremental_event_and_history_and_partial_causes():
     assert second.items.data[-1]["status_value"] == "expected_disabled"
     assert [p.get("eventid_from") for method, p in calls if method == "event.get"] == [None, "238"]
     assert [p["time_from"] for method, p in calls if method == "history.get"] == [1767222000, 1767225580]
+
+
+async def test_hourly_item_remains_fresh_and_absent_values_keep_their_state():
+    now = datetime(2026, 1, 1, 1, tzinfo=UTC)
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "61", "host": "fixture"}]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            base = {"hostid": "61", "state": "0", "units": "B", "value_type": "3", "lastvalue": "123"}
+            return [
+                {**base, "itemid": "71", "key_": "vfs.fs.size[/fixture,used]", "lastclock": str(int(now.timestamp()) - 3500), "delay": "1h"},
+                {**base, "itemid": "72", "key_": "vfs.fs.size[/fixture,free]", "lastclock": "0", "delay": "1h"},
+                {**base, "itemid": "73", "key_": "vfs.fs.size[/old,used]", "lastclock": str(int(now.timestamp()) - 7500), "delay": "1h"},
+                {**base, "itemid": "74", "key_": "vfs.fs.size[/unsupported,used]", "state": "1", "lastclock": "0", "delay": "1h"},
+            ]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), now.isoformat())
+    rows, _ = zabbix_evidence(zabbix_connection(URL, TOKEN, 60), snapshot, {}, now)
+    metrics = {row.context["item_id"]: row for row in rows[None] if row.relationship_type == "monitoring_metric"}
+    assert metrics["71"].freshness == "current" and metrics["71"].context["sampling_interval_s"] == 3600
+    assert metrics["72"].context["sample_state"] == "not_yet_collected" and metrics["72"].context["value"] is None
+    assert metrics["73"].freshness == "stale"
+    assert metrics["74"].context["sample_state"] == "unsupported" and metrics["74"].context["value"] is None

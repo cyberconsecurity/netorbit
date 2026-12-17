@@ -376,13 +376,16 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
             if not isinstance(row, dict):
                 continue
             mac = normalize_mac(row.get("mac"))
-            if not mac or mac == "00:00:00:00:00:00":
+            kind = str(row.get("type") or "").casefold()
+            if kind and kind not in {"physical", "ethernet"}:
+                continue
+            if not kind and (not mac or not re.fullmatch(r"(?:port|internal|wan|lan|dmz|mgmt|x|sfp|ha)\d*|[a-d]", str(name), re.I)):
                 continue
             n = len(ports) + 1
             up = bool(row.get("link"))
             speed = row.get("speed")
             alias = str(row.get("alias") or "").strip().strip("()") or None
-            ports[n] = {"name": str(name), "label": port_label(str(name)), "alias": alias,
+            ports[n] = {"name": str(name), "label": port_label(str(name)), "alias": alias, "mac": mac,
                         "speed": int(speed) if up and type(speed) in (int, float) and 0 < speed <= 2**31 else None, "up": up}
 
     neighbors: list[dict[str, Any]] = []

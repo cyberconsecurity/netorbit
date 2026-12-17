@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.0rc8
+
+- Reconcile infrastructure aliases and interface MACs across inventory, monitoring, and path traces. Resolve supported port aliases and let operators choose between ambiguous trace endpoints.
+- Open Logical topology in expandable device and network groups. Fit the selected topology, show learned endpoint reachability and mesh uplinks, and keep virtual capture paths visible in their host lanes.
+- Match graph summaries to current CPU readings. Show item cadence, metric provenance, and independent capture, processing, and receiver evidence.
+- Add explicit UTMStack 11.4.8 and 12 selection with version-specific alert searches and more conservative correlation.
+- Bound Corelight archive inspection around the usable measurement window. Separate delayed measurements, archive publication, inspection coverage, and exporter transport diagnostics in Zabbix.
+
 ## 2026.12.0rc7
 
 - Reconcile shared identities from corroborated addresses and port observations. Preserve conflicting evidence and rank candidate paths across selected interfaces, VLANs, inline TAPs and wireless uplinks.

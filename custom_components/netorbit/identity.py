@@ -80,11 +80,19 @@ def reconcile_identities(
     redirects: map devices already proven to be a Proxmox host or guest by a unique MAC
     """
     by_ip, by_mac, by_name = (defaultdict(set) for _ in range(3))
+    preferred = dict(redirects)
+
+    def hardware(value: Any) -> str | None:
+        mac = parse_mac(value)
+        return mac if mac and not int(mac[:2], 16) & 1 and mac != "00:00:00:00:00:00" else None
+
     for key, node in nodes.items():
-        if node.get("ip"):
-            by_ip[identity(node["ip"])].add(key)
-        if mac := parse_mac(node.get("mac")):
-            by_mac[mac].add(key)
+        for address in (node.get("ip"), *(node.get("ips") or ())):
+            if address:
+                by_ip[identity(address)].add(key)
+        for value in (node.get("mac"), *(node.get("macs") or ())):
+            if mac := hardware(value):
+                by_mac[mac].add(key)
         for name in node.get("names") or ():
             if name:
                 normalized = identity(str(name))
@@ -104,11 +112,39 @@ def reconcile_identities(
     for key, target in redirects.items():
         record(key, target, "confirmed", basis="unique MAC address", label=nodes.get(key, {}).get("label"))
 
+    # A discovered endpoint can be a managed device observed through another interface.
+    # Each MAC must point to the same inventory owner across all of the endpoint's evidence.
+    for key, node in nodes.items():
+        if key in preferred or node.get("managed") or not (mac := hardware(node.get("mac"))):
+            continue
+        owners = {peer for peer in by_mac[mac] - {key} if nodes[peer].get("managed")}
+        if len(owners) == 1:
+            target = next(iter(owners))
+            if target not in preferred:
+                preferred[key] = target
+                record(key, target, "confirmed", basis="managed interface MAC address", mac=mac,
+                       label=node.get("label"))
+        elif owners:
+            record(key, None, "conflicting", mac=mac, label=node.get("label"), candidates=sorted(owners)[:8],
+                   reason="several_devices_report_this_interface_mac")
+
+    def canonical(keys):
+        return {preferred.get(key, key) for key in keys}
+
+    # Operator-verified aliases are scoped to the inventory entry that declares them.
+    verified_names = defaultdict(set)
+    for key, node in nodes.items():
+        for name in node.get("verified_names") or ():
+            if name:
+                verified_names[identity(name)].add(preferred.get(key, key))
+
     controller: dict[str, dict] = {}
     for row in evidence:
         if row["relationship_type"] != "unifi_device":
             continue
-        mac = row["context"]["mac"]
+        mac = hardware(row["context"].get("mac"))
+        if not mac:
+            continue
         # The same device can appear in two controllers. Keep the freshest report.
         if mac not in controller or controller[mac]["freshness"] != "current" and row["freshness"] == "current":
             controller[mac] = row
@@ -119,9 +155,19 @@ def reconcile_identities(
         if not key.startswith("unifi:"):
             owners[mac] = key
             continue
-        matches = by_ip.get(identity(address), set()) if address and row["freshness"] == "current" else set()
+        current = row["freshness"] == "current"
+        matches = canonical(by_ip.get(identity(address), ())) if address and current else set()
+        mac_matches = canonical(by_mac.get(mac, ())) if current else set()
         named = by_name.get((context.get("controller_name") or "").casefold(), set())
-        if len(matches) == 1:
+        if len(mac_matches) == 1 and (not matches or matches <= mac_matches):
+            peer = next(iter(mac_matches))
+            record(key, peer, "confirmed", row, basis="controller hardware address", label=label, ip=address, mac=mac)
+            owners[mac] = peer
+        elif mac_matches:
+            record(key, None, "conflicting", row, label=label, ip=address, mac=mac,
+                   candidates=sorted(matches | mac_matches)[:8], reason="controller_address_conflict")
+            owners[mac] = key
+        elif len(matches) == 1:
             peer = next(iter(matches))
             other = parse_mac(nodes[peer].get("mac"))
             if other in controller and other != mac:
@@ -142,7 +188,7 @@ def reconcile_identities(
         if mac not in by_mac and row["freshness"] == "current":
             record(mac, owner, "confirmed", row, basis="controller hardware address", label=row["context"].get("controller_name"))
         for network in row["context"].get("networks") or ():
-            bssid = network.get("bssid")
+            bssid = hardware(network.get("bssid"))
             if bssid and bssid != mac and bssid not in by_mac and row["freshness"] == "current":
                 bssid_claims[bssid].add(owner)
     for bssid, peers in bssid_claims.items():
@@ -161,25 +207,37 @@ def reconcile_identities(
         advertised[peer].append(row)
     for peer, reports in advertised.items():
         sources = [row for row in reports if row["freshness"] == "current"]
-        candidates, located = set(), set()
+        candidates, located, verified = set(), set(), set()
         for row in sources:
             context = row["context"]
             for name in (context.get("system_name"), peer):
                 if name:
-                    candidates.update(by_name.get(identity(name), ()))
+                    candidates.update(canonical(by_name.get(identity(name), ())))
+                    verified.update(verified_names.get(identity(name), ()))
             if address := context.get("management_ip"):
-                located.update(by_ip.get(identity(address), ()))
-            for mac in (parse_mac(peer), parse_mac(context.get("chassis_id"))):
+                located.update(canonical(by_ip.get(identity(address), ())))
+            for mac in (hardware(peer), hardware(context.get("chassis_id"))):
                 if mac:
-                    located.update(by_mac.get(mac, ()))
+                    located.update(canonical(by_mac.get(mac, ())))
+                    if mac in owners:
+                        located.add(owners[mac])
         best = max(sources or reports, key=lambda row: row.get("observed_at") or "")
         context = best["context"]
         fields = {"label": context.get("system_name"), "ip": context.get("management_ip"),
-                  "mac": parse_mac(peer), "candidates": sorted(candidates | located)[:8]}
-        if len(located) == 1:
-            record(peer, next(iter(located)), "inferred", best, basis="LLDP chassis or management address", **fields)
-        elif located:
+                  "mac": hardware(peer), "candidates": sorted(candidates | located | verified)[:8],
+                  "identifier_scope": "local" if located or verified else "unresolved"}
+        supported = located | verified
+        if len(supported) == 1:
+            record(peer, next(iter(supported)), "inferred" if located else "confirmed", best,
+                   basis="LLDP chassis or management address" if located else "operator-verified hostname alias", **fields)
+        elif supported:
             record(peer, None, "conflicting", best, reason="neighbor_identity_conflict", **fields)
         else:
             record(peer, None, "unknown", best, reason="same_name_only" if candidates else "neighbor_not_on_the_map", **fields)
+    for name, targets in verified_names.items():
+        peers = canonical(by_name.get(name, ())) | targets
+        if len(peers) == 1:
+            record(name, next(iter(peers)), "confirmed", basis="operator-verified hostname alias", label=name)
+        else:
+            record(name, None, "conflicting", label=name, candidates=sorted(peers)[:8], reason="verified_alias_conflict")
     return list(rows.values())

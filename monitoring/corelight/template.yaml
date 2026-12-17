@@ -4049,7 +4049,157 @@ zabbix_export:
       tags:
       - tag: component
         value: publication
+    - uuid: 93f67c682bc948a49706c3d05a9e0af9
+      name: Corelight utmstack CLOSE-WAIT sockets with queued bytes
+      type: DEPENDENT
+      key: corelight.tcp.close_wait_with_queue[utmstack]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.utmstack.close_wait_with_queue
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: cd25c1347db746658a56b191b68cd6cf
+      name: Corelight humio CLOSE-WAIT sockets with queued bytes
+      type: DEPENDENT
+      key: corelight.tcp.close_wait_with_queue[humio]
+      delay: '0'
+      history: 7d
+      trends: 90d
+      value_type: UNSIGNED
+      master_item:
+        key: corelight.operations
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.tcp.destinations.humio.close_wait_with_queue
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: export
+    - uuid: 64fcf940687d4ff689ead44287dbce38
+      name: Corelight zeek measurement inspection
+      type: DEPENDENT
+      key: corelight.source.zeek.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.zeek.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 58d12d3a6bbf46969563f7f091d6aae7
+      name: Corelight loss measurement inspection
+      type: DEPENDENT
+      key: corelight.source.loss.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.loss.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 4bf626ddb090477da258ec76f722ed55
+      name: Corelight peer_loss measurement inspection
+      type: DEPENDENT
+      key: corelight.source.peer_loss.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.peer_loss.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 173a880c9efd423db21b247034d97ef3
+      name: Corelight suricata measurement inspection
+      type: DEPENDENT
+      key: corelight.source.suricata.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.suricata.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: 2b2e21b069af44df9aeec8577fecf724
+      name: Corelight bridge measurement inspection
+      type: DEPENDENT
+      key: corelight.source.bridge.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.bridge.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
+    - uuid: adac7231a1474e388a4e18eecd14c2bb
+      name: Corelight reporter measurement inspection
+      type: DEPENDENT
+      key: corelight.source.reporter.inspection
+      delay: '0'
+      history: 7d
+      value_type: CHAR
+      master_item:
+        key: corelight.stats
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.sources.reporter.inspection
+        error_handler: DISCARD_VALUE
+      tags:
+      - tag: component
+        value: collector
     macros:
+    - macro: '{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S}'
+      value: '5400'
+      description: Maximum acceptable event age for streams publishing on an explicitly configured archive schedule.
+    - macro: '{$CORELIGHT.SENSOR.REQUIRED}'
+      value: '1'
+      description: Set to 0 on a host where the sensor systemd unit is intentionally disabled.
+    - macro: '{$CORELIGHT.ZEEK.REQUIRED}'
+      value: '1'
+      description: Set to 0 on a host where the Zeek process is intentionally disabled.
+    - macro: '{$CORELIGHT.SURICATA.REQUIRED}'
+      value: '1'
+      description: Set to 0 on a host where Suricata and its measurement streams are intentionally disabled.
     - macro: '{$CORELIGHT.POLL}'
       value: 1m
       description: Collector polling interval. Adjust freshness and no-data windows together.
@@ -4672,7 +4822,7 @@ zabbix_export:
     - tag: component
       value: publication
   - uuid: cd6e00daa22d45858e728bb22147afa4
-    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state,{$CORELIGHT.NODATA})=0'
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.bridge.state,{$CORELIGHT.NODATA})=0)'
     name: 'Corelight: Expected bridge archive publication missed'
     priority: WARNING
     tags:
@@ -4681,7 +4831,7 @@ zabbix_export:
     - tag: component
       value: publication
   - uuid: 410c6f3480d345baa14d6706810d0398
-    expression: 'last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state,{$CORELIGHT.NODATA})=0'
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)="missed" and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state,{$CORELIGHT.NODATA})=0)'
     name: 'Corelight: Expected suricata archive publication missed'
     priority: WARNING
     tags:
@@ -4724,6 +4874,7 @@ zabbix_export:
       2/corelight.tcp.close_wait[utmstack],5m)>0
     name: 'Corelight: Sustained TCP CLOSE-WAIT for utmstack'
     priority: WARNING
+    description: CLOSE-WAIT means the peer closed its send side and the local socket remains open. Check established connections and queued bytes alongside independent receiver ingestion. Repeated samples may represent different sockets.
     tags:
     - tag: scope
       value: availability
@@ -4736,6 +4887,7 @@ zabbix_export:
       Agent 2/corelight.tcp.close_wait[humio],5m)>=3 and min(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.tcp.close_wait[humio],5m)>0
     name: 'Corelight: Sustained TCP CLOSE-WAIT for humio'
     priority: WARNING
+    description: CLOSE-WAIT means the peer closed its send side and the local socket remains open. Check established connections and queued bytes alongside independent receiver ingestion. Repeated samples may represent different sockets.
     tags:
     - tag: scope
       value: availability
@@ -4766,24 +4918,15 @@ zabbix_export:
     name: 'Corelight: Statistics collector is missing'
     priority: AVERAGE
   - uuid: 99dcfea7798a40a89a6b292b5026c8b8
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0
-      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=2 or (last(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=1 and last(/CyberCon Corelight Software
-      Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s)>{$CORELIGHT.ZEEK.MAX.AGE.S}))
+    expression: '(nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=2 or (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=1 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.zeek_sample_age_s)>{$CORELIGHT.ZEEK.MAX.AGE.S}))) and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.zeek.state)<>"awaiting_first") and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.zeek.state)<>"on_schedule" or (now()-last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.event_at)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S} and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S}))'
     name: 'Corelight: Zeek worker statistics are delayed'
     priority: WARNING
   - uuid: 485725e8a7b34569bdf7b055f6c8cd44
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0
-      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=2 or (last(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=1 and last(/CyberCon Corelight Software
-      Sensor by Zabbix Agent 2/corelight.loss_sample_age_s)>{$CORELIGHT.LOSS.MAX.AGE.S}))
+    expression: '(nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=2 or (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=1 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.loss_sample_age_s)>{$CORELIGHT.LOSS.MAX.AGE.S}))) and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.loss.state)<>"awaiting_first") and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.loss.state)<>"on_schedule" or (now()-last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.event_at)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S} and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S}))'
     name: 'Corelight: Overall capture loss statistics are delayed'
     priority: WARNING
   - uuid: b4f9cd07344e4ede851bd3f6aa3e6656
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
-      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=2 or (last(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1 and last(/CyberCon Corelight
-      Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)>{$CORELIGHT.SURICATA.MAX.AGE.S}))
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and ((nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=2 or (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)>{$CORELIGHT.SURICATA.MAX.AGE.S}))) and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)<>"awaiting_first") and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)<>"on_schedule" or (now()-last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.event_at)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S} and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.boot.uptime_s)>{$CORELIGHT.ARCHIVE.MEASUREMENT.MAX.S})))'
     name: 'Corelight: Suricata statistics are delayed'
     priority: WARNING
   - uuid: 2ae1a3f0b39049e58df347fe5c1b6146
@@ -4821,34 +4964,23 @@ zabbix_export:
     name: 'Corelight: High overall TCP capture loss'
     priority: WARNING
   - uuid: 41fc8193764b4596a42338ca1a5074d7
-    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent)>{$CORELIGHT.SURICATA.DROP.MAX.PCT}
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent)>{$CORELIGHT.SURICATA.DROP.MAX.PCT} and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_drop_percent,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1)'
     name: 'Corelight: High Suricata AF_PACKET drops'
     priority: WARNING
   - uuid: 7c00c5922e594efbaabf6bfe8bbc4dfc
-    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s)>{$CORELIGHT.SURICATA.ERROR.MAX.PS}
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s)>{$CORELIGHT.SURICATA.ERROR.MAX.PS} and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_errors_s,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1)'
     name: 'Corelight: Suricata capture errors'
     priority: WARNING
   - uuid: c0362ae001e4473ba92db1c4964021e4
-    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s)>{$CORELIGHT.RULES.RELOAD.MAX.S}
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s)>{$CORELIGHT.RULES.RELOAD.MAX.S} and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1)'
     name: 'Corelight: Old Suricata detection engine reload'
     priority: WARNING
   - uuid: 6955d5e7b7cd482baa992e48d47480a2
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=1
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)<=90 and last(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_reload_age_s,{$CORELIGHT.NODATA})=1 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_sample_age_s)<=90 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1)'
     name: 'Corelight: Suricata rule reload timestamp is absent'
     priority: WARNING
   - uuid: 32d8b46ee8844ec6979ae8b831fa5f0d
-    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed)>0 and
-      nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed)>0 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.suricata_rules_failed,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=1)'
     name: 'Corelight: Suricata reported rules that failed to load'
     priority: WARNING
   - uuid: 1ead4b074e474ff49fbcc884bd5a5acc
@@ -4867,24 +4999,19 @@ zabbix_export:
     name: 'Corelight: Capture interface TX telemetry is absent'
     priority: WARNING
   - uuid: b67695567cb343dc934b0aaad3a8dbd1
-    expression: last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active)=0 and nodata(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=0
+    expression: '{$CORELIGHT.SENSOR.REQUIRED}=1 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active)=0 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=0)'
     name: 'Corelight: Sensor systemd unit is inactive'
     priority: HIGH
   - uuid: b21ecef89f95403fadbafa051137f661
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=1
+    expression: '{$CORELIGHT.SENSOR.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.service.active,{$CORELIGHT.NODATA})=1)'
     name: 'Corelight: Sensor systemd state is absent'
     priority: WARNING
   - uuid: 223cd254cf1b46009469c5163ccef9c0
-    expression: (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}])=0
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=0)
-      or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=1
+    expression: '{$CORELIGHT.ZEEK.REQUIRED}=1 and ((last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}])=0 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=0) or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.ZEEK.PROC}],{$CORELIGHT.NODATA})=1)'
     name: 'Corelight: Zeek process is absent or unreadable'
     priority: AVERAGE
   - uuid: f505ae7bdf9d464db5bba571afee80af
-    expression: (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}])=0
-      and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=0)
-      or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=1
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and ((last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}])=0 and nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=0) or nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/proc.num[{$CORELIGHT.SURICATA.PROC}],{$CORELIGHT.NODATA})=1)'
     name: 'Corelight: Suricata process is absent or unreadable'
     priority: AVERAGE
   - uuid: f22eae5d6dab4e68bca72cc9a5385d66
@@ -4912,9 +5039,7 @@ zabbix_export:
     name: 'Corelight: Pi firmware throttling telemetry is absent'
     priority: WARNING
   - uuid: 2d9a3a556c8a429cbd3fb981bab0975f
-    expression: '{$CORELIGHT.RULES.FILE.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent
-      2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify],20m)=1 or now()-last(/CyberCon Corelight Software Sensor by
-      Zabbix Agent 2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify])>{$CORELIGHT.RULES.FILE.MAX.S})'
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and ({$CORELIGHT.RULES.FILE.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify],20m)=1 or now()-last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/vfs.file.time[{$CORELIGHT.RULES.FILE},modify])>{$CORELIGHT.RULES.FILE.MAX.S}))'
     name: 'Corelight: Old or absent Suricata rules artifact timestamp'
     priority: WARNING
   - uuid: 19fe93b71dae42d0a545a03dc24e5ff3
@@ -4944,8 +5069,7 @@ zabbix_export:
     name: 'Corelight: Humio ingestion confirmation is missing or stale'
     priority: WARNING
   - uuid: fef7ee0928ef490fa417fa98a9af2d9f
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=0
+    expression: 'nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.zeek.state)=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.zeek.state)<>"awaiting_first"'
     name: 'Corelight: Zeek worker statistics are missing'
     priority: WARNING
   - uuid: 4ad65570c6624cb7aac002f48cd08be3
@@ -4955,8 +5079,7 @@ zabbix_export:
     name: 'Corelight: Zeek worker statistics are conflicting or inspection is incomplete'
     priority: WARNING
   - uuid: e01bf88de3fd4ea8bf6cb9ebfeee077d
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=0
+    expression: 'nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.loss.state)=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.loss.state)<>"awaiting_first"'
     name: 'Corelight: Overall capture loss statistics are missing'
     priority: WARNING
   - uuid: a85787106d31435c931efe503789c723
@@ -4966,14 +5089,11 @@ zabbix_export:
     name: 'Corelight: Overall capture loss statistics are conflicting or inspection is incomplete'
     priority: WARNING
   - uuid: b9d606e585e24b85acd3eb38c091500a
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
-      and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=0
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=0 and last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.publication.suricata.state)<>"awaiting_first")'
     name: 'Corelight: Suricata statistics are missing'
     priority: WARNING
   - uuid: 91d9e04c3fd14a9aaa9db01e2bf1bd94
-    expression: nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0
-      and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=3 or last(/CyberCon
-      Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=4)
+    expression: '{$CORELIGHT.SURICATA.REQUIRED}=1 and (nodata(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state,{$CORELIGHT.NODATA})=0 and (last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=3 or last(/CyberCon Corelight Software Sensor by Zabbix Agent 2/corelight.source.suricata.state)=4))'
     name: 'Corelight: Suricata statistics are conflicting or inspection is incomplete'
     priority: WARNING
   graphs:

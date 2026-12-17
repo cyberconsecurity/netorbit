@@ -60,6 +60,7 @@ from .collector_tls import CollectorCertificateError, load_certificate
 from .proxmox import MAX_CLUSTERS, proxmox_connection, valid_cluster_key
 from .tap import parse_taps
 from .utmstack import DEFAULT_POLL_SECONDS as UTMSTACK_POLL, MAX_POLL_SECONDS as UTMSTACK_MAX_POLL, MIN_POLL_SECONDS as UTMSTACK_MIN_POLL, utmstack_connection
+from .utmstack import VERSIONS as UTMSTACK_VERSIONS
 from .zabbix import DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, MIN_POLL_SECONDS, zabbix_connection
 from . import manage
 from .coordinator import options_with_defaults
@@ -370,7 +371,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 (user_input.get("ca_file") or "").strip() or old.get("ca_file")
             )
             try:
-                connection = utmstack_connection(url, api_key, int(user_input["interval"]), ca_file)
+                connection = utmstack_connection(url, api_key, int(user_input["interval"]), ca_file, user_input.get("version", "12"))
                 if connection.ca_file:
                     await self.hass.async_add_executor_job(load_certificate, connection.ca_file, self.hass.config.config_dir)
             except CollectorCertificateError as err:
@@ -379,6 +380,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 errors["base"] = str(err) if str(err) in {"invalid_utmstack_key", "invalid_utmstack_interval"} else "invalid_utmstack_url"
             else:
                 self.opts[CONF_UTMSTACK] = {"url": connection.url, "api_key": connection.api_key, "interval": connection.interval}
+                self.opts[CONF_UTMSTACK]["version"] = connection.version
                 if connection.ca_file:
                     self.opts[CONF_UTMSTACK]["ca_file"] = connection.ca_file
                 return self._save()
@@ -387,6 +389,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
             vol.Optional("api_key"): sel.TextSelector(sel.TextSelectorConfig(type=sel.TextSelectorType.PASSWORD)),
             vol.Optional("ca_file", description={"suggested_value": (user_input or {}).get("ca_file")}): str,
             vol.Optional("use_system_ca", default=False): bool,
+            vol.Required("version", default=old.get("version") if old.get("version") in UTMSTACK_VERSIONS else "12"): vol.In(UTMSTACK_VERSIONS),
             vol.Required("interval", default=old.get("interval", UTMSTACK_POLL)): _int_box(UTMSTACK_MIN_POLL, UTMSTACK_MAX_POLL, "s"),
         })
         return self.async_show_form(step_id="utmstack", data_schema=schema, errors=errors)

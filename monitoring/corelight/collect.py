@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import gzip
+from heapq import heappush, heapreplace
 import io
 import ipaddress
 import json
@@ -32,6 +33,8 @@ STREAMS = {
 FRESHNESS = {"zeek": 720, "loss": 300, "peer_loss": 2100, "suricata": 90, "bridge": 300}
 WANTS_PAIR = {"suricata"}
 ACTIVE_LIMIT = 256 * 1024
+REPORTER_TAIL_LIMIT = 1024 * 1024
+SURICATA_TAIL_LIMIT = 512 * 1024
 SURICATA_ARCHIVE_LIMIT = 8 * 1024 * 1024
 OTHER_ARCHIVE_LIMIT = 512 * 1024
 LINE_LIMIT = 64 * 1024
@@ -81,13 +84,14 @@ class CollectionReport:
         self.compressed_left = POLL_COMPRESSED_LIMIT
         self.timed_out = False
         self.archive_at = {}
+        self.tails = set()
         self.stream_expanded = defaultdict(int)
         self.stream_compressed = defaultdict(int)
 
     def remaining(self, stream, kind):
         total = getattr(self, kind + "_left")
         # One busy stream can use spare capacity within its allocation without starving the others.
-        quota = {"expanded": 14, "compressed": 10}[kind] if stream == "suricata" else 2
+        quota = {"expanded": 14, "compressed": 10}[kind] if stream == "suricata" else 4 if stream == "reporter" else 2
         return min(total, quota * 1024 * 1024 - getattr(self, "stream_" + kind)[stream])
 
     def consume(self, stream, kind, count):
@@ -212,7 +216,7 @@ def inflate(file, size, limit, stream, location, report):
     return None
 
 
-def read_records(location, stream, report):
+def read_records(location, stream, report, older_than=None):
     """Yield complete JSON lines from a bounded snapshot of a regular log."""
     source = location.source
     archive_limit = SURICATA_ARCHIVE_LIMIT if stream == "suricata" else OTHER_ARCHIVE_LIMIT
@@ -226,28 +230,33 @@ def read_records(location, stream, report):
             if info.st_size == 0:
                 report.note(source, stream, "empty")
                 return
+            if source in ("daily", "flat"):
+                report.archive_at[stream] = max(info.st_mtime, report.archive_at.get(stream, 0))
+            if older_than is not None and info.st_mtime < older_than:
+                report.note(source, stream, "older_archive_metadata_only")
+                return
             if location.compressed:
-                data = inflate(file, info.st_size, archive_limit, stream, location, report)
+                limit = max(archive_limit, REPORTER_TAIL_LIMIT) if stream == "reporter" else archive_limit
+                data = inflate(file, info.st_size, limit, stream, location, report)
                 if data is None:
                     return
             else:
-                limit = ACTIVE_LIMIT if source == "current_plain" else archive_limit
-                count = min(info.st_size, limit)
-                if count > report.remaining(stream, "expanded"):
-                    reason = "poll_expanded_bytes" if count > report.expanded_left else "stream_expanded_bytes"
+                limit = {"reporter": REPORTER_TAIL_LIMIT, "suricata": SURICATA_TAIL_LIMIT}.get(
+                    stream, ACTIVE_LIMIT if source == "current_plain" else archive_limit)
+                count = min(info.st_size, limit, max(0, report.remaining(stream, "expanded")))
+                if count < min(info.st_size, limit):
+                    reason = "poll_expanded_bytes" if min(info.st_size, limit) > report.expanded_left else "stream_expanded_bytes"
                     report.note(source, stream, reason, "limits")
-                    return
+                    if not count:
+                        return
                 start = info.st_size - count
                 file.seek(start)
                 data = file.read(count)
                 report.consume(stream, "expanded", len(data))
-                if start and stream == "reporter":
-                    report.note(source, stream, "reporter_tail_only")
-                    report.incomplete.add(stream)
+                if start and stream in ("reporter", "suricata"):
+                    report.tails.add(location)
                 if start and data and os.pread(file.fileno(), 1, start - 1) != b"\n":
                     _, _, data = data.partition(b"\n")
-            if source in ("daily", "flat"):
-                report.archive_at[stream] = max(info.st_mtime, report.archive_at.get(stream, 0))
             for index, line in enumerate(io.BytesIO(data)):
                 if index % 32 == 0 and report.expired(source, stream):
                     return
@@ -310,13 +319,15 @@ def archives(directory, report, day=None):
                     continue
                 stream, order, compressed = ordered
                 candidates = newest[stream]
-                candidates.append((order, entry.name, LogFile(directory, entry.name, source, compressed)))
-                candidates.sort(key=lambda entry: entry[:2], reverse=True)
-                del candidates[ARCHIVE_COUNT:]
+                candidate = (order, entry.name, LogFile(directory, entry.name, source, compressed))
+                if len(candidates) < ARCHIVE_COUNT:
+                    heappush(candidates, candidate)
+                elif candidate[:2] > candidates[0][:2]:
+                    heapreplace(candidates, candidate)
     except OSError:
         report.note(source, "all", "directory_read", "read_errors")
         return {}
-    return newest
+    return {stream: sorted(entries, key=lambda entry: entry[:2], reverse=True) for stream, entries in newest.items()}
 
 
 def discover_daily(root, stack, now, report):
@@ -355,7 +366,18 @@ class Samples:
 
     def ingest(self, stream, location):
         source = location.source
-        for row, modified in read_records(location, stream, self.report):
+        first = last = None
+        ordered = True
+        cutoff = None
+        if source == "flat" and stream in ("suricata", "reporter"):
+            retained = self.rows.get(stream, {}).get("", {})
+            window = FRESHNESS.get(stream, REPORTER_WINDOW)
+            if retained and self.now - max(retained) <= window:
+                if stream == "reporter":
+                    cutoff = self.now - window
+                elif len(retained) == 2 and all(entry.row is not None for entry in retained.values()):
+                    cutoff = min(min(retained), self.now - window)
+        for row, modified in read_records(location, stream, self.report, cutoff):
             if stream == "suricata":
                 envelope = row.get("raw_mgmt")
                 if not isinstance(envelope, str):
@@ -376,6 +398,11 @@ class Samples:
             if stamp is None or stamp > self.now + 30:
                 self.report.note(source, stream, "invalid_event_time", "invalid_rows")
                 continue
+            if first is None:
+                first = stamp
+            if last is not None and stamp < last:
+                ordered = False
+            last = stamp
             if stream == "reporter":
                 self.keep_reporter(row, stamp, source)
                 # Multiple events with the same time are valid in Reporter. Track freshness separately.
@@ -393,6 +420,10 @@ class Samples:
                 elif stream == "zeek" and not (WORKER.search(peer) or "pkts_link" in row or "pkt_lag" in row):
                     continue
             self.keep(stream, peer, stamp, Observation(row, source, modified))
+        if location in self.report.tails:
+            self.report.note(source, stream, "bounded_tail")
+            if not ordered or first is None or first > self.now - FRESHNESS.get(stream, REPORTER_WINDOW):
+                self.report.note(source, stream, "tail_coverage_incomplete", "limits")
 
     def keep_reporter(self, row, stamp, source):
         message, level = row.get("message"), row.get("level")
@@ -648,7 +679,7 @@ def collect(config, now=None, boot=None):
                 state = INCOMPLETE
             else:
                 state = MISSING
-            sources[stream] = {"state": state}
+            sources[stream] = {"state": state, "inspection": "incomplete" if state == INCOMPLETE else "complete"}
             continue
         stamp, observation = rows[0]
         sample_age = age(now, stamp)
@@ -658,7 +689,8 @@ def collect(config, now=None, boot=None):
             state = FRESH
         else:
             state = DELAYED
-        source = {"state": state, "event_at": int(stamp)}
+        source = {"state": state, "event_at": int(stamp), "inspection": "incomplete" if
+                  stream in report.incomplete or "all" in report.incomplete or report.timed_out else "complete"}
         if started_at:
             source["boot_epoch"] = "previous" if stamp < started_at else "current"
         if state != CONFLICT:
@@ -798,7 +830,8 @@ def tcp_inventory(destinations, broker_port, proc="/proc"):
         for address, port in endpoints:
             ip = ipaddress.ip_address(address)
             wanted[getattr(ip, "ipv4_mapped", None) or ip, port] = name
-    exports = {name: {"connections": 0, "send_queue_b": 0, "receive_queue_b": 0, **dict.fromkeys(TCP_STATES.values(), 0)}
+    exports = {name: {"connections": 0, "send_queue_b": 0, "receive_queue_b": 0, "close_wait_with_queue": 0,
+                      **dict.fromkeys(TCP_STATES.values(), 0)}
                for name in destinations}
     listener = 0
 
@@ -825,6 +858,8 @@ def tcp_inventory(destinations, broker_port, proc="/proc"):
                     row["receive_queue_b"] += rx
                     if state in TCP_STATES:
                         row[TCP_STATES[state]] += 1
+                    if state == "08" and (tx or rx):
+                        row["close_wait_with_queue"] += 1
         except FileNotFoundError:
             if not suffix:
                 return {"state": "unavailable", "reason": "socket_table"}
