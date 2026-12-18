@@ -118,10 +118,11 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await view("security");
   await shot("security");
-  assert.strictEqual(await graph.isVisible(), false);
+  assert.strictEqual(await graph.locator('svg[data-view="security"]').isVisible(), true);
   assert.strictEqual(await panels.locator(".atlas-threat:not(.closed)").count(), 2);
   assert.strictEqual((await panels.locator(".atlas-threats").innerText()).includes("Port 4"), false, "operational problems stay out");
   await page.evaluate(() => { window.replies.trace_path = () => ({ status: "candidate", paths: [{ hops: [{ source_device: "hub:gateway", destination_device: "hub:core", source_interface: "lan1", destination_interface: "Port 1", relationship: "protocol_adjacency", classification: "confirmed", freshness: "current", vlan_ids: [] }], unknowns: ["forwarding_policy_unverified"] }] }); });
+  await panels.locator(".atlas-threat:not(.closed) > summary").first().click();
   await panels.getByRole("button", { name: "Show a possible network path" }).first().click();
   await panels.locator(".atlas-paths").waitFor();
   assert.match(await panels.locator(".atlas-paths").innerText(), /Candidate path from topology evidence[\s\S]*Edge firewall · lan1[\s\S]*Firewall policy is not checked/);
@@ -168,7 +169,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await open("atlasquiet");
   await view("security");
-  assert.match(await panels.innerText(), /No active security detections[\s\S]*not proof that the network is safe[\s\S]*Not configured/);
+  assert.match(await panels.innerText(), /No active security detections[\s\S]*Not configured/);
   await view("performance");
   assert.match(await panels.innerText(), /sensor restarted/);
   // A phone: the page itself never scrolls sideways.

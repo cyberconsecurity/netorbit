@@ -106,7 +106,7 @@ from .logic import (
     subnet_hosts,
 )
 from .identity import SOURCE as IDENTITY_SOURCE, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
-from .physical import PhysicalEndpoints, identity
+from .physical import PhysicalEndpoints, identity, interface_alias
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
@@ -885,7 +885,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 raise UtmstackReadError("tls_verification_failed")
             return result
 
-        snapshot = await collect_utmstack(search, self._utmstack, dt_util.utcnow(), connection.version)
+        snapshot = await collect_utmstack(search, self._utmstack, dt_util.utcnow(), connection.version, api_key=connection.api_key)
         if connection == self._utmstack_connection():
             self._utmstack = snapshot
 
@@ -979,7 +979,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         stays removed."""
         opts = manage.copy_options(self.opts)
         dismissed = set(opts.get(CONF_DISMISSED_HUBS, []))
-        by_serial = {h["forti_serial"]: h for h in opts[CONF_HUBS] if h.get("forti_serial")}
+        by_serial = {h["forti_serial"].casefold(): h for h in opts[CONF_HUBS] if h.get("forti_serial")}
         changed = False
         # Parents first, so a switch's parent hub exists before it.
         order = sorted(self._forti.values(), key=lambda s: _forti_depth(self._forti, s.serial))
@@ -989,7 +989,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 continue
             parent = hubs.get(sw.parent) if sw.parent else ROOT_HUB_ID
             parent = parent or ROOT_HUB_ID
-            hub = by_serial.get(sw.serial)
+            hub = by_serial.get(sw.serial.casefold())
             if hub is None:
                 made = manage.add_hub(opts, sw.name, "switch", parent=parent, source="fortigate")
                 hub = manage.hub_by_id(opts, made["hub"])
@@ -1780,6 +1780,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         by_mac = {mac: n.key for n in nodes.values() if (mac := parse_mac(n.mac)) and mac_counts[mac] == 1}
         serials = {h["id"]: h["forti_serial"] for h in self.opts[CONF_HUBS] if h.get("forti_serial")}
         by_serial = {serial.casefold(): f"hub:{key}" for key, serial in serials.items()}
+        switch_vdoms: dict[str, set[str]] = {}
+        for (source, _scope), snapshot in self._forti_logical_reads.items():
+            if source == "fortiswitch_port_config" and snapshot.status.status == "success":
+                for item in snapshot.data or ():
+                    if item.get("vdom"):
+                        switch_vdoms.setdefault(item["serial"].casefold(), set()).add(item["vdom"])
         gateway_key = f"hub:{ROOT_HUB_ID}"
         fortigate_key = self._fortigate_node_key(nodes) if self._forti_reads else None
         if fortigate_key in nodes and fortigate_key != gateway_key and self._fgt_ports:
@@ -1809,7 +1815,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             inventory = self._snmp_interfaces.get(key) if enabled else None
             lldp = self._snmp_lldp.get(key) if enabled else None
             bindings = self._snmp_evidence_interfaces.get(key, {})
-            serial = serials.get(hub_id)
+            serial = next((key for key, ident in self._forti_hubs.items() if ident == hub_id), serials.get(hub_id))
             uses_snmp_ports = not serial and not (node.key == fortigate_key == gateway_key and self._fgt_ports)
             if inventory and inventory.status:
                 collections["snmp_interfaces"] = inventory.status
@@ -1920,7 +1926,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         system_name=nb["system_name"], management_ip=nb["ip"], node_key=peer if peer in nodes else None,
                     )
                 for ip, mac, reported in fortigate_arp_rows(self._forti_reads[ARP_PATHS[0]].data):
-                    interface = self._fgt_arp.get(ip, (None, reported))[1]
+                    runtime_port = next((p["name"] for p in self._fgt_ports.values()
+                                         if reported and fortigate_interface_name(p["name"]) == fortigate_interface_name(reported)), None)
+                    interface = runtime_port or reported
                     record(
                         "fortigate_arp", "ip_reachability", interface, forti_ports.get(interface),
                         by_mac.get(mac, mac), classification="inferred", local_device=fortigate_key, mac=mac, ip=ip, reported_interface=reported,
@@ -1944,10 +1952,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 for adj in sw.adjacencies if sw else ():
                     peer = adj["peer"]
                     endpoint = fortigate_key if adj["protocol"] == "fortilink" else by_serial.get(peer.casefold(), peer) if peer else None
+                    vdoms = switch_vdoms.get(serial.casefold(), set())
                     record(
                         "fortiswitch_status", "protocol_adjacency", adj["port_name"], by_name.get(adj["port_name"]),
                         endpoint, adj["remote_interface"],
-                        classification="confirmed" if endpoint else "unknown", protocol=adj["protocol"], reported_peer=peer,
+                        classification="confirmed" if endpoint else "unknown", protocol=adj["protocol"], reported_peer=adj.get("reported_peer", peer),
+                        vdom=next(iter(vdoms)) if len(vdoms) == 1 else None,
                     )
                 for row in sw.learned if sw else orphaned.get(serial, ()):
                     port, name, mac = row["port"], row["port_name"], row["mac"]
@@ -1965,7 +1975,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 scope = f"{source}:{vdom}" if vdom else source
                 collections[scope] = snapshot.status
                 for row in snapshot.data or ():
-                    if is_switch and row["serial"] != serial:
+                    if is_switch and row["serial"].casefold() != serial.casefold():
                         continue
                     if source in ("fortigate_interface_config", "fortiswitch_port_config"):
                         record(
@@ -2053,13 +2063,23 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         endpoints: dict[str, set[str]] = {}
         entries, redirects = self._physical_entries(nodes, root)
         redirects.update(canonical_aliases(root.relationship_evidence or ()))
+        admin_context: dict[str, dict] = {}
         for key, entry in entries.items():
+            canonical = redirects.get(key, key)
             for value in (*entry.get("macs", ()), *entry.get("ips", ())):
                 if value:
-                    endpoints.setdefault(value, set()).add(redirects.get(key, key))
+                    endpoints.setdefault(value, set()).add(canonical)
+            if node := nodes.get(key):
+                for field in ("Device role", "Authorized applications", "Expected protocols", "Administrator-defined scope"):
+                    value = node.fields.get(field, "").strip()[:160]
+                    if value:
+                        admin_context.setdefault(canonical, {}).setdefault(field, set()).add(value)
         for value, keys in virtual_endpoints(root.relationship_evidence or ()).items():
             endpoints.setdefault(value, set()).update(redirects.get(key, key) for key in keys)
-        rows, limited = detection_evidence(records, root.topology_collections or {}, endpoints)
+        rows, limited = detection_evidence(records, root.topology_collections or {}, endpoints, {
+            key: {field: " / ".join(sorted(values))[:160] for field, values in fields.items()}
+            for key, fields in admin_context.items()
+        })
         root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
         if limited:
             stamp = dt_util.utcnow().isoformat()
@@ -2071,10 +2091,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         evidence = [row for node in nodes.values() for row in node.relationship_evidence or ()]
         entries, redirects = self._physical_entries(nodes, root)
         known = {key: {"mac": node.mac, "ip": node.ip, "label": node.name, "names": entries[key]["aliases"],
-                       "macs": entries[key]["macs"], "ips": entries[key]["ips"],
+                       "macs": entries[key]["macs"], "ips": entries[key]["ips"], "managed_ips": entries[key].get("managed_ips", ()),
                        "managed": node.kind == "hub" and node.topology_role not in ("endpoint", "remote_site"),
                        "verified_names": entries[key]["verified_names"]}
                  for key, node in nodes.items() if node.kind in ("hub", "device")}
+        if self._forti_reads:
+            firewall = self._fortigate_node_key(nodes)
+            entry = entries[firewall]
+            known.setdefault(firewall, {"label": "Configured FortiGate", "managed": True, "names": entry["aliases"],
+                                        "macs": entry.get("macs"), "managed_ips": entry.get("managed_ips", ())})
         rows = reconcile_identities(known, evidence, {**guest_aliases(root.relationship_evidence or (), self._endpoint_macs(nodes)), **redirects})
         if rows:
             root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
@@ -2226,13 +2251,18 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             verified = tuple(part.strip() for part in node.fields.get("Hostname aliases", "").split(",")[:32] if part.strip())
             macs = tuple(sorted({mac for row in interfaces if row.get("freshness") == "current"
                                  and (mac := parse_mac(row.get("mac")))} | ({identity_mac} if identity_mac else set())))
-            ips = tuple(address for address in (node.ip, node.fields.get("Management IP") if node.hub_source == "fortigate" else None) if address)
+            serial = next((serial for serial, hub_id in self._forti_hubs.items() if key == f"hub:{hub_id}"), hub.get("forti_serial"))
+            switch = self._forti.get(serial)
+            switch_status = self._forti_reads.get(STATUS_PATH)
+            management_ip = switch.ip if switch and switch_status and switch_status.status.status == "success" else None
+            ips = tuple(address for address in (node.ip, management_ip) if address)
             entries[key] = {
                 "aliases": (
                     node.name, node.ip, node.mac, node.hostname, node.fqdn, key.removeprefix("hub:"),
-                    hub.get("name"), snmp.get("name"), *verified, *macs, *ips,
+                    hub.get("name"), hub.get("forti_serial"), snmp.get("name"), *verified, *macs, *ips,
                 ),
                 "interfaces": interfaces, "macs": macs, "ips": ips, "verified_names": verified,
+                "managed_ips": (management_ip,) if management_ip else (),
             }
         for key, record in self._seen.items():
             mac = parse_mac(record.get("mac"))
@@ -2250,7 +2280,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if self._forti_reads:
             key = self._fortigate_node_key(nodes)
             entry = entries.setdefault(key, {"aliases": (), "interfaces": []})
-            entry["aliases"] = (*entry["aliases"], self._fortigate_address())
+            if address := self._fortigate_address():
+                entry["aliases"] = (*entry["aliases"], address)
+                try:
+                    address = str(ipaddress.ip_address(address))
+                except ValueError:
+                    pass
+                else:
+                    entry["ips"] = (*entry.get("ips", ()), address)
             entry["normalize_interface"] = fortigate_interface_name
             names = {row["name"] for row in entry["interfaces"]}
             freshness = "stale" if self._forti_reads[INTERFACES_PATH].status.status == "failed" else "current"
@@ -2269,8 +2306,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if row["relationship_type"] == "interface_configuration":
                     if row["freshness"] == "current" and row["local_interface"]:
                         entry["interfaces"].append({**context, "name": row["local_interface"], "alias": context.get("description")})
+                        addresses = tuple(value.split("/", 1)[0] for value in (
+                            context.get("address"), *(context.get("addresses") or ()),
+                        ) if value)
+                        entry["ips"] = (*entry.get("ips", ()), *addresses)
+                        entry["aliases"] = (*entry["aliases"], *addresses)
+                        if row["source"].startswith("fortigate_interface_config"):
+                            entry["managed_ips"] = (*entry.get("managed_ips", ()), *addresses)
                 elif row["relationship_type"] == "unifi_device" and row["freshness"] == "current":
                     entry["aliases"] = (*entry["aliases"], context.get("controller_name"), context.get("mac"), context.get("ip"))
+                    if mac := parse_mac(context.get("mac")):
+                        entry["macs"] = (*entry.get("macs", ()), mac)
+                    if address := context.get("ip"):
+                        entry["ips"] = (*entry.get("ips", ()), address)
                 elif row["relationship_type"] == "unifi_device":
                     continue
                 elif row["local_interface"] not in {item.get("name") for item in entry["interfaces"]}:
@@ -2412,12 +2460,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 macs.setdefault(mac, []).append(node)
         titles = {entry.entry_id: entry.title for entry in unifi_entries(self.hass)}
         reported = unifi_ports(self.hass, now.timestamp())
-        managed = {record["mac"] for records, _reasons in reported.values() for record in records}
-        port_names: dict[tuple[str, int], str | int] = {}
+        managed = {mac for records, _reasons in reported.values() for record in records if (mac := parse_mac(record["mac"]))}
+        port_names: dict[tuple[str, str, int], str | int] = {}
         healthy: set[str] = set()
 
         def key_for(mac: str | None) -> str | None:
             """The map node with this MAC, else the controller's own identity for it, else the bare MAC."""
+            mac = parse_mac(mac)
             found = macs.get(mac, ()) if mac else ()
             return found[0].key if len(found) == 1 else f"unifi:{mac}" if mac in managed else mac
 
@@ -2429,7 +2478,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 device, interface, None, kind, source, timestamp, freshness, classification, remote, remote_interface, context,
             )))
 
-        for entry_id, (records, reasons) in reported.items():
+        for entry_id, (records, reasons) in sorted(reported.items(), key=lambda item: (
+            bool(item[1][1] & {"controller_disconnected", "controller_entry_not_loaded"}), item[0],
+        )):
             source = f"unifi_ports:{entry_id}"
             stamp = now.isoformat()
             observed = max((record["observed"] for record in records if record["observed"]), default=None)
@@ -2443,7 +2494,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             )), "label": titles.get(entry_id)}
             links = []
             for record in records:
-                mac = record["mac"]
+                mac = parse_mac(record["mac"])
+                if not mac:
+                    continue
                 # A second controller that is down must not repeat or age a device the first one reports.
                 if status == "failed" and mac in healthy:
                     continue
@@ -2469,8 +2522,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if owner is not None:
                     inventory = owner.interfaces or []
                     matches = [row for row in inventory if
-                               record["if_index"] is not None and row.get("if_index") == record["if_index"]
-                               or row.get("name") and row["name"].casefold() == interface.casefold()]
+                               (record["if_index"] is not None and row.get("if_index") == record["if_index"])
+                               or (row.get("name") and interface_alias(row["name"]) == interface_alias(interface))
+                               or (row.get("controller_port") == record["port"] and (
+                                   row.get("if_index") is None or record["if_index"] is None
+                                   or row["if_index"] == record["if_index"]
+                               ))]
                     if len(matches) == 1:
                         interface = matches[0]["name"] or interface
                         if record["freshness"] == "current":
@@ -2483,7 +2540,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             "oper_status": {True: 1, False: 2}.get(record["up"]), "duplex": {True: "full", False: "half"}.get(record["full_duplex"]),
                             "traffic": _controller_traffic(record),
                         }]
-                port_names[device, record["port"]] = interface
+                port_names[entry_id, device, record["port"]] = interface
                 record_row(device, interface, "unifi_port", source, timestamp, record["freshness"], confidence, None, None,
                            {"layer": "physical", **record})
             for record, device, timestamp in links:
@@ -2492,7 +2549,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     if remote == device:
                         continue
                     record_row(
-                        device, port_names.get((device, neighbor["port"]), f"Port {neighbor['port']}"), "protocol_adjacency", source, timestamp,
+                        device, port_names.get((entry_id, device, neighbor["port"]), f"Port {neighbor['port']}"), "protocol_adjacency", source, timestamp,
                         record["freshness"], "confirmed" if neighbor["remote_port"] else "unknown", remote, neighbor["remote_port"],
                         {"protocol": "lldp", "node_key": remote if remote in nodes else None, "chassis_id": neighbor["chassis_id"],
                          "system_name": neighbor["system_name"], "reported_by": "controller"},
@@ -2502,13 +2559,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 local, peer = record["uplink_port"], record["uplink_remote_port"]
                 wireless = record["uplink_type"] == "wireless"
                 record_row(
-                    device, port_names.get((device, local), f"Port {local}") if local else None, "controller_uplink", source, timestamp,
-                    record["freshness"], "inferred", remote, port_names.get((remote, peer), f"Port {peer}") if peer else None,
+                    device, port_names.get((entry_id, device, local), f"Port {local}") if local is not None else None, "controller_uplink", source, timestamp,
+                    record["freshness"], "inferred", remote, port_names.get((entry_id, remote, peer), f"Port {peer}") if peer is not None else None,
                     {"layer": "wireless" if wireless else "physical", "node_key": remote if remote in nodes else None,
                      "speed_mbps": record["uplink_speed_mbps"]},
                 )
             if status != "failed":
-                healthy.update(record["mac"] for record in records)
+                healthy.update(mac for record in records if (mac := parse_mac(record["mac"])))
         for entry_id, rows in unifi_wired_clients(self.hass, now.timestamp()).items():
             for row in rows:
                 switch, client = key_for(row["switch_mac"]), key_for(row["client_mac"])
@@ -2520,7 +2577,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if owner.relationship_evidence is None:
                     owner.relationship_evidence = []
                 owner.relationship_evidence.append(asdict(RelationshipEvidence(
-                    switch, port_names.get((switch, row["port"]), f"Port {row['port']}"), None, "controller_client_port",
+                    switch, port_names.get((entry_id, switch, row["port"]), f"Port {row['port']}"), None, "controller_client_port",
                     f"unifi_ports:{entry_id}", dt_util.utc_from_timestamp(row["seen_at"]).isoformat(), "current", "inferred", client, None,
                     {"layer": "physical", "node_key": client if client in nodes else None, "system_name": row["client_name"],
                      "mac": row["client_mac"], "vlan_id": row["vlan_id"], "network": row["network"], "link_mbps": row["link_mbps"]},
@@ -2530,12 +2587,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if not self._unifi_wireless:
             return
         by_mac: dict[str, list[Node]] = {}
-        ap_by_ip: dict[str, list[Node]] = {}
         for node in nodes.values():
-            if node.mac:
-                by_mac.setdefault(node.mac.lower(), []).append(node)
-            if node.ip and node.hub_type in (HUB_AP, HUB_MESH):
-                ap_by_ip.setdefault(node.ip, []).append(node)
+            if mac := parse_mac(node.mac):
+                by_mac.setdefault(mac, []).append(node)
         root = nodes[f"hub:{ROOT_HUB_ID}"]
         entries = unifi_entries(self.hass)
         titles = {entry.entry_id: entry.title for entry in entries}
@@ -2555,22 +2609,21 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             for row in snapshot.data or ():
                 if status.status == "failed" and row.client_mac in current:
                     continue
-                clients = by_mac.get(row.client_mac, ())
+                client_mac, ap_mac = parse_mac(row.client_mac), parse_mac(row.ap_mac)
+                clients = by_mac.get(client_mac, ())
                 client = clients[0] if len(clients) == 1 else None
-                aps = [node for node in by_mac.get(row.ap_mac, ()) if node.hub_type in (HUB_AP, HUB_MESH)]
-                if not aps and (ip := self._controller_ips.get(row.ap_mac)):
-                    aps = ap_by_ip.get(ip, [])
+                aps = by_mac.get(ap_mac, ())
                 ap = aps[0] if len(aps) == 1 else None
-                owner = client or ap
-                if owner is None:
+                owner = client or ap or root
+                if not client_mac or not ap_mac:
                     continue
                 if owner.relationship_evidence is None:
                     owner.relationship_evidence = []
                 observed = dt_util.utc_from_timestamp(row.seen_at).isoformat() if row.seen_at is not None else None
                 freshness = "stale" if status.status == "failed" else "current" if observed else "unknown"
                 evidence = RelationshipEvidence(
-                    client.key if client else row.client_mac, None, None, "wireless_association", collection,
-                    observed, freshness, "confirmed" if observed else "unknown", ap.key if ap else row.ap_mac, row.bssid,
+                    client.key if client else client_mac, None, None, "wireless_association", collection,
+                    observed, freshness, "confirmed" if observed else "unknown", ap.key if ap else ap_mac, parse_mac(row.bssid),
                     {"layer": "wireless", **asdict(row)},
                 )
                 owner.relationship_evidence.append(asdict(evidence))

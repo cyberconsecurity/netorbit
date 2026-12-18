@@ -91,7 +91,7 @@
       },
       "utmstack": {
         "title": "UTMStack security alerts",
-        "description": "Reads alerts from UTMStack 11.4.8 or 12. Select the installed version and enter its API key. Leave the address empty to turn this off.",
+        "description": "Reads alerts using the legacy v11 API (verified against 11.4.8 and 11.4.11) or the v12 API. Select the installed version and enter its API key. Leave the address empty to turn this off.",
         "data": {
           "url": "UTMStack address (HTTPS)",
           "api_key": "UTMStack API key",
@@ -277,7 +277,8 @@
       "invalid_zabbix_token": "Enter a Zabbix API token.",
       "invalid_zabbix_interval": "Enter a polling interval between 30 and 3600 seconds.",
       "invalid_utmstack_url": "Enter the HTTPS address of UTMStack without a path.",
-      "invalid_utmstack_key": "Enter a UTMStack API key.",
+      "unsupported_utmstack_version": "Select a supported UTMStack version.",
+    "invalid_utmstack_key": "Enter a UTMStack API key.",
       "invalid_utmstack_interval": "Enter a polling interval between 60 and 3600 seconds.",
       "too_many_subnets": "Up to 4 other subnets can be added."
     },

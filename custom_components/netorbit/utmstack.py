@@ -1,6 +1,6 @@
-"""Read-only UTMStack alert search contracts for 11.4.8 and 12.
+"""Read-only UTMStack alert search contracts for legacy v11 and v12.
 
-Version 11 contract: v11.4.8 ElasticsearchResource.search, SearchUtil.applyPaginationAndSort,
+Version 11 contract: v11.4.8 and v11.4.11 ElasticsearchResource.search, SearchUtil.applyPaginationAndSort,
 UtilPagination.getFirstForElasticsearch and plugins/alerts/main.go.
 Version 12 contract: https://docs.utmstack.com/api-documentation/api-documentation/alerts-api
 """
@@ -25,12 +25,13 @@ from .topology import CollectionStatus, ObservationSnapshot
 
 SEARCH_PATH = "/api/v1/log-analyzer/search"
 SEARCH_PATH_V11 = "/api/elasticsearch/search"
-VERSIONS = ("12", "11.4.8")
+LEGACY_VERSIONS = ("11.4.8", "11.4.11")
+VERSIONS = ("12", *LEGACY_VERSIONS)
 MIN_POLL_SECONDS = 60
 DEFAULT_POLL_SECONDS = 300
 MAX_POLL_SECONDS = 3600
 MAX_ALERTS = 100
-MAX_PAGES = 2
+MAX_PAGES = 5
 WINDOW_HOURS = 24
 
 
@@ -46,6 +47,19 @@ class UtmstackConnection:
 
 class UtmstackReadError(ValueError):
     """A failure class that is safe to show. It never carries server text."""
+
+
+@dataclass(frozen=True)
+class AlertCoverage(CollectionStatus):
+    """Count only unique parsed alerts from the current bounded search."""
+
+    adapter: str = ""
+    window_start: str = ""
+    window_end: str = ""
+    pages: int = 0
+    rows_read: int = 0
+    unique_alerts: int = 0
+    reported_total: int | None = None
 
 
 def utmstack_connection(url: Any, api_key: Any, interval: Any, ca_file: Any = None, version: Any = "12") -> UtmstackConnection:
@@ -66,6 +80,8 @@ def utmstack_connection(url: Any, api_key: Any, interval: Any, ca_file: Any = No
         raise ValueError("invalid_utmstack_key")
     if type(interval) is not int or not MIN_POLL_SECONDS <= interval <= MAX_POLL_SECONDS:
         raise ValueError("invalid_utmstack_interval")
+    if version not in VERSIONS:
+        raise ValueError("unsupported_utmstack_version")
     return UtmstackConnection(base, api_key, interval, certificate_path(ca_file), version=version)
 
 
@@ -73,7 +89,7 @@ async def utmstack_search(session: aiohttp.ClientSession, config: UtmstackConnec
     """Read a bounded page using the selected API contract."""
     if config.version not in VERSIONS:
         raise UtmstackReadError("unsupported_utmstack_version")
-    legacy = config.version == "11.4.8"
+    legacy = config.version in LEGACY_VERSIONS
     params = {"page": body["page"] + 1, "size": MAX_ALERTS, "top": MAX_PAGES * MAX_ALERTS + 1,
               "indexPattern": "v11-alert-*", "sort": "@timestamp,desc"} if legacy else None
     query = [{"field": "parentId", "operator": "DOES_NOT_EXIST"},
@@ -117,6 +133,9 @@ def _text(value: Any, limit: int = 160) -> str | None:
     if not isinstance(value, str):
         return None
     value = " ".join(value.split())
+    # Drop reflected credential-bearing text, including community values in alert descriptions.
+    if re.search(r"\b(?:authorization|(?:utm[- ]?)?api[-_ ]?key|community(?:[-_ ]?string)?|password)\b\s*[\"']?\s*[:=]", value, re.I):
+        return None
     return value[:limit] if value and value.isprintable() else None
 
 
@@ -139,6 +158,8 @@ def _side(value: Any) -> dict[str, Any]:
     except ValueError:
         address = None
     port = raw.get("port")
+    if isinstance(port, str) and port.isascii() and port.isdecimal() and len(port) <= 5:
+        port = int(port)
     return {
         "ip": address, "host": _text(raw.get("host"), 128), "mac": normalize_mac(raw.get("mac")),
         "port": port if type(port) is int and 0 < port < 65536 else None,
@@ -154,13 +175,27 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     if not ident or not name or not when or raw.get("parentId"):
         return None
     event = raw.get("lastEvent") if isinstance(raw.get("lastEvent"), dict) else {}
+    details = event.get("event") if isinstance(event.get("event"), dict) else {}
+    legacy = version in LEGACY_VERSIONS
+    origin = _side(event.get("origin"))
+    destination = _side(event.get("target"))
+    source_side = _side((raw.get("source") if legacy else None) or raw.get("adversary"))
+    target_side = _side((raw.get("destination") if legacy else None) or raw.get("target"))
+    flow_reported = bool((origin["ip"] or origin["mac"]) and (destination["ip"] or destination["mac"]))
+    if flow_reported:
+        source_side, target_side = origin, destination
+    signature = event.get("signature") or details.get("signature")
+    if isinstance(signature, dict):
+        signature = signature.get("name") or signature.get("title")
+    disposition = _text(event.get("trafficDisposition") or details.get("trafficDisposition"), 32)
+    if not disposition or disposition.casefold() not in {"allow", "allowed", "accept", "accepted", "deny", "denied", "drop", "dropped", "block", "blocked", "reject", "rejected"}:
+        disposition = None
     echoes = raw.get("echoes")
     echoes = int(echoes) if isinstance(echoes, str) and echoes.isdigit() and len(echoes) < 12 else echoes
     tags = [tag for value in (raw.get("tags") or [])[:16] if (tag := _text(value, 48))] if isinstance(raw.get("tags"), list) else []
-    legacy = version == "11.4.8"
     severity, status = raw.get("severity"), raw.get("status")
     if legacy:
-        if type(severity) is not int or type(status) is not int:
+        if any(value is not None and type(value) is not int for value in (severity, status)):
             return None
         severity = {1: "low", 2: "medium", 3: "high"}.get(severity)
         status = {1: "Automatic review", 2: "Open", 3: "In review", 4: "Ignored", 5: "Completed", 6: "False positive"}.get(status)
@@ -173,75 +208,121 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
         "status": _text(status, 32), "tags": tags, "version": version,
         "started_at": when, "updated_at": _stamp(raw.get("lastUpdate")),
         "data_type": _text(raw.get("dataType"), 64), "data_source": _text(raw.get("dataSource"), 128),
-        "adversary": _side(raw.get("source") or raw.get("adversary") if legacy else raw.get("adversary")),
-        "target": _side(raw.get("destination") or raw.get("target") if legacy else raw.get("target")),
-        "protocol": _text(raw.get("protocol"), 32) or _text(event.get("protocol"), 32),
-        "action": _text(event.get("actionResult"), 48) or _text(event.get("action"), 48),
+        "adversary": source_side, "target": target_side,
+        "flow_basis": "last_event" if flow_reported else "alert_endpoints",
+        "protocol": _text(event.get("protocol"), 32) or _text(raw.get("protocol"), 32),
+        "event_severity": _text(event.get("severity"), 48) or (event["severity"] if type(event.get("severity")) is int else None),
+        "rule_title": name, "signature": _text(signature),
+        "action": _text(event.get("action"), 48), "action_result": _text(event.get("actionResult"), 48),
+        "traffic_disposition": disposition, "event_at": _stamp(event.get("@timestamp")),
         "repeats": echoes if type(echoes) is int and 0 < echoes < 10**9 else 0,
     }
 
 
 async def collect_utmstack(
     search: Callable[[dict], Awaitable[Any]], previous: ObservationSnapshot[list[dict]], now: datetime, version: str = "12",
+    *, api_key: str | None = None,
 ) -> ObservationSnapshot[list[dict]]:
-    """Read at most two pages of the same absolute window with last-good fallback."""
+    """Read a bounded absolute window and account for gaps and duplicate rows."""
     stamp = now.isoformat()
+    query = alert_query(now)
+    pages = rows_read = 0
+    reported_total = None
+
+    def status(state, last, reasons, unique=0):
+        adapter = f"Legacy v11 ({version} selected)" if version in LEGACY_VERSIONS else version
+        return AlertCoverage(state, stamp, last, tuple(dict.fromkeys(reasons)), adapter, query["from"], query["to"],
+                             pages, rows_read, unique, reported_total)
 
     def failed(reason: str) -> ObservationSnapshot[list[dict]]:
         last = previous.status.last_success_at if previous.status else None
-        return ObservationSnapshot(previous.data, CollectionStatus("failed", stamp, last, (reason,)))
+        return ObservationSnapshot(previous.data, status("failed", last, (reason,)))
 
     if version not in VERSIONS:
         return failed("unsupported_utmstack_version")
 
     async def read(page):
         try:
-            reply = await search({**alert_query(now), "page": page})
+            reply = await search({**query, "page": page})
         except UtmstackReadError as error:
             return None, None, str(error)
         except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientSSLError):
             return None, None, "tls_verification_failed"
+        except aiohttp.ClientConnectorDNSError:
+            return None, None, "dns_resolution_failed"
         except TimeoutError:
             return None, None, "request_timeout"
-        except (aiohttp.ClientError, OSError):
-            return None, None, "connection_failed"
+        except (aiohttp.ClientConnectorError, OSError):
+            return None, None, "tcp_connection_failed"
+        except aiohttp.ClientError:
+            return None, None, "http_response_failed"
         except (ValueError, RecursionError):
             return None, None, "invalid_response"
         data = reply.get("data") if isinstance(reply, dict) else None
         total = reply.get("total") if isinstance(reply, dict) else None
         if data is None and total == 0:
             data = []
-        return (data, total, None) if isinstance(data, list) else (None, None, "invalid_response")
+        return (data, total if type(total) is int and total >= 0 else None, None) if isinstance(data, list) else (None, None, "invalid_response")
 
     alerts, reasons = {}, []
+    retain = False
+
+    def contains_key(value):
+        if isinstance(value, dict):
+            return any(contains_key(item) for item in value.values())
+        if isinstance(value, list):
+            return any(contains_key(item) for item in value)
+        return isinstance(value, str) and (api_key == value or len(api_key) >= 8 and api_key in value)
+
     for page in range(MAX_PAGES):
         data, total, error = await read(page)
         if error:
             if not page:
                 return failed(error)
             reasons.append(error)
-            # A partial second read does not erase recent older alerts already known.
-            since = (now - timedelta(hours=WINDOW_HOURS)).isoformat()
-            retained = [row for row in previous.data or () if row.get("started_at") and row["started_at"] >= since]
-            for row in retained:
-                if len(alerts) >= MAX_PAGES * MAX_ALERTS:
-                    break
-                alerts.setdefault(row["id"], {**row, "freshness": "stale"})
+            retain = True
             break
-        records = [alert for raw in data[:MAX_ALERTS] if (alert := parse_alert(raw, version))]
+        pages += 1
+        rows_read += min(len(data), MAX_ALERTS)
+        if total is not None:
+            if reported_total is not None and reported_total != total:
+                reasons.append("pagination_total_changed")
+            reported_total = total
+        records = [alert for raw in data[:MAX_ALERTS] if (alert := parse_alert(raw, version))
+                   and (not api_key or not contains_key(alert))]
         if data and not records and not page:
             return failed("alert_schema_incompatible")
+        before = len(alerts)
         for row in records:
             alerts.setdefault(row["id"], row)
+        if len(alerts) - before < len(records):
+            reasons.append("pagination_duplicate_alerts")
+            if len(alerts) == before:
+                reasons.append("pagination_no_progress")
+                retain = True
+                break
         if len(records) < min(len(data), MAX_ALERTS):
             reasons.append("some_alerts_unreadable")
         more = type(total) is int and total > page * MAX_ALERTS + len(data)
-        if len(data) > MAX_ALERTS or more and (page + 1 == MAX_PAGES or len(data) < MAX_ALERTS) or (
-            page + 1 == MAX_PAGES and total is None and len(data) == MAX_ALERTS
-        ):
-            reasons.append("alert_limit")
-        if len(data) != MAX_ALERTS or type(total) is int and not more:
+        if len(data) > MAX_ALERTS:
+            reasons.append("pagination_oversized_page")
+        if len(data) < MAX_ALERTS:
+            if more:
+                reasons.extend(("alert_limit", "pagination_short_page"))
+                retain = True
             break
+        if total is not None and not more:
+            break
+        if page + 1 == MAX_PAGES:
+            reasons.append("alert_limit")
+    unique = len(alerts)
+    if retain:
+        since = (now - timedelta(hours=WINDOW_HOURS)).isoformat()
+        for row in previous.data or ():
+            if len(alerts) >= MAX_PAGES * MAX_ALERTS:
+                break
+            if row.get("started_at") and row["started_at"] >= since:
+                alerts.setdefault(row["id"], {**row, "freshness": "stale"})
     return ObservationSnapshot(
-        list(alerts.values()), CollectionStatus("partial" if reasons else "success", stamp, stamp, tuple(dict.fromkeys(reasons))),
+        list(alerts.values()), status("partial" if reasons else "success", stamp, reasons, unique),
     )

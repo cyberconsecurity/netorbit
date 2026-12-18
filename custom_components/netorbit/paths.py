@@ -17,7 +17,7 @@ from .physical import PhysicalEndpoints, identity, interface_alias
 MAX_HOPS = 12
 MAX_VISITS = 5000
 MAX_PATHS = 4
-_ROLES = {"router", "switch", "firewall", "access_point", "isp"}
+_ROLES = {"gateway", "router", "switch", "firewall", "access_point", "isp"}
 _LAYERS = {
     "physical_cabling": "physical", "protocol_adjacency": "physical", "tap_forwarding": "physical",
     "mac_reachability": "logical", "ip_reachability": "logical", "aggregate_membership": "logical",
@@ -48,6 +48,8 @@ class PathHop:
             1 + {"confirmed": 0, "inferred": 3, "unknown": 6, "conflicting": 9}.get(self.classification, 6)
             + (5 if self.freshness != "current" else 0)
             + (3 if self.relationship in ("protocol_adjacency", "controller_client_port") else 0)
+            + (5 if self.relationship in ("mac_reachability", "ip_reachability") else 0)
+            + (2 if self.source_interface is None else 0) + (2 if self.destination_interface is None else 0)
         )
 
     def reverse(self) -> PathHop:
@@ -90,12 +92,14 @@ def _hop(row: dict, other: str, layer: str, ports: tuple = (), details: dict | N
 def _topology_hops(rows: list[dict]) -> list[PathHop]:
     hops = []
     occupied = defaultdict(set)
-    capture = {(row.get("remote_device"), row.get("remote_interface")) for row in rows
+    capture = {(row.get("remote_device"), str(row.get("remote_interface")).casefold()) for row in rows
                if row.get("relationship_type") == "monitor_cabling" and row.get("remote_interface") is not None}
     for row in rows:
         if row.get("relationship_type") == "capture_path":
-            capture.add((row.get("local_device"), row.get("local_interface")))
-            capture.add((row.get("remote_device"), row.get("remote_interface")))
+            if row.get("local_interface") is not None:
+                capture.add((row.get("local_device"), str(row["local_interface"]).casefold()))
+            if row.get("remote_interface") is not None:
+                capture.add((row.get("remote_device"), str(row["remote_interface"]).casefold()))
     for row in rows:
         if row.get("relationship_type") != "physical_cabling" or row.get("freshness") != "current" or row.get("classification") != "confirmed":
             continue
@@ -110,15 +114,16 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
         context = row.get("context") or {}
         if not local or context.get("layer") == "monitoring":
             continue
-        if (local, row.get("local_interface")) in capture or (remote, row.get("remote_interface")) in capture:
+        if (local, str(row.get("local_interface")).casefold()) in capture or (remote, str(row.get("remote_interface")).casefold()) in capture:
             continue
         if kind in ("protocol_adjacency", "controller_uplink", "controller_client_port", "mac_reachability", "ip_reachability"):
             local_peers = occupied.get((local, str(row.get("local_interface")).casefold()))
             remote_peers = occupied.get((remote, str(row.get("remote_interface")).casefold()))
             if (local_peers and remote not in local_peers) or (remote_peers and local not in remote_peers):
-                # An advertisement or learned address can pass through a TAP. It does not bypass
-                # the verified cable on that port or the chassis's configured direction.
-                continue
+                # An advertisement can cross an inline TAP. Keep its direction in the path.
+                if any(peer.startswith("tap:") for peer in (local_peers or set()) | (remote_peers or set())):
+                    continue
+                row = {**row, "classification": "conflicting"}
         if kind == "virtual_bridge_membership" and local == remote:
             hop = _hop(row, local, "virtual", details={"configured": True, "member_resolution": context.get("member_resolution")})
             hops.extend((hop, hop.reverse()))
@@ -126,7 +131,7 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
             parents = [context["parent_interface"]] if context.get("parent_interface") else []
             members = [*(context.get("members") or ()), *(context.get("bridge_ports") or ()), *(context.get("bond_members") or ())]
             for name in [*parents, *members]:
-                if name != row.get("local_interface") and (local, name) not in capture:
+                if name != row.get("local_interface") and (local, str(name).casefold()) not in capture:
                     hop = _hop(row, local, "virtual" if kind == "virtual_host_interface" else "logical",
                                (row.get("local_interface"), name), {"configured": True})
                     hops.extend((hop, hop.reverse()))
@@ -141,7 +146,9 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
             if kind != "tap_forwarding":
                 hops.append(hop.reverse())
         for evidence in context.get("physical_reachability") or ():
-            if kind != "virtual_host_interface" or not evidence.get("local_device"):
+            if kind != "virtual_host_interface" or not evidence.get("local_device") or (
+                evidence["local_device"], str(evidence.get("local_interface")).casefold()
+            ) in capture:
                 continue
             hop = PathHop(
                 local, evidence["local_device"], row.get("local_interface"), evidence.get("local_interface"),
@@ -154,8 +161,11 @@ def _topology_hops(rows: list[dict]) -> list[PathHop]:
 
 def _routed_hops(rows: list[dict], address, vdom: str | None) -> list[PathHop]:
     groups = defaultdict(list)
+    wan_links = {}
     for row in rows:
         kind, c = row.get("relationship_type"), row.get("context") or {}
+        if kind == "wan_next_hop" and row.get("freshness") == "current":
+            wan_links[row["local_device"], row.get("local_interface"), row.get("remote_device"), c.get("vdom"), c.get("vrf")] = row
         if kind not in ("route", "interface_configuration") or vdom is not None and vdom != c.get("vdom"):
             continue
         for value in (c.get("subnet"), *(c.get("addresses") or ())):
@@ -182,10 +192,19 @@ def _routed_hops(rows: list[dict], address, vdom: str | None) -> list[PathHop]:
             c = row["context"]
             if prefix != longest or c.get("blackhole"):
                 continue
-            hop = _hop(row, f"ip:{address}", "logical", details={
+            destination = f"ip:{address}"
+            wan = wan_links.get((row["local_device"], row.get("local_interface"), c.get("gateway"), c.get("vdom"), c.get("vrf")))
+            detail = {
                 "subnet": c["subnet"], "gateway": c.get("gateway"), "vdom": c.get("vdom"), "vrf": c.get("vrf"),
                 "configured": c.get("configured"), "remaining_hops": "unknown",
-            })
+            }
+            if wan:
+                provider = f"isp:{wan['remote_device']}"
+                hops.append(_hop(wan, provider, "logical", details=detail))
+                hop = replace(_hop(row, destination, "logical", details=detail), source_device=provider,
+                              source_interface=None, relationship="external_route")
+            else:
+                hop = _hop(row, destination, "logical", details=detail)
             hops.append(replace(hop, classification="inferred"))
     return hops
 
@@ -308,16 +327,21 @@ def trace_path(
                                 interfaces[canonical][str(value)] = str(reported).casefold()
     for row in evidence:
         key, kind = row.get("local_device"), row.get("relationship_type")
-        if key and kind in ("virtual_host", "guest_placement", "tap_port", "interface_inventory"):
+        if key and kind in ("virtual_host", "guest_placement", "tap_port", "tap_forwarding", "interface_inventory", "unifi_device",
+                            "route", "interface_configuration", "virtual_bridge_membership"):
             context = row.get("context") or {}
             if node_name := context.get("name"):
                 names[node_name.casefold()].add(key)
             if kind != "guest_placement":
                 transit.add(key)
+            if kind == "unifi_device":
+                for value in (context.get("controller_name"), context.get("mac"), context.get("ip")):
+                    if value and row["freshness"] == "current":
+                        names[identity(value)].add(key)
     for key, items in inventory.items():
         canonical = aliases.get(key, key)
         for iface in items:
-            for address in iface.get("addresses") or ():
+            for address in (iface.get("address"), *(iface.get("addresses") or ())):
                 try:
                     host = str(ip_interface(address).ip)
                 except ValueError:
@@ -343,19 +367,65 @@ def trace_path(
             return aliases.get(reference, reference), None, []
         return _resolve(reference, names, interfaces, allow_address=allow_address)
 
-    start, source_port, source_matches = resolve(source)
+    start, source_port, source_matches = resolve(source, allow_address=True)
     end, end_port, destination_matches = resolve(destination, allow_address=True)
     if not start or not end:
         return {
             "status": "ambiguous" if source_matches or destination_matches else "unknown_endpoint",
             "source_matches": source_matches[:20], "destination_matches": destination_matches[:20], "paths": [],
         }
-    if source_port is None and len(choices := address_ports[start, identity(source)]) == 1:
+    routers = {row["local_device"] for row in evidence if row.get("relationship_type") == "route"}
+    routers.update(aliases.get(key, key) for key, node in devices.items() if node.get("role") in ("gateway", "router", "firewall"))
+    if start not in routers and source_port is None and len(choices := address_ports[start, identity(source)]) == 1:
         source_port = next(iter(choices))
-    if end_port is None and len(choices := address_ports[end, identity(destination)]) == 1:
+    if end not in routers and end_port is None and len(choices := address_ports[end, identity(destination)]) == 1:
         end_port = next(iter(choices))
-    if end.startswith("ip:") and layer != "physical":
-        hops.extend(_routed_hops(evidence, ip_address(end[3:]), vdom))
+
+    def endpoint_scope(key):
+        if not key.startswith("ip:"):
+            return "mapped"
+        address = ip_address(key[3:])
+        local = any(address in ip_network(subnet, strict=False) for subnet in local_subnets)
+        return "unresolved_internal" if local or address.is_link_local or any(address in net for net in private_networks) else "external"
+
+    local_subnets = set()
+    for row in evidence:
+        if row.get("relationship_type") == "interface_configuration" and row.get("freshness") == "current":
+            context = row.get("context") or {}
+            if context.get("role") == "wan" or vdom is not None and context.get("vdom") not in (None, vdom):
+                continue
+            for value in [context.get("subnet"), *(context.get("addresses") or ())]:
+                try:
+                    local_subnets.add(ip_network(value, strict=False))
+                except ValueError:
+                    pass
+    private_networks = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")))
+    source_scope, destination_scope = endpoint_scope(start), endpoint_scope(end)
+    if layer != "physical" and end.startswith("ip:"):
+        hops.extend(hop for hop in _routed_hops(evidence, ip_address(end[3:]), vdom)
+                    if destination_scope == "external" or hop.relationship == "subnet_attachment"
+                    or (hop.detail or {}).get("subnet") not in ("0.0.0.0/0", "::/0"))
+    if layer != "physical" and source_scope == "external":
+        # The WAN route provides a candidate entry point. It describes egress, and cannot
+        # establish the ingress interface or reverse traversal of the observed traffic.
+        for hop in _routed_hops(evidence, ip_address(start[3:]), vdom):
+            if hop.relationship in ("wan_next_hop", "external_route"):
+                reverse = hop.reverse()
+                hops.append(replace(reverse, detail={**(reverse.detail or {}), "ingress_unverified": True}))
+    transit.update(hop.destination_device for hop in hops if hop.destination_device.startswith("isp:"))
+    policies = defaultdict(list)
+    zones = defaultdict(set)
+    interface_scopes = defaultdict(set)
+    for row in evidence:
+        context = row.get("context") or {}
+        device = row["local_device"]
+        scope = context.get("vdom"), context.get("vrf")
+        if row["relationship_type"] == "policy_relationship":
+            policies[device].append(row)
+        elif row["relationship_type"] == "zone_membership":
+            zones[device, context.get("vdom"), interface_alias(row["local_interface"])].add(context["zone"].casefold())
+        elif row["relationship_type"] == "interface_configuration" and scope[0] and row.get("local_interface") is not None:
+            interface_scopes[device, interface_alias(row["local_interface"])].add(scope)
     equivalents = defaultdict(list)
     ordered = sorted(hops, key=lambda h: (
         h.weight, h.source_device, h.destination_device, str(h.source_interface), str(h.destination_interface),
@@ -369,7 +439,9 @@ def trace_path(
         if vdom is not None and (hop.detail or {}).get("vdom") not in (None, vdom):
             continue
         scope = (hop.detail or {}).get("vdom"), (hop.detail or {}).get("vrf")
-        semantic = hop.layer if hop.layer in ("wireless", "virtual") else "routed" if hop.destination_device.startswith("ip:") else "forwarding"
+        semantic = hop.layer if hop.layer in ("wireless", "virtual") else "routed" if hop.relationship in (
+            "route", "subnet_attachment", "external_route", "wan_next_hop",
+        ) else "forwarding"
         key = (hop.source_device, hop.destination_device, str(hop.source_interface).casefold(),
                str(hop.destination_interface).casefold(), scope, semantic, (hop.detail or {}).get("gateway"))
         equivalents[key].append(hop)
@@ -389,7 +461,8 @@ def trace_path(
     for matches in equivalents.values():
         first = matches[0]
         provenance = tuple({"source": hop.evidence_source, "relationship": hop.relationship, "observed_at": hop.observed_at,
-                            "classification": hop.classification, "freshness": hop.freshness, "vlan_ids": hop.vlan_ids}
+                            "classification": hop.classification, "freshness": hop.freshness, "vlan_ids": hop.vlan_ids,
+                            "source_interface": hop.source_interface, "destination_interface": hop.destination_interface}
                            for hop in matches[:12])
         graph[first.source_device].append(replace(
             first, observations=provenance, vlan_ids=tuple(sorted({vlan for hop in matches for vlan in hop.vlan_ids})),
@@ -408,7 +481,8 @@ def trace_path(
         score, _order, at, arrival, path, visited = heappop(pending)
         visits += 1
         if at == end and (end_port is None or arrival == end_port):
-            use = tuple((hop.source_device, hop.source_interface, hop.destination_device, hop.destination_interface) for hop in path)
+            use = tuple((hop.source_device, hop.source_interface, hop.destination_device, hop.destination_interface,
+                         (hop.detail or {}).get("vdom"), (hop.detail or {}).get("vrf"), (hop.detail or {}).get("gateway")) for hop in path)
             if use not in seen_paths:
                 seen_paths.add(use)
                 gaps = ["forwarding_policy_unverified"]
@@ -424,13 +498,38 @@ def trace_path(
                     gaps.append("stale_or_unknown_observation")
                 if end.startswith("ip:"):
                     gaps.append("remaining_route_hops_unknown")
+                if "unresolved_internal" in (source_scope, destination_scope):
+                    gaps.append("internal_endpoint_unresolved")
+                if any((hop.detail or {}).get("ingress_unverified") for hop in path):
+                    gaps.append("external_ingress_unverified")
                 if any("unresolved" in (hop.detail or {}).values() for hop in path):
                     gaps.append("interface_membership_unresolved")
                 if any(hop.source_interface is None or hop.destination_interface is None for hop in path):
                     gaps.append("interface_evidence_incomplete")
                 if vlan is not None and any(not hop.vlan_ids for hop in path):
                     gaps.append("vlan_coverage_incomplete")
-                candidates.append({"hops": [asdict(hop) for hop in path], "unknowns": gaps,
+                policy_candidates = []
+                for previous, following in zip(path, path[1:]):
+                    device = following.source_device
+                    if previous.source_device == device or following.destination_device == device:
+                        continue
+                    ingress, egress = previous.destination_interface, following.source_interface
+                    if ingress is None or egress is None:
+                        continue
+                    for row in policies[device]:
+                        c = row["context"]
+                        policy_vdom = c.get("vdom")
+                        if vdom is not None and policy_vdom != vdom or (following.detail or {}).get("vdom") not in (None, policy_vdom):
+                            continue
+                        origin = {str(ingress).casefold(), *zones[device, policy_vdom, interface_alias(ingress)]}
+                        target = {str(egress).casefold(), *zones[device, policy_vdom, interface_alias(egress)]}
+                        if (origin | {"any"}) & {name.casefold() for name in c.get("source_interfaces", ())} and (
+                            target | {"any"}) & {name.casefold() for name in c.get("destination_interfaces", ())}:
+                            policy_candidates.append({"device": device, "ingress": ingress, "egress": egress, "vdom": policy_vdom,
+                                                      "policy_id": c.get("policy_id"), "name": c.get("name"),
+                                                      "configured_action": c.get("policy_action"), "configured_status": c.get("policy_status"),
+                                                      "freshness": row["freshness"], "source": row["source"], "observed_at": row.get("observed_at")})
+                candidates.append({"hops": [asdict(hop) for hop in path], "unknowns": gaps, "policy_candidates": policy_candidates[:20],
                                    "evidence_cost": score, "layers": list(dict.fromkeys(hop.layer for hop in path))})
             continue
         if len(path) >= MAX_HOPS or (path and at not in transit):
@@ -443,6 +542,11 @@ def trace_path(
                 continue
             if path and port_bound and arrival is None:
                 continue
+            if arrival is not None and outgoing is not None and at in routers and hop.relationship != "tap_forwarding":
+                incoming_scopes = interface_scopes.get((at, interface_alias(arrival)))
+                outgoing_scopes = interface_scopes.get((at, interface_alias(outgoing)))
+                if incoming_scopes and outgoing_scopes and not incoming_scopes & outgoing_scopes:
+                    continue
             state = (hop.destination_device, incoming)
             if state in visited or len(pending) >= MAX_VISITS:
                 continue
@@ -451,7 +555,8 @@ def trace_path(
             heappush(pending, (score + hop.weight, next(sequence), *state, (*path, hop), visited | {state}))
     return {
         "status": "candidate" if candidates else "unknown_path", "source": start, "destination": end,
-        "paths": candidates, "bounded": bool(pending and (visits >= MAX_VISITS or len(candidates) >= MAX_PATHS)),
+        "paths": candidates, "source_scope": source_scope, "destination_scope": destination_scope,
+        "bounded": bool(pending and (visits >= MAX_VISITS or len(candidates) >= MAX_PATHS)),
         "potential_dependents": downstream(devices, end, 50),
         "dependency_basis": "layout", "policy_reachability": "unverified",
         "unresolved": [] if candidates else ["no_evidence_chain_for_selected_endpoints"],

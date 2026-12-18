@@ -281,7 +281,7 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
         elif kind == "virtual_interface" and row["remote_interface"]:
             attachments[peer].append((source, row, c.get("bridge_resolution")))
         elif kind == "monitoring_metric" and (
-            (c.get("reported_interface") and row["local_interface"] is not None) or
+            (c.get("reported_interface") and row["local_interface"] is not None and c.get("interface_resolution") in (None, "resolved")) or
             c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop",
                                          "corelight.suricata_packets", "corelight.zeek_pkts", "corelight.export.last_received"))
         ):
@@ -325,14 +325,37 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                 receipt = c["key"].startswith("corelight.export.last_received")
                 processing = c["key"].startswith(("corelight.suricata_packets", "corelight.zeek_pkts"))
                 current = metric["freshness"] == "current" and metric["classification"] == "confirmed" and c.get("value") is not None
+                label = c.get("metric") or c["key"].split("[", 1)[0]
+                stage, observation = "interface_counters", None
+                if label == "net.if.status" and type(c.get("value")) in (int, float):
+                    stage = "operational_link"
+                    observation = {1: "up", 2: "down", 7: "lower_layer_down"}.get(c["value"], "unknown")
+                elif label == "net.if.in" and current:
+                    value, units = c["value"], (c.get("units") or "").casefold()
+                    # Rate samples are direct. A counter total needs a positive delta
+                    # between recent samples, with resets left unresolved.
+                    history = c.get("history") or ()
+                    if units in {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}:
+                        observation = "observed" if value > 0 else "no_ingress_in_sample"
+                    elif len(history) >= 2:
+                        (before, old), (after, new) = history[-2:]
+                        window = c.get("freshness_limit_s") or 300
+                        if 0 < after - before <= window and -30 <= now.timestamp() - after <= window and new > old:
+                            observation = "observed"
+                    stage = "guest_ingress" if ":guest:" in endpoint[0] else "interface_ingress"
+                elif receipt:
+                    stage = "receiver_ingestion"
+                elif processing:
+                    stage = "application_processing"
                 if receipt and current:
-                    current = 0 <= now.timestamp() - c["value"] <= 900
+                    current = -30 <= now.timestamp() - c["value"] <= (c.get("receipt_freshness_limit_s") or 900)
                 paths.append(RelationshipEvidence(
                     endpoint[0], endpoint[1], None, "application_ingestion" if receipt else "capture_telemetry",
                     metric["source"], metric["observed_at"], "current" if current else "stale", metric["classification"],
                     None, None, {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
                                  "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
                                  "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),
+                                 "stage": stage, "observation": observation,
                                  "verification_status": "receiver_confirmation" if receipt else "application_counters" if processing else "counters_only"},
                 ))
     return paths, False

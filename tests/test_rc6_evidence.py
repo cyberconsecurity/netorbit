@@ -208,7 +208,8 @@ async def test_utmstack_uses_only_the_documented_search_and_explains_failures() 
     for broken in ({"data": None, "total": 4}, {"data": [{"unexpected": 1}], "total": 1}, None, []):
         assert (await reply(broken)).status.status == "failed"  # never mistaken for "no alerts"
     limited = await reply({"data": [_alert()], "total": 900})
-    assert limited.status.status == "partial" and limited.status.reasons == ("alert_limit",)
+    assert limited.status.status == "partial" and limited.status.reasons == ("alert_limit", "pagination_short_page")
+    assert (limited.status.pages, limited.status.unique_alerts, limited.status.reported_total) == (1, 1, 900)
 
 
 async def test_utmstack_paginates_one_window_and_marks_second_page_fallback():
@@ -235,7 +236,40 @@ async def test_utmstack_paginates_one_window_and_marks_second_page_fallback():
     assert next(a for a in partial.data if a["id"] == "example-last")["freshness"] == "stale"
 
 
-async def test_utmstack_11_4_8_search_contract_and_unsupported_version():
+async def test_utmstack_coverage_deduplicates_repeated_pages():
+    seen = []
+
+    async def search(body):
+        seen.append(body["page"])
+        start = min(body["page"], 1) * 98
+        return {"data": [_alert(id=f"example-{i}") for i in range(start, start + 100)], "total": 800}
+
+    collected = await collect_utmstack(search, ObservationSnapshot(), NOW)
+    assert seen == [0, 1, 2]
+    assert (collected.status.pages, collected.status.rows_read, collected.status.unique_alerts, collected.status.reported_total) == (3, 300, 198, 800)
+    assert collected.status.reasons == ("pagination_duplicate_alerts", "pagination_no_progress")
+    assert len(collected.data) == 198
+
+
+def test_alert_event_severity_direction_and_administrative_context_are_independent():
+    parsed = parse_alert(_alert(name="Example cleartext SNMP", severity=3, status=2, lastEvent={
+        "severity": "informational", "action": "login", "actionResult": "succeeded",
+        "origin": {"ip": "10.0.0.9"}, "target": {"ip": "10.0.0.11", "port": "161"},
+        "protocol": "udp", "event": {"signature": "Example cleartext protocol", "community": "synthetic-sensitive"},
+    }), "11.4.11")
+    records = utmstack_detections([parsed])
+    rows, _ = detection_evidence(records, {}, {"10.0.0.9": {"scanner"}, "10.0.0.11": {"target"}},
+                                 {"scanner": {"Device role": "Authorized scanner", "Expected protocols": "SNMP"}})
+    flow = rows[0].context
+    assert (flow["severity_label"], flow["event_severity"], flow["workflow_status"]) == ("high", "informational", "Open")
+    assert flow["action"] == "login" and flow["action_result"] == "succeeded" and flow["disposition"] is None
+    assert flow["source_node"] == "scanner" and flow["destination_port"] == 161 and flow["active"]
+    assert flow["signature"] == "Example cleartext protocol" and "synthetic-sensitive" not in str(rows)
+    assert flow["source_admin_context"]["Expected protocols"] == "SNMP"
+
+
+@pytest.mark.parametrize("version", ("11.4.8", "11.4.11"))
+async def test_utmstack_legacy_search_contract_and_unsupported_version(version):
     """The tagged ElasticsearchResource returns a list and a total header, with one-based search offsets."""
     import json
 
@@ -266,13 +300,13 @@ async def test_utmstack_11_4_8_search_contract_and_unsupported_version():
         assert request["headers"]["Utm-Api-Key"] == "example-key" and request["ssl"] is True
         assert request["allow_redirects"] is False and request["timeout"].total == 10
         params = request["params"]
-        assert {**params, "page": 1} == {"page": 1, "size": 100, "top": 201, "indexPattern": "v11-alert-*", "sort": "@timestamp,desc"}
+        assert {**params, "page": 1} == {"page": 1, "size": 100, "top": 501, "indexPattern": "v11-alert-*", "sort": "@timestamp,desc"}
         assert request["json"] == [{"field": "parentId", "operator": "DOES_NOT_EXIST"},
                                     {"field": "@timestamp", "operator": "IS_BETWEEN", "value": ["2025-12-31T12:00:00Z", "2026-01-01T12:00:00Z"]}]
         pages.append(params["page"])
         return Reply()
 
-    config = utmstack_connection("https://192.0.2.60", "example-key", 300, version="11.4.8")
+    config = utmstack_connection("https://192.0.2.60", "example-key", 300, version=version)
 
     async def search(body):
         return await utmstack_search(SimpleNamespace(post=post), config, body)
@@ -326,7 +360,8 @@ def test_alert_fields_are_allowlisted_and_detections_are_grouped() -> None:
     closed, noisy = parse_alert(_alert(id="2", status="Completed")), parse_alert(_alert(id="3", name="Adguard blocked ad domain"))
     records = utmstack_detections([parsed, closed, noisy])
     assert [r["active"] for r in records] == [True, False]
-    assert records[0]["direction"] in ("inbound", "internal") and records[0]["disposition"] == "blocked"
+    assert records[0]["direction"] in ("inbound", "internal") and records[0]["action_result"] == "blocked"
+    assert records[0]["disposition"] is None
 
     def problem(event, category, **extra):
         return {"relationship_type": "monitoring_problem", "local_device": "hub:x", "freshness": "current", "context": {

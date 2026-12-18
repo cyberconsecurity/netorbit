@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from ipaddress import ip_address, ip_interface, ip_network
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
@@ -243,19 +244,24 @@ def switch_name(serial: str, switch_id: str | None, model: str | None) -> str:
 def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
     """{serial: FortiSwitch} from the two API responses, with parents worked out along the FortiLink and ISL links."""
     switches: dict[str, FortiSwitch] = {}
+    serial_keys: dict[str, str] = {}
+    switch_ids: dict[str, set[str]] = defaultdict(set)
     links: dict[str, dict[int, str]] = {}  # serial -> {port: peer serial} over ISL
     fortilink: dict[str, int] = {}  # serial -> its FortiLink port
     for sw in _results(status):
         serial = str(sw.get("serial") or sw.get("switch-id") or "").strip()
         if not serial:
             continue
+        serial = serial_keys.setdefault(serial.casefold(), serial)
+        if switch_id := _text(sw.get("switch-id")):
+            switch_ids[switch_id.casefold()].add(serial)
         version = str(sw.get("os_version") or "")
         model = version.split("-", 1)[0] or None if version else None
         fs = switches.get(serial) or FortiSwitch(
             serial=serial,
             name=switch_name(serial, sw.get("switch-id"), model),
             model=model,
-            ip=sw.get("connecting_from") or None,
+            ip=_address(sw.get("connecting_from")),
             os_version=version or None,
             connected=str(sw.get("status") or "").lower() == "connected",
         )
@@ -287,6 +293,20 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
                 links.setdefault(serial, {})[n] = peer
         switches[serial] = fs
 
+    def switch_peer(value: str) -> str:
+        if value.casefold() in serial_keys:
+            return serial_keys[value.casefold()]
+        candidates = switch_ids.get(value.casefold(), set())
+        return next(iter(candidates)) if len(candidates) == 1 else value
+
+    for serial, ports in links.items():
+        links[serial] = {port: switch_peer(peer) for port, peer in ports.items()}
+    for switch in switches.values():
+        for row in switch.adjacencies:
+            if row["protocol"] == "isl" and row["peer"]:
+                row["reported_peer"] = row["peer"]
+                row["peer"] = switch_peer(row["peer"])
+
     # Parents: switches with a FortiLink port hang off the FortiGate; the rest off the ISL neighbour one step closer.
     level: dict[str, int] = {}
     queue = [s for s in switches if s in fortilink]
@@ -308,7 +328,9 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
         queue = nxt
 
     # The legacy layout uses edge ports. Keep the observations on transit links as evidence too.
-    learned = fortiswitch_mac_rows(devices)
+    learned = defaultdict(list)
+    for serial, rows in fortiswitch_mac_rows(devices).items():
+        learned[switch_peer(serial)].extend(rows)
     for serial, fs in switches.items():
         fs.learned = learned.get(serial, [])
         for row in fs.learned:

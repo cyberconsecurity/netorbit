@@ -49,7 +49,9 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
             "reason": alert["reason"] or " · ".join(v for v in (alert["category"], alert["technique"]) if v) or None,
             "category_name": alert["category"], "technique": alert["technique"],
             "severity_label": alert["severity"], "severity_rank": {"low": 1, "medium": 2, "high": 3}.get(alert["severity"], 0),
-            "workflow_status": alert["status"], "disposition": "false positive" if false_positive else alert["action"],
+            "workflow_status": alert["status"], "disposition": alert.get("traffic_disposition"),
+            **{field: alert.get(field) for field in ("event_severity", "rule_title", "signature", "action",
+                                                    "action_result", "event_at", "flow_basis")},
             "active": not false_positive and status not in _CLOSED,
             "started_at": alert["started_at"], "updated_at": alert["updated_at"], "repeats": alert["repeats"],
             "source_ip": source["ip"], "source_host": source["host"], "source_mac": source["mac"], "source_port": source["port"],
@@ -81,6 +83,8 @@ def zabbix_detections(rows: Iterable[dict]) -> list[dict[str, Any]]:
         out[context["event_id"]] = {
             "provider": "zabbix", "source": "zabbix_problems", "record_id": context["event_id"],
             "name": flow.get("signature") or context.get("name") or "Tagged security event", "reason": context.get("name"),
+            "rule_title": context.get("name"),
+            **{field: flow.get(field) for field in ("signature", "action", "action_result", "event_severity")},
             "severity_label": labels[severity] if severity is not None else None,
             "severity_rank": {0: 0, 1: 1, 2: 1, 3: 2, 4: 3, 5: 3}.get(severity, 0),
             "workflow_status": ("Resolved" if context.get("recovery_event_id") else "Suppressed" if current and context.get("suppressed")
@@ -150,6 +154,7 @@ def virtual_endpoints(rows: Iterable[dict]) -> dict[str, set[str]]:
 
 def detection_evidence(
     records: list[dict], statuses: dict[str, dict], endpoints: dict[str, set[str]],
+    administrative_context: dict[str, dict] | None = None,
 ) -> tuple[list[RelationshipEvidence], bool]:
     """Evidence rows for grouped detections. `endpoints` maps current IPs and MACs to map nodes."""
     def locate(record: dict, side: str) -> tuple[str | None, str | None]:
@@ -164,12 +169,18 @@ def detection_evidence(
                 return next(iter(matches)), basis
         return None, "Ambiguous endpoint" if mac or addresses else None
 
+    administrative_context = administrative_context or {}
     rows = []
     groups = corroborate(records)
     for group in groups[:MAX_DETECTIONS]:
         lead = group[0]
         source, source_basis = locate(lead, "source")
         target, target_basis = locate(lead, "destination")
+        source_scope = "internal" if source else _scope(lead.get("source_ip"))
+        target_scope = "internal" if target else _scope(lead.get("destination_ip"))
+        direction = lead.get("direction") if lead.get("direction_basis") == "reported" else {
+            ("external", "internal"): "inbound", ("internal", "external"): "outbound", ("internal", "internal"): "internal",
+        }.get((source_scope, target_scope))
         stale = any(row.get("freshness") == "stale" for row in group) or statuses.get(lead["source"], {}).get("status") == "failed"
         times = sorted(row["started_at"] for row in group if row["started_at"])
         rows.append(RelationshipEvidence(
@@ -179,9 +190,13 @@ def detection_evidence(
                 "layer": "security", **{key: value for key, value in lead.items() if key != "source"},
                 "first_seen": times[0] if times else None, "last_seen": times[-1] if times else None,
                 "source_node": source, "source_match": source_basis, "destination_node": target, "destination_match": target_basis,
+                "source_scope": source_scope, "destination_scope": target_scope, "direction": direction,
+                "source_admin_context": administrative_context.get(source),
+                "destination_admin_context": administrative_context.get(target),
                 "providers": sorted({row["provider"] for row in group}), "report_count": len(group),
                 "reports": [{key: row.get(key) for key in (
-                    "provider", "record_id", "name", "severity_label", "workflow_status", "disposition", "started_at", "reported_by", "url",
+                    "provider", "record_id", "name", "severity_label", "event_severity", "workflow_status", "disposition",
+                    "rule_title", "signature", "action", "action_result", "started_at", "reported_by", "url",
                 )} for row in group[:12]],
             },
         ))

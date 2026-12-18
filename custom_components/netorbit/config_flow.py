@@ -377,7 +377,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
             except CollectorCertificateError as err:
                 errors["ca_file"] = err.code
             except ValueError as err:
-                errors["base"] = str(err) if str(err) in {"invalid_utmstack_key", "invalid_utmstack_interval"} else "invalid_utmstack_url"
+                errors["base"] = str(err) if str(err) in {"invalid_utmstack_key", "invalid_utmstack_interval", "unsupported_utmstack_version"} else "invalid_utmstack_url"
             else:
                 self.opts[CONF_UTMSTACK] = {"url": connection.url, "api_key": connection.api_key, "interval": connection.interval}
                 self.opts[CONF_UTMSTACK]["version"] = connection.version

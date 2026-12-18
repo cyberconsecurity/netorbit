@@ -28,7 +28,7 @@ MESH_VENDORS = ("eero", "plume design")
 
 _AP_RE = re.compile(r"(^|[^a-z])(uap|u6|u7|eap\d*|wap|ap|access[- ]?point|ac-?lite|ac-?pro|nanohd|unifi-ap|ruckus|extender|repeater|range-?extender|re\d{3})([^a-z]|$)")
 _SWITCH_RE = re.compile(r"(^|[^a-z])(usw|switch|sw\d*|sg\d+|gs\d+|poe|tl-sg)([^a-z]|$)")
-_SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe|switch-?\d+)")
+_SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe|switch[- ]?\d+)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
 _CONSOLE_RE = re.compile(r"\b(?:nintendo|switch[- ]console|playstation|xbox|steam[- ]?deck)\b", re.I)
 
@@ -126,9 +126,10 @@ def classify(ev: Evidence) -> Verdict:
     if host_kind:
         # "ap-3", "eap2" or "deco-office" are strong hints. "switch" is weak: people name light switches that way.
         weak = host_kind == HUB_SWITCH and not _SWITCH_MODEL_RE.search(name_text.lower())
-        score += 1 if weak else 2
-        reasons.append(f"its name looks like a{'n' if host_kind == HUB_AP else ''} {host_kind.replace('_', ' ')}")
-        kind = kind or host_kind
+        if not weak or kind is not None:
+            score += 1 if weak else 2
+            reasons.append(f"its name looks like a{'n' if host_kind == HUB_AP else ''} {host_kind.replace('_', ' ')}")
+            kind = kind or host_kind
 
     if any(v in vendor for v in NETWORK_VENDORS):
         # Alone this is only a suggestion: some of these makers also sell cameras.

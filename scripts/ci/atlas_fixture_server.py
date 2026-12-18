@@ -105,11 +105,16 @@ async def alerts(request: web.Request) -> web.Response:
     if request.headers.get("Utm-Api-Key") != "synthetic-key":
         return web.Response(status=401)
     stamp = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
-    return web.json_response({"total": 1, "data": [{
+    record = {
         "id": "example-alert", "parentId": "", "name": "Example exploit attempt", "category": "Initial access", "severity": "high", "status": "Open", "tags": [],
         "description": "Synthetic detection", "@timestamp": stamp, "lastUpdate": stamp, "dataType": "sensor", "dataSource": "synthetic",
         "adversary": {"ip": "203.0.113.50", "port": 51000}, "target": {"ip": ADDRESS, "port": 8006}, "lastEvent": {"protocol": "tcp"},
-    }]})
+    }
+    if request.path == "/api/elasticsearch/search":
+        if request.query.get("page") != "1" or request.query.get("indexPattern") != "v11-alert-*":
+            return web.Response(status=400)
+        return web.json_response([{**record, "severity": 3, "status": 2}], headers={"X-Total-Count": "1"})
+    return web.json_response({"total": 1, "data": [record]})
 
 
 def main() -> None:
@@ -117,6 +122,7 @@ def main() -> None:
     app.router.add_get("/api2/json/{path:.*}", proxmox)
     app.router.add_post("/api_jsonrpc.php", zabbix)
     app.router.add_post("/api/v1/log-analyzer/search", alerts)
+    app.router.add_post("/api/elasticsearch/search", alerts)
     web.run_app(app, host="0.0.0.0", port=8443, ssl_context=certificate(pathlib.Path(sys.argv[1])), print=None)
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.0rc9
+
+- Reconcile controller ports, access point MAC aliases, and FortiGate and managed-switch addresses. Preserve alternate claims and show the interfaces and evidence behind candidate paths.
+- Trace forwarding candidates through virtual bridges, wireless links, inline TAPs and explicit WAN next hops. Display matching FortiGate policy configuration with its scope and freshness.
+- Show reported communications as a directional Security graph with alert drill-down. Keep original event severity, rule and signature, action, result, workflow status and traffic disposition separate.
+- Support the UTMStack 11.4.11 legacy contract alongside 11.4.8 and v12. Report unique alert counts, page coverage and truncation reasons.
+- Show mapped capture interface status, recent RX evidence, guest ingress, processing telemetry and receiver ingestion independently. Use Zabbix metric cadence and Corelight source and publication status in Atlas.
+
 ## 2026.12.0rc8
 
 - Reconcile infrastructure aliases and interface MACs across inventory, monitoring, and path traces. Resolve supported port aliases and let operators choose between ambiguous trace endpoints.

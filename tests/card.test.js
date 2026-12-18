@@ -1287,13 +1287,39 @@ test("Security is quiet without detections and keeps control health apart", () =
     atlasRow("protocol_adjacency", "hub:gateway", "lan1", "x", null, {}, { classification: "conflicting" }),
   ], topology_collections: { utmstack_alerts: { status: "failed", reasons: ["missing_loganalyzer_read"] } } })];
   const quiet = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
-  assert.match(quiet, /No active security detections.*not proof that the network is safe.*loganalyzer\.read.*Old signatures/s);
+  assert.match(quiet, /No active security detections.*loganalyzer\.read.*Old signatures/s);
   assert.doesNotMatch(quiet, /High CPU|atlas-threat /);
   entities[0].attributes.relationship_evidence.push(atlasRow("security_detection", "hub:gateway", null, null, null, {
     layer: "security", provider: "utmstack", record_id: "1", name: "<b>Scan</b>", severity_label: "medium", severity_rank: 2, active: true, source_ip: "203.0.113.5", destination_ip: "192.0.2.1", destination_node: "hub:gateway", destination_match: "current IP address", providers: ["utmstack"], report_count: 1, reports: [],
   }));
   const loud = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
   assert.match(loud, /&lt;b&gt;Scan.*203\.0\.113\.5.*Not on the map.*Gateway.*Show a possible network path/s);
+  assert.match(loud, /data-from="203\.0\.113\.5" data-to="hub:gateway" aria-expanded="false"/);
+  assert.match(NO.noTraceResult(NO.netorbitAtlasIndex(entities), { status: "unknown_path", paths: [] }, "detection:utmstack:1"),
+    /Communication was reported/);
+});
+
+test("collapsed or superseded alert traces ignore delayed results independently", async () => {
+  const card = Object.create(NO.NetOrbitCard.prototype);
+  card._atlasTraces = {};
+  card._atlasPathSelection = {};
+  card._renderAtlas = () => {};
+  const responses = [];
+  card._askAtlas = () => new Promise((resolve) => responses.push(resolve));
+  const first = card._traceAtlas("a", "one", "two");
+  const other = card._traceAtlas("b", "two", "three");
+  card._clearAtlasTrace("a");
+  const reopened = card._traceAtlas("a", "one", "two");
+  responses[0]({ status: "stale" });
+  responses[1]({ status: "working" });
+  await Promise.all([first, other]);
+  assert.equal(card._atlasTraces.a.loading, true);
+  assert.equal(card._atlasTraces.b.status, "working");
+  card._clearAtlasTrace("a");
+  responses[2]({ status: "too late" });
+  await reopened;
+  assert.equal(card._atlasTraces.a, undefined);
+  assert.equal(card._atlasActivePath, null);
 });
 
 test("a failed collector names its UniFi entry and the Zabbix method to allow", () => {

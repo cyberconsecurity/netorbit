@@ -529,7 +529,7 @@ async def add_zabbix_fixture(ha: HA) -> None:
     raise RuntimeError("The isolated Zabbix fixture produced no recent metric history")
 
 
-async def add_utmstack_fixture(ha: HA) -> None:
+async def add_utmstack_fixture(ha: HA, version: str = "11.4.11") -> None:
     entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
     options = "/api/config/config_entries/options/flow"
     flow = await ha.post(options, {"handler": entries[0]["entry_id"]})
@@ -537,6 +537,7 @@ async def add_utmstack_fixture(ha: HA) -> None:
     await ha.post(path, {"next_step_id": "utmstack"})
     result = await ha.post(path, {
         "url": "https://192.0.2.200:8443", "api_key": "synthetic-key", "interval": 60, "ca_file": "/config/netorbit/certs/synthetic-proxmox.pem",
+        "version": version,
     })
     assert result["type"] == "create_entry", result.get("errors")
     for _ in range(40):
@@ -569,8 +570,43 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
     text = await panels.inner_text()
     assert "Example signatures are old" in text and "Example host CPU is high" not in text, text
     if detections:
-        assert "Example exploit attempt" in text and "203.0.113.50" in text, text
-        assert "pve-lab" in await panels.locator(".atlas-end").nth(1).inner_text(), text
+        assert "Example exploit attempt" in text, text
+        edge = graph.locator('[data-kind="security_detection"]').first
+        assert "203.0.113.50" in await edge.get_attribute("aria-label")
+        assert "pve-lab" in await edge.get_attribute("aria-label")
+        assert "11.4.11" in text and "1 unique alerts" in text, text
+        await edge.focus()
+        await page.keyboard.press("Enter")
+        await inspect.locator("[data-open-detection]").first.click()
+        trace = panels.get_by_role("button", name="Show a possible network path").first
+        await card.evaluate("""card => {
+            card._savedAsk = card._askAtlas;
+            card._askAtlas = () => new Promise(resolve => { card._resolveTestTrace = resolve; });
+        }""")
+        await trace.click()
+        await panels.get_by_text("Looking for a path.").wait_for()
+        await panels.get_by_role("button", name="Hide candidate paths").click()
+        await card.evaluate("""card => {
+            card._resolveTestTrace({status: "unknown_path", paths: []});
+            card._renderAtlas(true);
+        }""")
+        assert await trace.is_visible() and not await panels.get_by_text("Looking for a path.").count()
+        await trace.click()
+        await selector.select_option("wireless")
+        await panels.get_by_text("No access point or client matches.", exact=False).wait_for()
+        await card.evaluate("""card => {
+            card._resolveTestTrace({status: "unknown_path", paths: []});
+            card._askAtlas = card._savedAsk;
+        }""")
+        await selector.select_option("logical")
+        await graph.locator('svg[data-view="logical"]').wait_for()
+        await selector.select_option("security")
+        assert not await trace.is_visible()
+        await edge.focus()
+        await page.keyboard.press("Enter")
+        await inspect.locator("[data-open-detection]").first.click()
+        await trace.click()
+        await panels.get_by_text("Communication was reported.", exact=False).wait_for()
     else:
         assert "No active security detections" in text and "Not configured" in text, text
     await page.screenshot(path=str(out / f"{engine}-security.png"), full_page=True)

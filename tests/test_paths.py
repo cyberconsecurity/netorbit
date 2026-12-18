@@ -169,3 +169,56 @@ def test_passive_capture_lldp_cannot_enter_forwarding_graph():
 def test_consumer_console_needs_independent_infrastructure_evidence():
     assert not classify(Evidence(hostname="Nintendo Switch", registry_name="Nintendo Switch", registry_domain="unifi")).auto
     assert classify(Evidence(hostname="Nintendo Switch", snmp_bridge=True)).auto
+    assert not classify(Evidence(hostname="Switch", vendor="TP-Link")).auto
+
+
+def test_wireless_tap_wan_and_inbound_direction():
+    nodes = {"client": {"ip": "10.0.0.9"}, "ap": {"role": "access_point"}, "sw": {"role": "switch"},
+             "fw": {"role": "firewall"}}
+    rows = [
+        _row("wireless_association", "client", "ap", None, "radio"),
+        _row("controller_uplink", "ap", "sw", "eth0", "port7"),
+        _row("physical_cabling", "sw", "tap:inline", "port1", "A"),
+        _row("tap_forwarding", "tap:inline", "tap:inline", "A", "B"),
+        _row("tap_forwarding", "tap:inline", "tap:inline", "B", "A"),
+        _row("physical_cabling", "tap:inline", "fw", "B", "lan"),
+        _row("route", "fw", None, "wan", None, subnet="0.0.0.0/0", gateway="192.0.2.254", vdom="lab"),
+        _row("wan_next_hop", "fw", "192.0.2.254", "wan", None, vdom="lab"),
+        _row("policy_relationship", "fw", None, None, None, policy_id=7, vdom="lab", policy_action="accept",
+             source_interfaces=["lan"], destination_interfaces=["wan"]),
+        _row("monitor_copy", "tap:inline", "sensor", "A", "rx", layer="monitoring"),
+    ]
+    result = trace_path(nodes, rows, "client", "203.0.113.60")
+    [path] = result["paths"]
+    assert [hop["relationship"] for hop in path["hops"]] == [
+        "wireless_association", "controller_uplink", "physical_cabling", "tap_forwarding", "physical_cabling", "wan_next_hop", "external_route",
+    ]
+    assert [p["policy_id"] for p in path["policy_candidates"]] == [7]
+    assert result["destination_scope"] == "external" and result["policy_reachability"] == "unverified"
+    inbound = trace_path(nodes, rows, "203.0.113.60", "client")
+    assert inbound["paths"][0]["hops"][0]["source_device"] == "ip:203.0.113.60"
+    assert "external_ingress_unverified" in inbound["paths"][0]["unknowns"]
+    missing = trace_path(nodes, rows, "client", "10.0.0.250")
+    assert missing["status"] == "unknown_path" and missing["destination_scope"] == "unresolved_internal"
+
+
+def test_guest_bridge_uplink_and_managed_firewall_endpoints():
+    host, guest = "proxmox:lab:node:host", "proxmox:lab:guest:qemu:17"
+    nodes = {"fw": {"role": "firewall"}, "sw": {"kind": "hub"}, "printer": {"ip": "10.12.0.9"}}
+    rows = [
+        _row("virtual_interface", guest, host, "net0", "vmbr0", bridge_resolution="resolved", addresses=["10.11.0.9/24"]),
+        _row("virtual_bridge_membership", host, host, "eno1", "vmbr0", member_resolution="resolved"),
+        _row("physical_cabling", host, "fw", "eno1", "lan"),
+        _row("physical_cabling", "fw", "printer", "out", "eth0"),
+        _row("interface_configuration", "fw", None, "out", None, address="10.12.0.1/24", vdom="lab"),
+        _row("interface_configuration", "fw", None, "mgmt", None, address="192.0.2.6/24", vdom="lab"),
+        _row("protocol_adjacency", "fw", "sw", "fortilink", "port24", protocol="fortilink", vdom="lab"),
+        _row("identity_match", "192.0.2.7", "sw", None, None),
+    ]
+    result = trace_path(nodes, rows, "10.11.0.9", "10.12.0.9")
+    assert [hop["relationship"] for hop in result["paths"][0]["hops"]] == [
+        "virtual_interface", "virtual_bridge_membership", "physical_cabling", "physical_cabling",
+    ]
+    ssh = trace_path(nodes, rows, "192.0.2.6", "192.0.2.7")
+    assert ssh["source"] == "fw" and ssh["destination"] == "sw"
+    assert ssh["paths"][0]["hops"][0]["detail"]["protocol"] == "fortilink"

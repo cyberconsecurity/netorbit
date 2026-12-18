@@ -204,6 +204,8 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
         row(host, "capture-nic", host, "mirror-bridge", "virtual_bridge_membership", member_type="bridge",
             member_resolution="resolved"),
         row(sensor, "eth0", host, "mirror-bridge", "virtual_interface", bridge_resolution="resolved", vlan_id=40),
+        row(host, "capture-nic", None, None, "monitoring_metric", key="net.if.status[fixture]", value=1, reported_interface="fixture"),
+        row(sensor, "eth0", None, None, "monitoring_metric", key="net.if.in[fixture]", value=8000, units="bps", reported_interface="fixture"),
         row(sensor, None, None, None, "monitoring_metric", key="corelight.export.last_received[humio]",
             value=int(datetime.fromisoformat(STAMP).timestamp()), units="unixtime"),
     ]
@@ -215,4 +217,7 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
     assert all(path.context["capture_delivery"] == "unverified" for path in paths if path.relationship_type == "capture_path")
     assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_confirmation"
                for path in paths)
+    observations = {path.context.get("stage"): path.context.get("observation") for path in paths}
+    assert observations["operational_link"] == "up" and observations["guest_ingress"] == "observed"
+    assert "application_processing" not in observations
     assert capture_paths(rows, datetime.fromisoformat(STAMP), maximum=1)[1]

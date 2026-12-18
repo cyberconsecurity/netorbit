@@ -131,6 +131,32 @@ def reconcile_identities(
     def canonical(keys):
         return {preferred.get(key, key) for key in keys}
 
+    managed_addresses = defaultdict(set)
+    for key, node in nodes.items():
+        for value in node.get("managed_ips") or ():
+            if value:
+                managed_addresses[identity(value)].add(key)
+    for address, owners in managed_addresses.items():
+        peers = canonical(by_ip[address])
+        if len(owners) == 1:
+            target = next(iter(owners))
+            remaining = peers - {target}
+            # A current interface assignment can explain a discovered endpoint with that
+            # address. Competing infrastructure owners and incompatible MACs stay visible.
+            if len(remaining) == 1:
+                key = next(iter(remaining))
+                mac = hardware(nodes[key].get("mac"))
+                reported_macs = {hardware(value) for value in nodes[target].get("macs") or ()} - {None}
+                if key not in rows and not nodes[key].get("managed") and (not mac or not reported_macs or mac in reported_macs):
+                    preferred[key] = target
+                    record(key, target, "inferred", basis="current managed interface address", ip=address)
+                    remaining.clear()
+            if not remaining:
+                record(address, target, "confirmed", basis="reported managed address ownership", ip=address)
+                continue
+        record(address, None, "conflicting", ip=address, candidates=sorted(owners | peers)[:8],
+               reason="several_devices_use_this_address")
+
     # Operator-verified aliases are scoped to the inventory entry that declares them.
     verified_names = defaultdict(set)
     for key, node in nodes.items():
@@ -138,25 +164,27 @@ def reconcile_identities(
             if name:
                 verified_names[identity(name)].add(preferred.get(key, key))
 
-    controller: dict[str, dict] = {}
+    controller: dict[str, list[dict]] = defaultdict(list)
     for row in evidence:
         if row["relationship_type"] != "unifi_device":
             continue
         mac = hardware(row["context"].get("mac"))
         if not mac:
             continue
-        # The same device can appear in two controllers. Keep the freshest report.
-        if mac not in controller or controller[mac]["freshness"] != "current" and row["freshness"] == "current":
-            controller[mac] = row
+        controller[mac].append(row)
     owners: dict[str, str] = {}
-    for mac, row in controller.items():
+    for mac, reports in controller.items():
+        row = max(reports, key=lambda report: (report["freshness"] == "current", report.get("observed_at") or ""))
         context, key = row["context"], row["local_device"]
         label, address = context.get("controller_name") or context.get("model"), context.get("ip")
         if not key.startswith("unifi:"):
             owners[mac] = key
             continue
         current = row["freshness"] == "current"
-        matches = canonical(by_ip.get(identity(address), ())) if address and current else set()
+        matches = canonical({
+            candidate for report in reports if report["freshness"] == "current" and report["context"].get("ip")
+            for candidate in by_ip.get(identity(report["context"]["ip"]), ())
+        })
         mac_matches = canonical(by_mac.get(mac, ())) if current else set()
         named = by_name.get((context.get("controller_name") or "").casefold(), set())
         if len(mac_matches) == 1 and (not matches or matches <= mac_matches):
@@ -184,13 +212,15 @@ def reconcile_identities(
             owners[mac] = key
     bssid_claims = defaultdict(set)
     for mac, owner in owners.items():
-        row = controller[mac]
-        if mac not in by_mac and row["freshness"] == "current":
-            record(mac, owner, "confirmed", row, basis="controller hardware address", label=row["context"].get("controller_name"))
-        for network in row["context"].get("networks") or ():
-            bssid = hardware(network.get("bssid"))
-            if bssid and bssid != mac and bssid not in by_mac and row["freshness"] == "current":
-                bssid_claims[bssid].add(owner)
+        for row in controller[mac]:
+            if row["freshness"] != "current":
+                continue
+            if mac not in by_mac:
+                record(mac, owner, "confirmed", row, basis="controller hardware address", label=row["context"].get("controller_name"))
+            for network in row["context"].get("networks") or ():
+                bssid = hardware(network.get("bssid"))
+                if bssid and bssid != mac and bssid not in by_mac:
+                    bssid_claims[bssid].add(owner)
     for bssid, peers in bssid_claims.items():
         if len(peers) == 1:
             record(bssid, next(iter(peers)), "confirmed", basis="access point BSSID")
