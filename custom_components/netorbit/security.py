@@ -51,7 +51,7 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
             "severity_label": alert["severity"], "severity_rank": {"low": 1, "medium": 2, "high": 3}.get(alert["severity"], 0),
             "workflow_status": alert["status"], "disposition": alert.get("traffic_disposition"),
             **{field: alert.get(field) for field in ("event_severity", "rule_title", "signature", "action",
-                                                    "action_result", "event_at", "flow_basis")},
+                                                    "action_result", "authentication_result", "service", "event_at", "flow_basis")},
             "active": not false_positive and status not in _CLOSED,
             "started_at": alert["started_at"], "updated_at": alert["updated_at"], "repeats": alert["repeats"],
             "source_ip": source["ip"], "source_host": source["host"], "source_mac": source["mac"], "source_port": source["port"],
@@ -115,7 +115,12 @@ def corroborate(records: list[dict]) -> list[list[dict]]:
     """
     groups: list[list[dict]] = []
     ordered = sorted(records, key=lambda row: (-row["severity_rank"], row["started_at"] or "", row["record_id"]))
+    used = set()
     for record in ordered:
+        identity = record["provider"], record["record_id"]
+        if identity in used:
+            continue
+        used.add(identity)
         home = None
         pair = record["source_ip"], record["destination_ip"]
         when = _at(record["started_at"])
@@ -178,7 +183,7 @@ def detection_evidence(
         target, target_basis = locate(lead, "destination")
         source_scope = "internal" if source else _scope(lead.get("source_ip"))
         target_scope = "internal" if target else _scope(lead.get("destination_ip"))
-        direction = lead.get("direction") if lead.get("direction_basis") == "reported" else {
+        direction = "host_local" if lead.get("flow_basis") == "host_local" else lead.get("direction") if lead.get("direction_basis") == "reported" else {
             ("external", "internal"): "inbound", ("internal", "external"): "outbound", ("internal", "internal"): "internal",
         }.get((source_scope, target_scope))
         stale = any(row.get("freshness") == "stale" for row in group) or statuses.get(lead["source"], {}).get("status") == "failed"

@@ -173,3 +173,5 @@ Packages, hashes, installation and rollback instructions, and sanitized results 
 ## Network Atlas 2026.12.0rc10
 
 Identity checkpoint from published RC9 `eeacecfbeb26884c6e89e47908fcd3b9936f0fbb`. The targeted regression passed 70 tests. It covers managed identity and address conflicts, remote controller discovery, preserved legacy keys, 52 interface observations representing 24 physical ports and 5 logical interfaces, and FortiSwitch collection scope. Forwarding, scoped views, security, monitoring and release acceptance are in progress.
+
+The implementation checkpoint passed 80 targeted Python tests and 75 card tests. The forwarding regressions trace wireless traffic through both inline TAPs in both directions, preserve controller observations on the verified chain, and trace a virtual guest across subnets while excluding capture interfaces. The event regressions cover host-local execution, management authentication, unknown protocols, redaction and destination-only mapping. The dense preview exercises roughly 150 endpoint records in Chromium and WebKit. Final regression and Home Assistant package acceptance follow this checkpoint.

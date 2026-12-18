@@ -205,7 +205,8 @@ def tap_evidence(
                 remote_port, "unresolved",
             )
             binding = {"remote_reference": remote, "remote_interface_reference": remote_port,
-                       "remote_device_resolution": state, "remote_interface_resolution": port_state}
+                       "remote_device_resolution": state, "remote_interface_resolution": port_state,
+                       "remote_declared": state == "unresolved" and port in tap.network_ports}
             remote, remote_port = peer, canonical_port
             if port in tap.monitor_ports:
                 binding["capture_link"] = endpoints.link_status(peer, canonical_port) if port_state == "resolved" else "unknown"

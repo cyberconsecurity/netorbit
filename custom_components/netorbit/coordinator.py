@@ -105,7 +105,8 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .identity import SOURCE as IDENTITY_SOURCE, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
+from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
+from .paths import inline_adjacencies
 from .physical import PhysicalEndpoints, controller_interface, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
@@ -1740,9 +1741,20 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             current, scopes, now, self.opts[CONF_ATLAS_RETENTION], f"hub:{ROOT_HUB_ID}",
             record_changes=record,
         )
+        evidence = [row for item in result.values() for row in item["evidence"] or ()]
+        endpoints = TopologyEndpoints(result, evidence)
+        projected = [endpoints.project(row) for row in evidence]
+        supporting = {id(row): list(pair) for pair, rows in inline_adjacencies(projected).items() for row in rows}
+        inline_by_row = {id(raw): supporting[id(row)] for raw, row in zip(evidence, projected, strict=True) if id(row) in supporting}
         for key, item in result.items():
             node = nodes[key]
-            node.relationship_evidence = item["evidence"]
+            annotated = []
+            for row in item["evidence"] or ():
+                resolved = endpoints.project(row, annotate=True)
+                if pair := inline_by_row.get(id(row)):
+                    resolved = {**resolved, "context": {**resolved["context"], "inline_pair": pair}}
+                annotated.append(resolved)
+            node.relationship_evidence = annotated or None
             node.interfaces = item["interfaces"]
             node.topology_collections = item["collections"]
         if record and (self._atlas_checkpoint is None or (now - self._atlas_checkpoint).total_seconds() >= 60):
@@ -1875,6 +1887,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         f"lldp-chassis:{nb.chassis_subtype}:{nb.chassis_id}" if nb.chassis_id else None
                     )
                     name = mapping.interfaces[index].name if index is not None else None
+                    if (name and nb.local_id and lldp.status.status == "success" and inventory and inventory.data
+                            and bound_ids.get(index) == interface_ids.get(index)):
+                        for info in node.interfaces or ():
+                            if info.get("if_index") == index:
+                                info["altnames"] = sorted({*(info.get("altnames") or ()), nb.local_id} - {name})
                     record(
                         "snmp_lldp", "protocol_adjacency", name or nb.local_id, local_port, peer, nb.remote_id,
                         classification="confirmed" if peer and nb.remote_id else "unknown",
@@ -2333,10 +2350,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         "speed_mbps": context.get("speed_mbps"), "altnames": _port_names(context), "source": row["source"],
                         "observed_at": row["observed_at"], "freshness": row["freshness"],
                     })
-                else:
-                    for item in entry["interfaces"]:
-                        if item.get("name") == row["local_interface"]:
-                            item["altnames"] = sorted({*(item.get("altnames") or ()), *_port_names(context)})
+                elif row["freshness"] == "current":
+                    candidates = [item for item in entry["interfaces"] if item.get("name") == row["local_interface"]]
+                    if len(candidates) == 1 and controller_interface(candidates, context) is candidates[0]:
+                        item = candidates[0]
+                        item["altnames"] = sorted({*(item.get("altnames") or ()), *_port_names(context)})
         virtual_claims = {}
         for row in root.relationship_evidence or ():
             kind = row["relationship_type"]

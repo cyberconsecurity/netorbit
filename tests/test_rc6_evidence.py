@@ -553,3 +553,32 @@ def test_lldp_firewall_short_name_and_fqdn_follow_corroboration_not_port_numbers
     assert inventory.interface("hub:core", "7") == ("eth1", "resolved")
     assert inventory.interface("hub:core", "if-index:7") == ("eth4", "resolved")
     assert inventory.interface("hub:core", "unifi-port:4") == ("eth4", "resolved")
+
+
+def test_host_local_execution_discards_alert_target_and_keeps_unknown_network_fields():
+    parsed = parse_alert(_alert(id="host-event", name="Synthetic local launch", protocol=None,
+                                description="A detailed description " * 70, lastEvent={
+        "event": {"category": "process", "type": "start"}, "origin": {"ip": "10.20.0.8"},
+        "severity": "notice",
+    }))
+    records = utmstack_detections([parsed, parsed])
+    rows, _ = detection_evidence(records, {}, {"10.20.0.8": {"guest"}})
+    [row] = rows
+    assert row.local_device == "guest" and row.remote_device is None
+    assert row.context["direction"] == "host_local" and row.context["destination_ip"] is None
+    assert row.context["protocol"] is None and row.context["service"] is None
+    assert len(row.context["reason"]) > 1000
+    assert parse_alert(_alert(description="access_token: local-sensitive"))["reason"] is None
+
+
+def test_fortilink_authentication_preserves_destination_only_match_and_unknown_protocol():
+    parsed = parse_alert(_alert(name="Synthetic management login", severity=3, status=2, protocol=None, lastEvent={
+        "origin": {"ip": "10.113.0.1"}, "target": {"ip": "10.113.0.2", "port": 22},
+        "category": "authentication", "service": "ssh", "actionResult": "success", "severity": "notice",
+    }), "11.4.11")
+    rows, _ = detection_evidence(utmstack_detections([parsed]), {}, {"10.113.0.2": {"hub:managed"}})
+    detail = rows[0].context
+    assert detail["source_node"] is None and detail["source_ip"] == "10.113.0.1"
+    assert detail["destination_node"] == "hub:managed" and detail["direction"] == "internal"
+    assert (detail["service"], detail["protocol"], detail["authentication_result"], detail["disposition"]) == ("ssh", None, "success", None)
+    assert detail["severity_label"] == "high"

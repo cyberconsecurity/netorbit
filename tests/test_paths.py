@@ -278,3 +278,69 @@ def test_controller_remote_site_remains_distinct_and_admin_mapping_requires_cons
     match = next(row for row in reconcile_identities({"local": manual, "other": {"mac": mac}}, rows, {})
                  if row.local_device == key)
     assert match.classification == "conflicting" and match.remote_device is None
+
+
+def test_wireless_outbound_uses_both_verified_inline_pairs_and_retains_controller_evidence():
+    devices = {key: {"name": key, "role": role} for key, role in [
+        ("fw", "firewall"), ("switch", "switch"), ("mesh", "access_point"),
+        ("ap", "access_point"), ("phone", "endpoint"),
+    ]}
+    rows = [
+        _row("wireless_association", "phone", "mesh", None, "radio", layer="wireless", ssid="Lab"),
+        _row("controller_uplink", "mesh", "ap", None, None, layer="wireless"),
+        _row("controller_uplink", "ap", "switch", "eth0", "port2"),
+        _row("controller_uplink", "switch", "fw", None, None),
+        _row("physical_cabling", "tap:lan", "switch", "A", "uplink"),
+        _row("physical_cabling", "tap:lan", "fw", "B", "lan"),
+        _row("physical_cabling", "tap:wan", "fw", "A", "wan"),
+        _row("physical_cabling", "tap:wan", "Outside router", "B", "inside", remote_declared=True),
+        _row("route", "fw", None, "wan", None, subnet="0.0.0.0/0", gateway="192.0.2.254", vdom="lab"),
+        _row("wan_next_hop", "fw", "192.0.2.254", "wan", None, subnet="0.0.0.0/0", vdom="lab"),
+    ]
+    for tap in ("tap:lan", "tap:wan"):
+        rows += [_row("tap_forwarding", tap, tap, "A", "B"), _row("tap_forwarding", tap, tap, "B", "A")]
+    result = trace_path(devices, rows, "phone", "8.8.4.4")
+    assert result["status"] == "candidate"
+    hops = result["paths"][0]["hops"]
+    assert [hop["source_device"] for hop in hops if hop["relationship"] == "tap_forwarding"] == ["tap:lan", "tap:wan"]
+    assert hops[-1]["source_device"] == "Outside router" and hops[-1]["relationship"] == "external_route"
+    assert any(obs["relationship"] == "controller_uplink" for hop in hops if hop["source_device"] == "tap:lan"
+               for obs in hop["observations"])
+    reverse = trace_path(devices, rows, "8.8.4.4", "phone")
+    assert [hop["source_device"] for hop in reverse["paths"][0]["hops"] if hop["relationship"] == "tap_forwarding"] == ["tap:wan", "tap:lan"]
+    assert "external_ingress_unverified" in reverse["paths"][0]["unknowns"]
+
+
+def test_unreachable_internal_endpoint_reports_internal_gap_and_preserves_direction():
+    result = trace_path({"fw": {"role": "firewall", "ip": "10.7.0.1"}}, [], "10.7.0.8", "10.7.0.1")
+    assert result["source"] == "ip:10.7.0.8" and result["destination"] == "fw"
+    assert result["gap"]["scope"] == "internal_topology"
+
+
+def test_virtual_scanner_reaches_remote_segment_through_forwarding_bridge_only():
+    guest, host = "proxmox:example:guest:qemu:101", "proxmox:example:node:h1"
+    devices = {
+        "sw": {"role": "switch"}, "fw": {"role": "firewall"}, "target": {"ip": "10.20.0.8", "role": "endpoint"},
+        "scanner": {"mac": "02:00:5e:00:53:ab", "ip": "10.10.0.5", "role": "endpoint"},
+    }
+    rows = [
+        _row("identity_match", "scanner", guest, None, None),
+        _row("virtual_interface", guest, host, "net0", "vmbr0", addresses=["10.10.0.5/24"], mac="02:00:5E:00:53:AB"),
+        _row("virtual_interface", guest, host, "net1", "vmbr9"),
+        _row("virtual_bridge_membership", host, host, "eno1", "vmbr0", member_resolution="resolved"),
+        _row("virtual_bridge_membership", host, host, "eno9", "vmbr9", member_resolution="resolved"),
+        _row("monitor_cabling", "tap:lab", host, "M1", "eno9"),
+        _row("capture_path", host, host, "eno9", "vmbr9", layer="monitoring"),
+        _row("capture_path", host, guest, "vmbr9", "net1", layer="monitoring"),
+        _row("physical_cabling", host, "sw", "eno1", "port3"),
+        _row("protocol_adjacency", host, "fw", "eno9", "iot"),
+        _row("protocol_adjacency", "sw", "fw", "port1", "inside"),
+        _row("interface_configuration", "fw", None, "inside", None, vdom="root", addresses=["10.10.0.1/24"]),
+        _row("interface_configuration", "fw", None, "iot", None, vdom="root", addresses=["10.20.0.1/24"]),
+        _row("mac_reachability", "fw", "target", "iot", None),
+    ]
+    paths = trace_path(devices, rows, "10.10.0.5", "10.20.0.8")["paths"]
+    assert len(paths) == 1
+    hops = paths[0]["hops"]
+    assert [hop["source_interface"] for hop in hops] == ["net0", "vmbr0", "eno1", "port1", "iot"]
+    assert all(hop["relationship"] not in ("capture_path", "monitor_cabling") for hop in hops)

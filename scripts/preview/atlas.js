@@ -52,7 +52,11 @@
     const host = (n) => `${PVE}:node:node-${n}`, guest = (id, kind) => `${PVE}:guest:${kind || "qemu"}:${id}`;
     const capture = (out, device, iface, tool, up) => put("monitor_cabling", "manual_tap", TAP, out, device, iface, lab({ layer: "monitoring", tool, remote_device_resolution: "resolved", remote_interface_resolution: "resolved", capture_link: up ? "up" : "unknown", capture_delivery: "unverified", capture_interface: { speed_mbps: 1000 } }));
     const sensor = dev(60, "Packet sensor", "core", "mdi:shield-search", { label: "Packet sensor" });
-    capture("M1", host("a"), "enp1s0", "netmon", true); capture("M2", host("a"), "enp2s0", "netmon", true); capture("M4", sensor, "eth0", "corelight", true);
+    capture("M1", host("a"), "enp1s0", "netmon", false); capture("M2", host("a"), "enp2s0", "netmon", true); capture("M4", sensor, "eth0", "corelight", true);
+    put("capture_telemetry", "zabbix_items", host("a"), "enp1s0", null, null,
+      { layer: "monitoring", tap_id: TAP, output: "M1", key: "net.if.status[enp1s0]", value: 1, stage: "operational_link", observation: "up" });
+    put("capture_telemetry", "zabbix_items", host("a"), "enp1s0", null, null,
+      { layer: "monitoring", tap_id: TAP, output: "M1", key: "net.if.in[enp1s0]", value: 24000, units: "bps", stage: "interface_ingress", observation: "observed" });
     const along = (out, a, ai, b, bi, vlan) => put("capture_path", `${PVE}:hosts`, a, ai, b, bi, { layer: "monitoring", tap_id: TAP, output: out, verification_status: "configured_path", vlan_id: vlan == null ? null : vlan });
     along("M1", host("a"), "enp1s0", host("a"), "vmbr8"); along("M1", host("a"), "vmbr8", guest(100), "net2");
     along("M2", host("a"), "enp2s0", host("a"), "vmbr9"); along("M2", host("a"), "vmbr9", guest(100), "net3");
@@ -98,6 +102,13 @@
       networks: i === 4 ? [] : ssids.map(([ssid], j) => ({ ssid, band: bands[j][0], channel: bands[j][1], clients: 2 + j, up: true })) }));
     Array.from({ length: 12 }, (_, i) => dev(30 + i, ["Desktop", "Printer", "Console", "Player"][i % 4] + " " + (i + 1), ["office_switch", "workshop_switch", "rack_switch"][i % 3], "mdi:monitor"));
     dev(58, "Hall clock", "gateway", "mdi:clock", { placement: "none" });
+
+    if (options.dense) for (let i = 0; i < 103; i++) {
+      const parent = access[i % access.length], n = 100 + i;
+      const endpoint = dev(n, `Lab endpoint ${i + 1}`, parent.slice(4), "mdi:laptop");
+      put("mac_reachability", "snmp_fdb", parent, `Port ${4 + i % 8}`, endpoint, null,
+        { mac: mac(n).toUpperCase(), vlan_id: 10 + i % 3 * 10 }, { classification: "inferred" });
+    }
 
     // Monitoring: a healthy host, one with problems, an old one, and hosts Atlas cannot place.
     const monitored = (key, id, name, context, extra) => put("monitoring_host", "zabbix_hosts", key || "zabbix:host:" + id, null, "zabbix:host:" + id, null, Object.assign({ layer: "monitoring", host_id: id, name, technical_name: slug(name), monitoring_enabled: true, candidate_nodes: [], interfaces: [{ id: "1", ip: "192.0.2.250", use_ip: true, availability: "available" }], mapping_basis: key ? "identity" : null, url: "https://zabbix.example.test/" }, context), extra);

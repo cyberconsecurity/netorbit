@@ -134,7 +134,9 @@ def _text(value: Any, limit: int = 160) -> str | None:
         return None
     value = " ".join(value.split())
     # Drop reflected credential-bearing text, including community values in alert descriptions.
-    if re.search(r"\b(?:authorization|(?:utm[- ]?)?api[-_ ]?key|community(?:[-_ ]?string)?|password)\b\s*[\"']?\s*[:=]", value, re.I):
+    if re.search(r"\b(?:authorization|(?:utm[- ]?)?api[-_ ]?key|community(?:[-_ ]?string)?|password|passwd|"
+                 r"access[-_ ]?token|refresh[-_ ]?token|secret|credential|private[-_ ]?key|token)\b[\"']?\s*[:=]"
+                 r"|\bbearer\s+[^\s]+|-----BEGIN [A-Z ]*PRIVATE KEY-----", value, re.I):
         return None
     return value[:limit] if value and value.isprintable() else None
 
@@ -184,6 +186,20 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     flow_reported = bool((origin["ip"] or origin["mac"]) and (destination["ip"] or destination["mac"]))
     if flow_reported:
         source_side, target_side = origin, destination
+    category = _text(event.get("category") or details.get("category"), 64)
+    event_type = _text(event.get("type") or details.get("type"), 64)
+    local_execution = not flow_reported and (category or "").casefold() in {"process", "execution"} and (
+        (event_type or "").casefold() in {"start", "creation", "process_start", "execution", "exec"} or bool(event.get("process"))
+    )
+    if local_execution:
+        source_side = origin if any(origin.values()) else source_side
+        target_side = _side(None)
+    action = _text(event.get("action"), 48)
+    result = _text(event.get("actionResult"), 48)
+    authentication = _text(event.get("authenticationResult") or details.get("authenticationResult"), 48)
+    if not authentication and ((category or "").casefold() in {"authentication", "auth"}
+                               or (action or "").casefold() in {"login", "logon", "authenticate"}):
+        authentication = result
     signature = event.get("signature") or details.get("signature")
     if isinstance(signature, dict):
         signature = signature.get("name") or signature.get("title")
@@ -203,17 +219,19 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
         return None
     return {
         "id": ident, "name": name, "category": _text(raw.get("category"), 80), "technique": _text(raw.get("technique"), 120),
-        "reason": _text(raw.get("description"), 320),
+        "reason": _text(raw.get("description"), 8192),
         "severity": severity if severity in ("low", "medium", "high") else None,
         "status": _text(status, 32), "tags": tags, "version": version,
         "started_at": when, "updated_at": _stamp(raw.get("lastUpdate")),
         "data_type": _text(raw.get("dataType"), 64), "data_source": _text(raw.get("dataSource"), 128),
         "adversary": source_side, "target": target_side,
-        "flow_basis": "last_event" if flow_reported else "alert_endpoints",
+        "flow_basis": "host_local" if local_execution else "last_event" if flow_reported else "alert_endpoints",
+        "service": _text(event.get("service") or details.get("service"), 48),
+        "authentication_result": authentication,
         "protocol": _text(event.get("protocol"), 32) or _text(raw.get("protocol"), 32),
         "event_severity": _text(event.get("severity"), 48) or (event["severity"] if type(event.get("severity")) is int else None),
         "rule_title": name, "signature": _text(signature),
-        "action": _text(event.get("action"), 48), "action_result": _text(event.get("actionResult"), 48),
+        "action": action, "action_result": result,
         "traffic_disposition": disposition, "event_at": _stamp(event.get("@timestamp")),
         "repeats": echoes if type(echoes) is int and 0 < echoes < 10**9 else 0,
     }

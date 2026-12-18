@@ -77,3 +77,21 @@ async def test_topology_store_is_private_and_restarts_with_stale_evidence(hass: 
     evidence = next(row for row in switch["relationship_evidence"] if row["source"] == "snmp_lldp")
     assert evidence["freshness"] == "stale" and evidence["remote_interface"] == "eth0"
     assert switch["interfaces"][0]["freshness"] == "stale"
+
+
+def test_retained_rc9_switch_scope_and_identity_are_safe_during_failed_upgrade_poll():
+    source = "fortiswitch_port_config:root"
+    scopes = {"fortinet": "synthetic-unchanged"}
+    old = _state(rows=[{**_row(None), "source": source, "relationship_type": "interface_configuration",
+                        "context": {"vdom": "root", "serial": "example-switch", "layer": "logical"}}])
+    saved = {"version": 1, "nodes": old, "scopes": scopes, "changes": [{"observed_at": NOW.isoformat(), "category": "device"}]}
+    old[HUB]["collections"][source] = old[HUB]["collections"].pop("snmp_lldp")
+    old[HUB]["evidence"].append({**_row("hub:unrelated"), "source": "atlas_identity",
+                                 "relationship_type": "identity_match", "context": {}})
+    restored = AtlasHistory.load(saved)
+    current = restored.reconcile(_state(status=None), scopes, NOW + timedelta(minutes=1), 30, HUB)
+    assert len(current[HUB]["evidence"]) == 1
+    [row] = current[HUB]["evidence"]
+    assert row["freshness"] == "stale" and row["context"]["collection_vdom"] == "root" and "vdom" not in row["context"]
+    assert saved["nodes"][HUB]["evidence"][0]["context"]["vdom"] == "root"
+    assert saved["changes"][0] in restored.changes

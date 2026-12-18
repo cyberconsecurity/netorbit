@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
-from .physical import identity
+from .physical import PhysicalEndpoints, identity
 from .snmp import parse_mac
 from .topology import RelationshipEvidence
 
@@ -289,3 +289,71 @@ def reconcile_identities(
         else:
             record(name, None, "conflicting", label=name, candidates=sorted(peers)[:8], reason="verified_alias_conflict")
     return list(rows.values())
+
+
+class TopologyEndpoints(PhysicalEndpoints):
+    """Canonical endpoints for published evidence, collectors and candidate paths."""
+
+    def __init__(self, devices: dict[str, dict], evidence: list[dict]) -> None:
+        entries = {key: {**node, "interfaces": list(node.get("interfaces") or ())}
+                   for key, node in devices.items()}
+        for row in evidence:
+            key, kind = row.get("local_device"), row.get("relationship_type")
+            context = row.get("context") or {}
+            port = row.get("local_interface")
+            if key and port is not None and kind in ("virtual_interface", "virtual_host_interface",
+                    "interface_configuration", "interface_inventory", "unifi_port", "tap_port"):
+                entry = entries.setdefault(key, {"interfaces": []})
+                entry["interfaces"].append({
+                    **context, "name": port, "alias": context.get("alias") or context.get("description"),
+                    "controller_port": context.get("port") if kind == "unifi_port" else None,
+                    "altnames": [*(context.get("altnames") or ()), context.get("guest_name")],
+                    "freshness": row.get("freshness"),
+                })
+        aliases = canonical_aliases(evidence)
+        mac_keys = defaultdict(set)
+        for key in entries:
+            if mac := parse_mac(key):
+                mac_keys[mac].add(aliases.get(key, key))
+        for row in evidence:
+            for field in ("local_device", "remote_device"):
+                ref = row.get(field)
+                mac = parse_mac(ref)
+                owners = mac_keys.get(mac, ())
+                if mac and ref != mac and ref not in entries and ref not in aliases and len(owners) <= 1:
+                    aliases[ref] = next(iter(owners)) if owners else mac
+        super().__init__(entries, aliases)
+        self._resolved_ports: dict[tuple, tuple] = {}
+
+    def endpoint(self, key: str | None, port: str | int | None) -> tuple:
+        device = self.redirects.get(key, key)
+        if device is None or port is None:
+            return device, port
+        pair = device, port
+        if pair not in self._resolved_ports:
+            self._resolved_ports[pair] = self.interface(device, port)
+        return device, self._resolved_ports[pair][0]
+
+    def project(self, row: dict, *, annotate: bool = False) -> dict:
+        """Keep reported identifiers in evidence and publish the resolved pair additively."""
+        fields = {}
+        context = row.get("context") or {}
+        for side in ("local", "remote"):
+            device, port = row.get(f"{side}_device"), row.get(f"{side}_interface")
+            # History can retain prior names. Bind a historical ifIndex only through its
+            # captured interface ID, or leave the reported identifier intact.
+            if side == "local" and context.get("interface_id"):
+                ref = context["interface_id"]
+                owner = self.redirects.get(device, device)
+                if any(info.get("id") == ref for info in self.inventory(owner)):
+                    port = ref
+            key, name = self.endpoint(device, port)
+            for field, value in (("device", key), ("interface", name)):
+                name_key = f"{side}_{field}"
+                if value != row.get(name_key):
+                    fields[name_key] = value
+        if not fields:
+            return row
+        if annotate:
+            return {**row, "context": {**context, "canonical_endpoints": fields}}
+        return {**row, **fields}

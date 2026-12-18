@@ -87,12 +87,23 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await geometry("monitoring"); await shot("monitoring");
   for (const text of ["Copy configured, no cable", "Unused output", "Corelight sensor, direct"]) assert.ok((await graph.innerText()).includes(text), text);
   assert.match(await panels.innerText(), /1 of 3 directions seen/);
+  assert.match(await device("node-a · enp1s0").getAttribute("aria-label"), /Link up/);
+  const captureCells = await panels.getByRole("row").filter({ hasText: "lab-tap · M1" }).locator("td").allTextContents();
+  assert.match(captureCells[3], /Not reported/);
+  assert.match(captureCells[4], /Up/);
+  assert.match(captureCells[6], /RX observed/);
   await device("Packet sensor").click();
   assert.ok(await graph.locator('.in-focus[data-kind="monitor_copy"]').count() === 2, "the capture path is highlighted back to both pairs");
 
   await view("wireless");
-  assert.ok(await card.locator("svg.map").isVisible());
-  assert.strictEqual(await card.locator(".atlas-links path").count(), 0, "no second line where the map shows the link");
+  await geometry("wireless");
+  assert.ok(await graph.locator('[data-kind="wireless_uplink"]').count() > 0, "wireless mesh uplink");
+  const apGroup = graph.locator("[data-group]").first();
+  await apGroup.click();
+  assert.ok(await graph.locator('[data-kind="endpoint_reachability"]').count() > 0, "selected AP shows client associations");
+  await apGroup.click();
+  await page.evaluate(() => window.pushHass());
+  assert.strictEqual(await graph.locator('[data-kind="endpoint_reachability"]').count(), 0, "poll leaves AP group collapsed");
   await panels.locator("details.atlas-ap summary").first().click();
   const ap = await panels.locator("details.atlas-ap").first().innerText();
   for (const text of ["5 GHz", "VLAN 30", "dBm", "Not reported"]) assert.ok(ap.includes(text), text);
@@ -100,7 +111,13 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await view("performance");
   await geometry("performance"); await shot("performance");
-  assert.ok(await graph.locator(".atlas-box.overlay-problem").count() === 2 && await graph.locator(".atlas-wire.load-high").count() === 1);
+  assert.strictEqual(await graph.locator(".atlas-box.overlay-problem").count(), 1, "default Performance is infrastructure");
+  assert.strictEqual(await graph.locator(".atlas-wire.load-high").count(), 1);
+  await card.getByRole("combobox", { name: "Performance scope" }).selectOption("device");
+  await query.fill("Log store");
+  assert.ok(await device("Log store").isVisible(), "device scope includes monitored guests");
+  await query.fill("");
+  await card.getByRole("combobox", { name: "Performance scope" }).selectOption("infrastructure");
   await page.evaluate(() => { window.replies = { metric_history: () => ({ status: "success", points: Array.from({ length: 40 }, (_, i) => [1790000000 + i * 60, 20 + i % 9]), samples: 40, averaged: false }) }; });
   await device("Core switch").click();
   for (const text of ["Port 4 runs above 90%", "12.4/s", "Physical ports"]) assert.ok((await inspect.innerText()).includes(text), text);
@@ -154,6 +171,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(await inspect.isVisible());
 
   await open("atlasdense");
+  await view("physical");
+  assert.ok(await graph.locator(".atlas-box").count() < 40, "150 endpoints remain grouped");
+  await geometry("dense physical");
+  await shot("physical-dense");
   await view("logical");
   assert.ok(await graph.locator(".atlas-box").count() < 10);
   await geometry("dense logical initial");

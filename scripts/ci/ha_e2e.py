@@ -448,8 +448,8 @@ async def check_atlas_graph(page, card, engine: str, out: pathlib.Path) -> None:
         if view == "physical":
             role = await graph.locator('[data-node="hub:gateway"] .atlas-node-info').first.text_content()
             assert role == "Firewall", role
-            unresolved = graph.locator('[data-node="unresolved-uplink.example"] .atlas-node-info').first
-            assert "not on the map" in await unresolved.text_content()
+            manual = graph.locator('[data-node="unresolved-uplink.example"] .atlas-node-info').first
+            assert "Verified cable endpoint" in await manual.text_content()
         else:
             unused = await graph.locator(".atlas-node-label text").filter(has_text="Unused output").count()
             assert unused == 1, (unused, await graph.locator(".atlas-node-label").all_text_contents())

@@ -1364,8 +1364,8 @@ test("Atlas history scales subsecond latency to readable units", () => {
 test("Logical topology opens bounded groups and can find a route past the former display limit", () => {
   const gateway = "hub:gateway";
   const rows = Array.from({ length: 300 }, (_, i) => atlasRow("route", gateway, "lan1", null, null,
-    { layer: "logical", vdom: "root", subnet: `198.51.${Math.floor(i / 64) + 4}.${i % 64 * 4}/30`, configured: false }));
-  rows.push(atlasRow("interface_configuration", gateway, "lan1", null, null, { layer: "logical", vdom: "root", interface_type: "physical" }));
+    { layer: "logical", vdom: "root", subnet: `198.51.${Math.floor(i / 64) + 4}.${i % 64 * 4}/30`, configured: false }, { source: "fortigate_ipv4_routes:root" }));
+  rows.push(atlasRow("interface_configuration", gateway, "lan1", null, null, { layer: "logical", vdom: "root", interface_type: "physical" }, { source: "fortigate_interface_config:root" }));
   const entities = [atlasState(gateway, "Fixture gateway", { relationship_evidence: rows })];
   const open = new Set();
   let graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
