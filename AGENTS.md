@@ -26,6 +26,13 @@ visual appearance and backward compatibility.
 - Preserve existing functionality and user configuration.
 - Commit and push validated changes to the development branch.
 
+## Workspace and Release Retention
+
+- Use `~/Projects/CyberCon-Network-Atlas/netorbit` as the single permanent development checkout. Keep `feature/network-atlas` tracking `origin/feature/network-atlas` and verify that the Git metadata is writable. Reserve temporary worktrees and directories for isolated development or validation.
+- Store verified release packages, checksums, installation and rollback instructions, and sanitized validation evidence under `~/Projects/CyberCon-Network-Atlas/local/releases/<version>/`. Verify checksums at that location before declaring the handoff complete.
+- Store unpublished work and its recovery instructions under `~/Projects/CyberCon-Network-Atlas/local/recovery/` with owner-only access. Retain recovery data until the work is published or the project owner approves disposal. Retain release artifacts, rollback material and protected backups until the project owner approves pruning.
+- After every release candidate handoff, compare temporary checkout state with the fetched development branch and preserve unique work and required evidence. Check for active processes, dependent worktrees and mounts before removing obsolete checkouts and task scratch directories. Keep reusable dependency caches, browser binaries and Python runtimes. Record any cleanup exceptions and their paths in the handoff.
+
 ## Architecture
 - Extend existing NetOrbit architecture before adding components.
 - Prefer deterministic discovery and correlation over AI inference.
