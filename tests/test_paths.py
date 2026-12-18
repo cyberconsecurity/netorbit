@@ -272,6 +272,9 @@ def test_controller_remote_site_remains_distinct_and_admin_mapping_requires_cons
                  ip="192.0.2.32", device_role="switch")]
     local = {"names": ["Local switch"], "ip": "192.0.2.25"}
     assert not any(row.local_device == key for row in reconcile_identities({"local": local}, rows, {}))
+    overlapping = {**local, "ip": "192.0.2.32", "mac": "02:00:5e:00:53:25"}
+    conflict = next(row for row in reconcile_identities({"local": overlapping}, rows, {}) if row.local_device == key)
+    assert conflict.classification == "conflicting" and conflict.remote_device is None
     manual = {**local, "verified_names": [key]}
     match = next(row for row in reconcile_identities({"local": manual}, rows, {}) if row.local_device == key)
     assert match.remote_device == "local" and match.classification == "confirmed"
@@ -309,6 +312,10 @@ def test_wireless_outbound_uses_both_verified_inline_pairs_and_retains_controlle
     reverse = trace_path(devices, rows, "8.8.4.4", "phone")
     assert [hop["source_device"] for hop in reverse["paths"][0]["hops"] if hop["relationship"] == "tap_forwarding"] == ["tap:wan", "tap:lan"]
     assert "external_ingress_unverified" in reverse["paths"][0]["unknowns"]
+    next(row for row in rows if row["remote_device"] == "Outside router")["remote_interface"] = None
+    result = trace_path(devices, rows, "phone", "8.8.4.4")
+    assert any(hop["source_device"] == "tap:wan" for hop in result["paths"][0]["hops"])
+    assert "interface_evidence_incomplete" in result["paths"][0]["unknowns"]
 
 
 def test_unreachable_internal_endpoint_reports_internal_gap_and_preserves_direction():

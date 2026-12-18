@@ -99,8 +99,9 @@ def _inline_connections(rows: list[dict]) -> dict:
         if row.get("relationship_type") == "physical_cabling":
             a, b = row.get("local_device"), row.get("remote_device")
             ai, bi = row.get("local_interface"), row.get("remote_interface")
-            if a and b and ai is not None and bi is not None:
+            if a and b and ai is not None:
                 cables[a, ai].add((b, bi))
+            if a and b and bi is not None:
                 cables[b, bi].add((a, ai))
     inline = defaultdict(set)
     for row in rows:

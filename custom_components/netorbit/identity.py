@@ -208,10 +208,10 @@ def reconcile_identities(
             owners[mac] = key
         elif len(matches) == 1:
             peer = next(iter(matches))
-            other = parse_mac(nodes[peer].get("mac"))
-            if other in controller and other != mac:
-                record(key, None, "conflicting", row, label=label, ip=address, candidates=[peer],
-                       reason="address_belongs_to_another_controller_device")
+            other = hardware(nodes[peer].get("mac"))
+            if other and other != mac and (other in controller or peer not in named):
+                record(key, None, "conflicting", row, label=label, ip=address, mac=mac, candidates=[peer],
+                       reason="controller_address_conflict")
                 owners[mac] = key
             else:
                 record(key, peer, "inferred", row, basis="unique current IP address", label=label, ip=address)
