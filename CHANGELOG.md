@@ -4,7 +4,7 @@
 
 - Share resolved device and interface endpoints between Atlas graphs and candidate paths. Keep original observations, device aliases, switch collection scope and interface conflicts available.
 - Include verified inline TAPs in forwarding candidates, including across a WAN path. Report the reachable portion of an incomplete trace and keep capture delivery separate.
-- Add an expandable Wireless mesh graph, explicit Performance scopes and actual-size navigation. Keep selections and collapsed groups during collector updates.
+- Add an expandable Wireless mesh graph and explicit Performance scopes. Keep fit and actual-size navigation available. Keep selections and collapsed groups during collector updates.
 - Display host-local execution separately from observed network communication. Show authentication outcomes, service, raw severity and operator-provided asset context without assigning authorization to a detection.
 - Use the same receiving-interface evidence in the TAP diagram and status table. Display TAP output link state, RX, verified copies, processing and ingestion separately.
 
