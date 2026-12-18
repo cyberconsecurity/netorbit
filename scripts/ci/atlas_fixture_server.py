@@ -117,12 +117,32 @@ async def alerts(request: web.Request) -> web.Response:
     return web.json_response({"total": 1, "data": [record]})
 
 
+async def fortigate(request: web.Request) -> web.Response:
+    if request.headers.get("Authorization") != "Bearer synthetic-fortigate":
+        return web.Response(status=401)
+    vdom = request.query.get("vdom", "lab")
+    results = {
+        "/api/v2/cmdb/system/interface": [
+            {"name": "lab-lan", "vdom": vdom, "type": "physical", "ip": "198.51.100.1 255.255.255.0", "role": "lan"},
+            {"name": "lab-wan", "vdom": vdom, "type": "physical", "ip": "203.0.113.1 255.255.255.0", "role": "wan"},
+        ],
+        "/api/v2/monitor/router/ipv4": [{"interface": "lab-wan", "ip_mask": "0.0.0.0/0", "gateway": "203.0.113.254"}],
+        "/api/v2/cmdb/firewall/policy": [
+            {"policyid": 1, "name": "Example policy", "srcintf": [{"name": "lab-lan"}], "dstintf": [{"name": "lab-wan"}],
+             "action": "accept", "status": "enable"},
+        ],
+        "/api/v2/monitor/system/interface": {},
+    }
+    return web.json_response({"status": "success", "vdom": vdom, "results": results.get(request.path, [])})
+
+
 def main() -> None:
     app = web.Application()
     app.router.add_get("/api2/json/{path:.*}", proxmox)
     app.router.add_post("/api_jsonrpc.php", zabbix)
     app.router.add_post("/api/v1/log-analyzer/search", alerts)
     app.router.add_post("/api/elasticsearch/search", alerts)
+    app.router.add_get("/api/v2/{path:.*}", fortigate)
     web.run_app(app, host="0.0.0.0", port=8443, ssl_context=certificate(pathlib.Path(sys.argv[1])), print=None)
 
 

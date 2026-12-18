@@ -473,12 +473,12 @@ def trace_path(
         edges.sort(key=lambda hop: hop.weight)
 
     sequence = count()
-    pending = [(0, next(sequence), start, source_port, (), frozenset({(start, source_port)}))]
+    pending = [(0, float("-inf"), next(sequence), start, source_port, (), frozenset({(start, source_port)}))]
     candidates = []
     seen_paths = set()
     visits = 0
     while pending and len(candidates) < MAX_PATHS and visits < MAX_VISITS:
-        score, _order, at, arrival, path, visited = heappop(pending)
+        score, oldest, _order, at, arrival, path, visited = heappop(pending)
         visits += 1
         if at == end and (end_port is None or arrival == end_port):
             use = tuple((hop.source_device, hop.source_interface, hop.destination_device, hop.destination_interface,
@@ -552,7 +552,8 @@ def trace_path(
                 continue
             if hop.destination_device != at and any(key == hop.destination_device for key, _port in visited):
                 continue
-            heappush(pending, (score + hop.weight, next(sequence), *state, (*path, hop), visited | {state}))
+            oldest_evidence = max(oldest, -_observed(hop))
+            heappush(pending, (score + hop.weight, oldest_evidence, next(sequence), *state, (*path, hop), visited | {state}))
     return {
         "status": "candidate" if candidates else "unknown_path", "source": start, "destination": end,
         "paths": candidates, "source_scope": source_scope, "destination_scope": destination_scope,

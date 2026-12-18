@@ -1322,6 +1322,20 @@ test("collapsed or superseded alert traces ignore delayed results independently"
   assert.equal(card._atlasActivePath, null);
 });
 
+test("dense physical topology groups endpoints with multiple learned attachments", () => {
+  const keys = Array.from({ length: 72 }, (_, i) => `endpoint:${i}`);
+  const states = ["first", "second"].map((switchKey) => atlasState(switchKey, switchKey, {
+    kind: "hub", topology_role: "switch", relationship_evidence: keys.map((key, i) =>
+      atlasRow("mac_reachability", switchKey, `port${i}`, key, null, { layer: "logical" })),
+  })).concat(keys.map((key) => atlasState(key, key, { kind: "device", topology_role: "endpoint" })));
+  const overview = NO.netorbitEvidenceGraph(states, "physical", {});
+  assert.ok(overview.nodes.length < 15);
+  assert.equal(overview.nodes.filter((node) => node.group).length, 8);
+  const focused = NO.netorbitEvidenceGraph(states, "physical", { query: "endpoint:71" });
+  assert.equal(focused.edges.length, 2);
+  assert.equal(focused.nodes.length, 3);
+});
+
 test("a failed collector names its UniFi entry and the Zabbix method to allow", () => {
   assert.match(NO.noAtlasCollectionMessage("unifi_ports:abc", { status: "failed", reasons: ["controller_disconnected"], label: "Default" }), /^UniFi "Default" failed · .*Other entries are not affected/);
   assert.match(NO.noAtlasCollectionMessage("zabbix_history", { status: "failed", reasons: ["method_not_allowed_by_role"] }), /history\.get/);

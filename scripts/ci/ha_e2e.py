@@ -549,6 +549,25 @@ async def add_utmstack_fixture(ha: HA, version: str = "11.4.11") -> None:
     raise RuntimeError("The isolated UTMStack fixture produced no detection")
 
 
+async def add_fortigate_fixture(ha: HA, host: str) -> None:
+    entries = await ha.get("/api/config/config_entries/entry?domain=netorbit")
+    base = "/api/config/config_entries/options/flow"
+    flow = await ha.post(base, {"handler": entries[0]["entry_id"]})
+    path = f"{base}/{flow['flow_id']}"
+    await ha.post(path, {"next_step_id": "settings"})
+    result = await ha.post(path, {
+        "fortigate_host": host, "fortigate_token": "synthetic-fortigate", "fortigate_vdoms": "lab",
+    })
+    assert result["type"] == "create_entry", result.get("errors")
+    for _ in range(30):
+        states = await ha.get("/api/states")
+        rows = [row for state in states for row in state["attributes"].get("relationship_evidence") or ()]
+        if any(row["relationship_type"] == "policy_relationship" and row["context"].get("vdom") == "lab" for row in rows):
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("The isolated FortiGate fixture produced no scoped policy evidence")
+
+
 async def check_overlays(page, card, engine: str, out: pathlib.Path, detections: bool) -> None:
     selector = card.locator(".atlas-view")
     graph, inspect, panels = card.locator(".atlas-graph"), card.locator(".atlas-inspect"), card.locator(".atlas-panels")
@@ -600,6 +619,10 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
         }""")
         await selector.select_option("logical")
         await graph.locator('svg[data-view="logical"]').wait_for()
+        await graph.get_by_role("button", name="Expand lab", exact=True).click()
+        await graph.get_by_role("button", name="Expand Routes", exact=True).click()
+        await graph.get_by_role("button", name="Expand Interfaces", exact=True).click()
+        assert await graph.locator('[data-kind="logical_route"]').count()
         await selector.select_option("security")
         assert not await trace.is_visible()
         await edge.focus()
@@ -984,6 +1007,7 @@ async def run(args) -> int:
                 await add_zabbix_fixture(ha)
             if args.atlas_rc6:
                 await add_utmstack_fixture(ha)
+                await add_fortigate_fixture(ha, args.fortigate_fixture)
             await make_dashboard(ha)
         except Exception as err:  # noqa: BLE001
             fail("Home Assistant setup failed", f"{type(err).__name__}: {err}")
@@ -1100,7 +1124,8 @@ def main() -> int:
     r.add_argument("--atlas-rc4", action="store_true",
                    help="check Virtual topology using the isolated HTTPS fixture and its local trust file")
     r.add_argument("--atlas-rc5", action="store_true", help="check Zabbix overlays and drill-down against the isolated HTTPS fixture")
-    r.add_argument("--atlas-rc6", action="store_true", help="also read UTMStack detections from scripts/ci/atlas_fixture_server.py")
+    r.add_argument("--atlas-rc6", action="store_true", help="also read UTMStack alerts and FortiGate logical evidence from the HTTPS fixture")
+    r.add_argument("--fortigate-fixture", default="192.0.2.200:8443", help="FortiGate fixture address on the isolated network")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
     args = parser.parse_args()

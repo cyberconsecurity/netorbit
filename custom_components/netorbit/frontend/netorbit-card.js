@@ -1417,13 +1417,15 @@ function noGroupLeaves(graph) {
   for (const node of graph.nodes) {
     const edges = connections.get(node) || [];
     if (!edges.length && node.health) noMap(branches, null, () => []).push(node);
-    if (edges.length === 1 && edges[0].kind === "endpoint_reachability" && edges[0].to === node) {
-      noMap(branches, edges[0].from, () => []).push(node);
+    if (edges.length && edges.every((edge) => edge.kind === "endpoint_reachability" && edge.to === node)) {
+      const preferred = edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || noNatural(a.from.key, b.from.key))[0];
+      noMap(branches, preferred.from, () => []).push(node);
     }
   }
+  const dense = [...branches.values()].reduce((total, group) => total + group.length, 0) > 32;
   const nodes = new Set(graph.nodes), edges = new Set(graph.edges);
   for (const [parent, items] of branches) {
-    if (items.length <= 8) continue;
+    if (items.length <= (dense ? 3 : 8)) continue;
     items.sort((a, b) => noNatural(a.label, b.label));
     for (let start = 0; start < items.length; start += 10) {
       const batch = items.slice(start, start + 10), key = `${graph.view}:group:${parent ? parent.key : "standalone"}:${start}`;
@@ -1815,6 +1817,17 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
       }
     }
   }
+  for (const [key, row] of ifaces) {
+    if (NO_VIRTUAL_ROLES[row.context.interface_type] !== "Physical NIC" || cables.some((link) => link.key === key)) continue;
+    for (const evidence of (row.context.physical_reachability || []).slice(0, 8)) {
+      if (!evidence.local_device || index.canon(evidence.local_device) === index.canon(row.local_device)) continue;
+      used.add(key);
+      cables.push({ key, peer: index.canon(evidence.local_device), peerPort: evidence.local_interface, row: {
+        ...evidence, relationship_type: "mac_reachability", remote_device: row.local_device, remote_interface: row.local_interface,
+        context: { layer: "logical" },
+      } });
+    }
+  }
   const column = (row, seen = new Set()) => {
     const type = NO_VIRTUAL_ROLES[row.context.interface_type];
     if (type === "Physical NIC") return 1;
@@ -1909,12 +1922,14 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
     external.external = true;
     external.jump = pair ? { view: "monitoring", query: "" } : { view: "physical", query: index.label(peer) };
     nic.jump = { view: "physical", query: index.label(JSON.parse(key)[0]) };
-    nic.details.push(`${row.relationship_type === "protocol_adjacency" ? "Neighbor" : "Cable"} to ${index.label(peer)} ${index.port(peer, peerPort) || "(port not reported)"}`);
+    const learned = row.relationship_type === "mac_reachability";
+    const connection = learned ? "Learned reachability" : row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable";
+    nic.details.push(`${connection} to ${index.label(peer)} ${index.port(peer, peerPort) || "(port not reported)"}`);
     hit(nic, row);
     const p = noGraphPort(external, index.port(peer, peerPort), { side: "right" });
     const existing = edges.find((edge) => edge.from === external && edge.to === nic && edge.p === p);
     if (existing) existing.observations.push(row);
-    else wire(external, nic, p, noGraphPort(nic, row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable", { side: "left" }), row.relationship_type, row);
+    else wire(external, nic, p, noGraphPort(nic, connection, { side: "left" }), learned ? "endpoint_reachability" : row.relationship_type, row);
   }
   for (const row of of("monitoring_metric")) {
     const c = row.context || {}, node = nodes.get(id(index.canon(row.local_device), row.local_interface)) || (row.local_interface == null ? nodes.get(index.canon(row.local_device)) : null);
@@ -2349,7 +2364,7 @@ function netorbitEvidenceSvg(graph, view) {
       <text class="atlas-node-info" x="${frame.x + 16}" y="${frame.y + 42}">${noEsc(frame.text)}</text>
       ${graph.searching ? "" : noGroupToggle(frame.x + frame.w - 40, frame.y + 10, closed, `${closed ? "Expand" : "Collapse"} ${frame.title}`, lane.key)}</g>`;
   }).join("");
-  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "tap_forwarding"], performance: [], virtual: ["physical_cabling", "monitor_cabling", "bridge_membership", "guest_network"],
+  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "tap_forwarding"], performance: [], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
     monitoring: ["physical_cabling", "monitor_copy", "monitor_cabling", "capture_path"],
     logical: ["logical_interface", "logical_zone", "logical_route", "logical_segment", "logical_policy"], security: ["security_detection"] }[view] || [];
   const present = new Set(graph.edges.map((edge) => edge.kind));
@@ -4645,12 +4660,16 @@ class NetOrbitCard extends HTMLElement {
       const zoom = event.target.closest("[data-atlas-zoom]");
       if (event.target.closest(".atlas-fit-selection")) {
         const scroll = graph.querySelector(".atlas-graph-scroll"), svg = scroll.querySelector("svg");
-        const boxes = [...svg.querySelectorAll(".atlas-box.in-focus, .atlas-wire.path-selected")].map((item) => item.getBBox());
+        const pick = this._atlasPick;
+        const node = view === "virtual" && pick && pick.node && this._atlasGraphModel.nodes.find((item) => item.key === pick.node);
+        const lane = node && node.lane && [...svg.querySelectorAll("[data-lane]")].find((frame) => frame.dataset.lane === node.lane);
+        const elements = lane ? [lane.querySelector(".atlas-frame")] : [...svg.querySelectorAll(".atlas-box.in-focus, .atlas-wire.path-selected")];
+        const boxes = elements.map((item) => item.getBBox());
         if (!boxes.length) return;
         const left = Math.min(...boxes.map((box) => box.x)), top = Math.min(...boxes.map((box) => box.y));
         const w = Math.max(...boxes.map((box) => box.x + box.width)) - left;
         const h = Math.max(...boxes.map((box) => box.y + box.height)) - top;
-        const scale = this._atlasScales[view] = Math.max(0.72, Math.min(1.5, scroll.clientWidth / (w + 32), scroll.clientHeight / (h + 32)));
+        const scale = this._atlasScales[view] = Math.max(lane ? 0.5 : 0.72, Math.min(1.5, scroll.clientWidth / (w + 32), scroll.clientHeight / (h + 32)));
         this._setAtlasFit(graph, false);
         const [x, y] = svg.getAttribute("viewBox").split(" ").map(Number);
         scroll.scrollTo((left + w / 2 - x) * scale - scroll.clientWidth / 2, (top + h / 2 - y) * scale - scroll.clientHeight / 2);

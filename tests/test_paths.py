@@ -172,6 +172,24 @@ def test_consumer_console_needs_independent_infrastructure_evidence():
     assert not classify(Evidence(hostname="Switch", vendor="TP-Link")).auto
 
 
+def test_case_variant_ap_claims_and_distinct_port_names_have_one_canonical_owner():
+    mac, key = "00:00:5e:00:53:44", "hub:ap"
+    alias = f"unifi:{mac}"
+    rows = [
+        _row("unifi_device", alias, None, None, None, mac="0000.5E00.5344", ip="192.0.2.31"),
+        _row("unifi_device", alias, None, None, None, mac="00-00-5e-00-53-44", ip="192.0.2.31"),
+        _row("physical_cabling", alias, "switch", "0/12", "p1"),
+        _row("protocol_adjacency", key, "switch", "Port 12", "p1"),
+    ]
+    nodes = {key: {"mac": mac, "ip": "192.0.2.31", "managed": True, "role": "access_point",
+                   "interfaces": [{"name": "0/12", "controller_port": 12}]}, "switch": {"role": "switch"}}
+    identities = [asdict(row) for row in reconcile_identities(nodes, rows, {})]
+    [path] = trace_path(nodes, [*rows, *identities], key, "switch")["paths"]
+    [hop] = path["hops"]
+    assert hop["source_interface"] == "0/12" and len(hop["observations"]) == 2
+    assert any(row["local_device"] == alias and row["remote_device"] == key for row in identities)
+
+
 def test_wireless_tap_wan_and_inbound_direction():
     nodes = {"client": {"ip": "10.0.0.9"}, "ap": {"role": "access_point"}, "sw": {"role": "switch"},
              "fw": {"role": "firewall"}}
