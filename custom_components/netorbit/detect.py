@@ -28,9 +28,8 @@ MESH_VENDORS = ("eero", "plume design")
 
 _AP_RE = re.compile(r"(^|[^a-z])(uap|u6|u7|eap\d*|wap|ap|access[- ]?point|ac-?lite|ac-?pro|nanohd|unifi-ap|ruckus|extender|repeater|range-?extender|re\d{3})([^a-z]|$)")
 _SWITCH_RE = re.compile(r"(^|[^a-z])(usw|switch|sw\d*|sg\d+|gs\d+|poe|tl-sg)([^a-z]|$)")
-_SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe|switch[- ]?\d+)")
+_SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
-_CONSOLE_RE = re.compile(r"\b(?:nintendo|switch[- ]console|playstation|xbox|steam[- ]?deck)\b", re.I)
 
 AUTO_SCORE = 3
 SUGGEST_SCORE = 2
@@ -90,12 +89,11 @@ def _kind_from_text(text: str) -> str | None:
 
 def classify(ev: Evidence) -> Verdict:
     """Score the evidence."""
-    if not ev.snmp_bridge and consumer_console(ev.hostname, ev.vendor, ev.registry_model, ev.registry_name, ev.label):
-        return Verdict(0, None, [])
     score = 0
     reasons: list[str] = []
     kind: str | None = None
     vendor = (ev.vendor or "").lower()
+    network_vendor = any(v in vendor for v in NETWORK_VENDORS)
 
     if ev.snmp_bridge:
         score += 3
@@ -112,7 +110,8 @@ def classify(ev: Evidence) -> Verdict:
     reg_text = " ".join(x for x in (ev.registry_model, ev.registry_name) if x)
     if ev.registry_domain in NETWORK_DOMAINS and reg_text:
         reg_kind = _kind_from_text(reg_text)
-        if reg_kind:
+        if reg_kind and (reg_kind != HUB_SWITCH or _SWITCH_MODEL_RE.search(reg_text.lower())
+                         or network_vendor):
             score += 3
             reasons.append(f"listed as {reg_kind.replace('_', ' ')} by the {ev.registry_domain} integration")
             kind = kind or reg_kind
@@ -125,13 +124,13 @@ def classify(ev: Evidence) -> Verdict:
         host_kind = _kind_from_text(name_text)
     if host_kind:
         # "ap-3", "eap2" or "deco-office" are strong hints. "switch" is weak: people name light switches that way.
-        weak = host_kind == HUB_SWITCH and not _SWITCH_MODEL_RE.search(name_text.lower())
+        weak = host_kind == HUB_SWITCH and not (network_vendor or _SWITCH_MODEL_RE.search(name_text.lower()))
         if not weak or kind is not None:
             score += 1 if weak else 2
             reasons.append(f"its name looks like a{'n' if host_kind == HUB_AP else ''} {host_kind.replace('_', ' ')}")
             kind = kind or host_kind
 
-    if any(v in vendor for v in NETWORK_VENDORS):
+    if network_vendor:
         # Alone this is only a suggestion: some of these makers also sell cameras.
         score += 2
         reasons.append(f"made by {ev.vendor}")
@@ -143,10 +142,6 @@ def classify(ev: Evidence) -> Verdict:
         reasons.append(f"made by {ev.vendor}")
 
     return Verdict(score=score, hub_type=kind, reasons=reasons)
-
-
-def consumer_console(*names: str | None) -> bool:
-    return any(name and _CONSOLE_RE.search(name) for name in names)
 
 
 def pretty_vendor(vendor: str | None) -> str | None:

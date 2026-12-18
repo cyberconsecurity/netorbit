@@ -9,6 +9,8 @@ import json
 from secrets import token_hex
 from typing import Any
 
+from .topology import collection_scope
+
 HISTORY_VERSION = 1
 DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 365
@@ -163,7 +165,7 @@ class AtlasHistory:
         old_shared = previous.get(shared, {}).get("collections") or {}
         reconciled = {}
         for key, node in current.items():
-            evidence = list(node.get("evidence") or ())
+            evidence = [collection_scope(row) for row in node.get("evidence") or ()]
             interfaces = node.get("interfaces")
             collections = dict(node.get("collections") or {})
             stored = previous.get(key)
@@ -189,7 +191,7 @@ class AtlasHistory:
                         if _row_id(row) not in ids and (
                             row.get("observed_at") is None or _valid_stamp(row["observed_at"], oldest)
                         ):
-                            evidence.append({**row, "freshness": "stale"})
+                            evidence.append(collection_scope({**row, "freshness": "stale"}))
             reconciled[key] = {
                 "identity": node["identity"], "evidence": evidence or None,
                 "interfaces": interfaces, "collections": collections or None,

@@ -7,14 +7,13 @@ from typing import Any
 
 from .snmp import parse_mac
 
-_NUMBERED_PORT = re.compile(r"(?:local\s+)?port\s*(\d+)", re.IGNORECASE)
-_STACK_PORT = re.compile(r"0/(\d+)")
+_NUMBERED_PORT = re.compile(r"port\s*(\d+)", re.IGNORECASE)
 
 
 def interface_alias(value: str | int) -> str:
     """Normalize explicit port syntax without equating a bare number with an ifIndex."""
     ref = str(value).strip().casefold()
-    if match := _NUMBERED_PORT.fullmatch(ref) or _STACK_PORT.fullmatch(ref):
+    if match := _NUMBERED_PORT.fullmatch(ref):
         return f"port {int(match[1])}"
     return parse_mac(ref) or ref
 
@@ -25,6 +24,35 @@ def identity(value: str) -> str:
         return str(ip_address(value))
     except ValueError:
         return parse_mac(value) or value
+
+
+def controller_interface(inventory: list[dict], report: dict) -> dict | None:
+    """Match one current, device-scoped port observation to the interface inventory."""
+    candidates = []
+    supplied_index = report.get("if_index")
+    for row in inventory:
+        if row.get("freshness") == "stale" or row.get("physical") is False:
+            continue
+        index = row.get("if_index")
+        if supplied_index is not None and index is not None and supplied_index != index:
+            continue
+        controller_port = row.get("controller_port")
+        if controller_port is not None and controller_port != report["port"]:
+            continue
+        known = {interface_alias(value) for value in (row.get("name"), row.get("alias"), row.get("description"),
+                 *(row.get("altnames") or ())) if value}
+        reported = {interface_alias(value) for value in (report.get("name"), report.get("alias")) if value}
+        if supplied_index is not None and supplied_index == index:
+            candidates.append((0, row))
+        elif controller_port is not None:
+            candidates.append((1, row))
+        elif known & reported and row.get("if_type") in (None, 6, 26, 62, 69, 117):
+            candidates.append((2, row))
+    if not candidates:
+        return None
+    best = min(rank for rank, _row in candidates)
+    matches = [row for rank, row in candidates if rank == best]
+    return matches[0] if len(matches) == 1 else None
 
 
 class PhysicalEndpoints:
@@ -66,7 +94,7 @@ class PhysicalEndpoints:
             return self._select(inventory, exact, reference)
         matches = []
         for row in inventory:
-            candidates = [row.get("id"), row.get("name"), row.get("alias"), *(row.get("altnames") or ()), row.get("mac")]
+            candidates = [row.get("id"), row.get("name"), row.get("alias"), row.get("description"), *(row.get("altnames") or ()), row.get("mac")]
             if row.get("if_index") is not None:
                 candidates.append(f"if-index:{row['if_index']}")
             for port in row.get("bridge_ports") or ():
@@ -90,7 +118,12 @@ class PhysicalEndpoints:
         inventory = self.inventory(key)
         matches = [row for row in inventory if row.get("name") == port or
                    (row.get("if_index") is not None and f"if-index:{row['if_index']}" == port)]
-        return matches[0] if len(matches) == 1 else {}
+        current = [row for row in matches if row.get("freshness") != "stale"]
+        matches = current or matches
+        if not matches or len({row.get("if_index") for row in matches if row.get("if_index") is not None}) > 1:
+            return {}
+        # Configuration and operational observations can describe the same interface.
+        return {field: value for row in matches for field, value in row.items() if value is not None}
 
     def link_status(self, key: str, port: str | int | None) -> str:
         row = self.interface_details(key, port)

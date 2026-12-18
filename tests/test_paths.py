@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.netorbit.detect import Evidence, classify
 from custom_components.netorbit.identity import reconcile_identities
 from custom_components.netorbit.paths import trace_path
-from custom_components.netorbit.physical import PhysicalEndpoints
+from custom_components.netorbit.physical import PhysicalEndpoints, controller_interface
 
 from .test_auto_and_tools import _network
 from .test_integration import _entry, _setup
@@ -133,7 +133,8 @@ def test_managed_interface_mac_reconciles_case_variant_and_keeps_real_ambiguity(
     devices = {
         ap: {"kind": "hub", "name": "Example AP"},
         managed: {"kind": "hub", "name": "Example Media", "interfaces": [
-            {"name": "0/12", "mac": "00:00:5e:00:53:24", "alias": "North jack"},
+            {"name": "0/12", "mac": "00:00:5e:00:53:24", "alias": "North jack",
+             "altnames": ["Port 12", "Local Port 12"]},
         ]},
         raw: {"kind": "device", "name": "example media"},
     }
@@ -240,3 +241,40 @@ def test_guest_bridge_uplink_and_managed_firewall_endpoints():
     ssh = trace_path(nodes, rows, "192.0.2.6", "192.0.2.7")
     assert ssh["source"] == "fw" and ssh["destination"] == "sw"
     assert ssh["paths"][0]["hops"][0]["detail"]["protocol"] == "fortilink"
+
+
+def test_switch_inventory_matches_reported_aliases_without_crossing_port_namespaces():
+    # 52 observations simplified to 29 canonical interfaces: 24 jacks and 5 logical interfaces.
+    inventory = [{"name": f"0/{n}", "if_index": 100 + n, "if_type": 6,
+                  "description": f"Local Port {n}"} for n in range(1, 24)]
+    inventory += [{"name": "SFP+", "if_index": 124, "if_type": 6, "description": "Optical uplink"}]
+    inventory += [{"name": f"vlan{n}", "if_index": 200 + n, "if_type": 135} for n in range(5)]
+    reports = [{"port": n, "name": f"Port {n}", "if_index": 100 + n,
+                "alias": f"Local Port {n}"} for n in range(1, 24)]
+    assert len(inventory) + len(reports) == 52
+    for report in reports:
+        match = controller_interface(inventory, report)
+        assert match is inventory[report["port"] - 1]
+        match["controller_port"] = report["port"]
+        match["altnames"] = [report["name"], report["alias"]]
+    assert len(inventory) == 29 and sum(row["if_type"] == 6 for row in inventory) == 24
+    switch = PhysicalEndpoints({"switch": {"interfaces": inventory}})
+    assert switch.interface("switch", "Local Port 12") == ("0/12", "resolved")
+    assert switch.interface("switch", "Optical uplink") == ("SFP+", "resolved")
+    assert switch.interface("switch", "Port 24") == ("Port 24", "unresolved")
+    assert controller_interface(inventory, {"port": 24, "name": "Port 24", "if_index": None}) is None
+    assert controller_interface(inventory, {"port": 24, "name": "Optical uplink", "if_index": 123}) is None
+
+
+def test_controller_remote_site_remains_distinct_and_admin_mapping_requires_consistency():
+    mac, key = "02:00:5e:00:53:32", "unifi:02:00:5e:00:53:32"
+    rows = [_row("unifi_device", key, None, None, None, mac=mac, controller_name="Remote switch",
+                 ip="192.0.2.32", device_role="switch")]
+    local = {"names": ["Local switch"], "ip": "192.0.2.25"}
+    assert not any(row.local_device == key for row in reconcile_identities({"local": local}, rows, {}))
+    manual = {**local, "verified_names": [key]}
+    match = next(row for row in reconcile_identities({"local": manual}, rows, {}) if row.local_device == key)
+    assert match.remote_device == "local" and match.classification == "confirmed"
+    match = next(row for row in reconcile_identities({"local": manual, "other": {"mac": mac}}, rows, {})
+                 if row.local_device == key)
+    assert match.classification == "conflicting" and match.remote_device is None

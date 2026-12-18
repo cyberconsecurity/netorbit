@@ -90,7 +90,7 @@ from .const import (
     STATUS_STALE,
     STORAGE_VERSION,
 )
-from .detect import NETWORK_VENDORS, Evidence, classify, consumer_console, pretty_vendor
+from .detect import NETWORK_VENDORS, Evidence, classify, pretty_vendor
 from .history import AtlasHistory, DEFAULT_RETENTION_DAYS, HISTORY_VERSION, MAX_RETENTION_DAYS
 from .logic import (
     compute_status,
@@ -106,7 +106,7 @@ from .logic import (
     subnet_hosts,
 )
 from .identity import SOURCE as IDENTITY_SOURCE, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
-from .physical import PhysicalEndpoints, identity, interface_alias
+from .physical import PhysicalEndpoints, controller_interface, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
 from .mdns import mdns_label, mdns_name
@@ -302,6 +302,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._atlas = AtlasHistory()
         self._atlas_checkpoint: datetime | None = None
         self._seen: dict[str, dict[str, Any]] = {}
+        self._legacy_mac_keys: dict[str, str] = {}
         self._initialized = False
         self._last_sweep: datetime | None = None
         self._last_snmp_probe: datetime | None = None
@@ -361,6 +362,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """Load persisted state and work out how we are allowed to ping."""
         data = await self._store.async_load() or {}
         self._seen = data.get("seen", {})
+        # Keep legacy keys for registry IDs and placements while using canonical MAC values.
+        for key, record in self._seen.items():
+            if mac := normalize_mac(record.get("mac") or key):
+                record["mac"] = mac
+        self._legacy_mac_keys = {
+            mac: key for key in (*self._seen, *self.opts[CONF_DEVICES])
+            if (mac := normalize_mac(key)) and key != mac and mac not in self._seen and mac not in self.opts[CONF_DEVICES]
+        }
         self._initialized = data.get("initialized", False)
         # The hub tree from the last sweep, so the map looks the same after a restart while the
         # first sweep is still running.
@@ -594,7 +603,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             for mac, ip in sorted(mac_ip.items(), key=lambda kv: _ip_sort(kv[1])):
                 if self.opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(mac):
                     continue
-                key = mac
+                key = self._legacy_mac_keys.get(mac, mac)
                 rec = self._seen.get(key)
                 if rec is None:
                     rec = self._seen[key] = {"first_seen": now.isoformat(), "discovered": True}
@@ -731,6 +740,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             mac = arp.get(ip)
             if not mac or (self.opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(mac)):
                 continue
+            mac = self._legacy_mac_keys.get(mac, mac)
             cfg = opts[CONF_DEVICES].pop(key)
             cfg.pop("host", None)
             merged = {**cfg, **opts[CONF_DEVICES].get(mac, {})}
@@ -1252,7 +1262,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def _hub_macs(self) -> dict[str, str]:
         out: dict[str, str] = {}
         for hub in self.opts[CONF_HUBS]:
-            mac = hub.get("mac") or (self._seen.get(f"hub:{hub['id']}") or {}).get("mac")
+            mac = normalize_mac(hub.get("mac") or (self._seen.get(f"hub:{hub['id']}") or {}).get("mac"))
             if mac:
                 out[hub["id"]] = mac
         return out
@@ -1260,7 +1270,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def _is_hub_address(self, mac: str | None, ip: str | None) -> bool:
         hub_macs = set(self._hub_macs().values())
         hub_ips = {h.get("host") for h in self.opts[CONF_HUBS] if h.get("host")}
-        return bool((mac and mac in hub_macs) or (ip and ip in hub_ips))
+        return bool((mac and normalize_mac(mac) in hub_macs) or (ip and ip in hub_ips))
 
     def _hub_for_mac(self, mac: str | None) -> str | None:
         """The hub with this MAC. A near match (a radio MAC a few off the LAN MAC) only counts
@@ -1601,11 +1611,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     ),
                     HUB_SWITCH: "switch", HUB_AP: "access_point", HUB_MESH: "access_point",
                 }.get(hub.get("type"))
-                if hub.get("source") in ("detected", "controller") and consumer_console(hub.get("name"), own.get("vendor"), own.get("hostname")):
+                if (hub.get("source") == "detected" and hub.get("type") == HUB_SWITCH
+                        and not (own.get("snmp") or {}).get("bridge")
+                        and not classify(Evidence(
+                            hostname=own.get("hostname"), vendor=own.get("vendor"), label=hub.get("name"),
+                        )).auto):
                     role = "endpoint"
             nodes[key] = Node(
                 key=key, kind="hub", name=self._hub_display_name(hub, own), ip=hub.get("host"),
-                mac=hub.get("mac") or rec.get("mac"),
+                mac=normalize_mac(hub.get("mac") or rec.get("mac")),
                 icon=hub.get("icon") or HUB_ICONS.get(hub.get("type", HUB_OTHER), "mdi:lan"),
                 link=parent, status=self._status(key in alive_keys, rec, now, stale_after),
                 last_seen=rec.get("last_seen"), first_seen=rec.get("first_seen"),
@@ -1633,7 +1647,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if hub not in hub_ids:
                     hub, placement = ROOT_HUB_ID, PLACE_NONE
             nodes[key] = Node(
-                key=key, kind="device", name=name, ip=ip, mac=rec.get("mac") or cfg.get("mac"),
+                key=key, kind="device", name=name, ip=ip, mac=normalize_mac(rec.get("mac") or cfg.get("mac")),
                 icon=cfg.get("icon") or ("mdi:home-assistant" if rec.get("local") else None) or guess_icon_from(f"{name} {rec.get('hostname') or ''}", rec.get("vendor")),
                 link=hub, sleepy=bool(cfg.get("sleepy", False)),
                 status=self._status(key in alive_keys, rec, now, stale_after),
@@ -1780,12 +1794,6 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         by_mac = {mac: n.key for n in nodes.values() if (mac := parse_mac(n.mac)) and mac_counts[mac] == 1}
         serials = {h["id"]: h["forti_serial"] for h in self.opts[CONF_HUBS] if h.get("forti_serial")}
         by_serial = {serial.casefold(): f"hub:{key}" for key, serial in serials.items()}
-        switch_vdoms: dict[str, set[str]] = {}
-        for (source, _scope), snapshot in self._forti_logical_reads.items():
-            if source == "fortiswitch_port_config" and snapshot.status.status == "success":
-                for item in snapshot.data or ():
-                    if item.get("vdom"):
-                        switch_vdoms.setdefault(item["serial"].casefold(), set()).add(item["vdom"])
         gateway_key = f"hub:{ROOT_HUB_ID}"
         fortigate_key = self._fortigate_node_key(nodes) if self._forti_reads else None
         if fortigate_key in nodes and fortigate_key != gateway_key and self._fgt_ports:
@@ -1952,12 +1960,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 for adj in sw.adjacencies if sw else ():
                     peer = adj["peer"]
                     endpoint = fortigate_key if adj["protocol"] == "fortilink" else by_serial.get(peer.casefold(), peer) if peer else None
-                    vdoms = switch_vdoms.get(serial.casefold(), set())
                     record(
                         "fortiswitch_status", "protocol_adjacency", adj["port_name"], by_name.get(adj["port_name"]),
                         endpoint, adj["remote_interface"],
                         classification="confirmed" if endpoint else "unknown", protocol=adj["protocol"], reported_peer=adj.get("reported_peer", peer),
-                        vdom=next(iter(vdoms)) if len(vdoms) == 1 else None,
                     )
                 for row in sw.learned if sw else orphaned.get(serial, ()):
                     port, name, mac = row["port"], row["port_name"], row["mac"]
@@ -2521,22 +2527,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 interface = record["name"] or f"Port {record['port']}"
                 if owner is not None:
                     inventory = owner.interfaces or []
-                    matches = [row for row in inventory if
-                               (record["if_index"] is not None and row.get("if_index") == record["if_index"])
-                               or (row.get("name") and interface_alias(row["name"]) == interface_alias(interface))
-                               or (row.get("controller_port") == record["port"] and (
-                                   row.get("if_index") is None or record["if_index"] is None
-                                   or row["if_index"] == record["if_index"]
-                               ))]
-                    if len(matches) == 1:
-                        interface = matches[0]["name"] or interface
+                    matched = controller_interface(inventory, record)
+                    if matched is not None:
+                        interface = matched["name"] or interface
                         if record["freshness"] == "current":
-                            matches[0]["altnames"] = sorted(
-                                (set(matches[0].get("altnames") or ()) | set(_port_names(record))) - {interface})
-                    elif not matches:
+                            matched["altnames"] = sorted(
+                                (set(matched.get("altnames") or ()) | set(_port_names(record))) - {interface})
+                            matched["controller_port"] = record["port"]
+                            matched["physical"] = True
+                    elif not any(row.get("id") == f"unifi-port:{record['port']}" and row.get("source") == source
+                                 for row in inventory):
                         owner.interfaces = [*inventory, {
                             **record, "name": interface, "altnames": _port_names(record), "id": f"unifi-port:{record['port']}",
-                            "controller_port": record["port"], "source": source, "observed_at": timestamp,
+                            "controller_port": record["port"], "physical": True, "source": source, "observed_at": timestamp,
                             "oper_status": {True: 1, False: 2}.get(record["up"]), "duplex": {True: "full", False: "half"}.get(record["full_duplex"]),
                             "traffic": _controller_traffic(record),
                         }]
@@ -2779,8 +2782,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def find_key(self, mac: str | None = None, ip: str | None = None) -> str | None:
         """Find a device key by MAC or IP."""
         mac = normalize_mac(mac)
-        if mac and mac in self._seen:
-            return mac
+        if mac:
+            if mac in self._seen:
+                return mac
+            matches = [key for key, rec in self._seen.items()
+                       if not key.startswith("hub:") and normalize_mac(rec.get("mac") or key) == mac]
+            if len(matches) == 1:
+                return matches[0]
         if ip:
             for key, rec in self._seen.items():
                 if rec.get("ip") == ip and not key.startswith("hub:"):
@@ -2861,10 +2869,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
     def seed_device(self, mac: str | None, ip: str | None) -> str:
         """Remember a device given by hand (for example from a pasted list) even if no sweep found it yet."""
-        key = normalize_mac(mac) or f"ip:{ip}"
-        rec = self._seen.setdefault(key, {"first_seen": dt_util.utcnow().isoformat(), "discovered": bool(normalize_mac(mac))})
-        if normalize_mac(mac):
-            rec["mac"] = normalize_mac(mac)
+        mac = normalize_mac(mac)
+        key = self._legacy_mac_keys.get(mac, mac) if mac else f"ip:{ip}"
+        rec = self._seen.setdefault(key, {"first_seen": dt_util.utcnow().isoformat(), "discovered": bool(mac)})
+        if mac:
+            rec["mac"] = mac
         if ip:
             rec["ip"] = ip
         return key

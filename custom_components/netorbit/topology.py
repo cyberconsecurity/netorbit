@@ -69,6 +69,18 @@ class RelationshipEvidence:
     context: dict = field(default_factory=dict)
 
 
+def collection_scope(row: dict) -> dict:
+    """Interpret the FortiSwitch request scope in retained RC8 and RC9 evidence."""
+    context = row.get("context") or {}
+    if "vdom" not in context or not (row.get("source") or "").startswith("fortiswitch_"):
+        return row
+    context = dict(context)
+    domain = context.pop("vdom")
+    if domain:
+        context.setdefault("collection_vdom", domain)
+    return {**row, "context": context}
+
+
 def classify_conflicts(rows: list[RelationshipEvidence]) -> list[RelationshipEvidence]:
     """Flag competing observations within a comparable scope and retain every row."""
     peers: dict[tuple, list[int]] = {}

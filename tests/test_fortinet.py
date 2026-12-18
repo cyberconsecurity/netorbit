@@ -461,6 +461,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         core = _node_states(hass)["FortiSwitch 124EF-0001"].attributes
         trunk = next(r for r in core["relationship_evidence"] if r["source"] == "fortiswitch_port_config:root")
         assert trunk["context"]["allowed_vlans"] == ["tenant"]
+        assert trunk["context"]["collection_vdom"] == "root" and "vdom" not in trunk["context"]
         assert "fortigate_vdoms" not in str(await async_get_config_entry_diagnostics(hass, entry))
 
         scoped["fortigate_ipv4_routes", "lab"] = None

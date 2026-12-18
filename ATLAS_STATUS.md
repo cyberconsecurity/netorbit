@@ -169,3 +169,7 @@ The package source is `54d57466a980a4d5fb81d57baad98f036ab56f91`, based on accep
 Validation passed with 431 Python tests and 7 skips, 75 frontend tests, and 39 Corelight tests with 3 subtests. Chromium and WebKit passed all eight views on isolated Home Assistant 2026.12.2 and the dense synthetic browser suite. RC8 → RC9 → RC8 → RC9 preserved 10 entity registry IDs, the options, saved dashboard, manual placement, private trust and 48 recorder samples and 19 Atlas change records. Redacted secret scans found no leaks, and the integration ZIP and TAR match the source tree. The included Corelight archive is byte-identical to the accepted RC8 archive.
 
 Packages, hashes, installation and rollback instructions, and sanitized results are staged privately at `/tmp/netorbit-rc9-lab/release/`. The managed workspace denies writes to the permanent `../local/releases/` directory. Production acceptance remains open for the installed device identities and VDOMs, traffic paths and firewall decisions, UTMStack pagination and event semantics, TAP and receiver coverage, and Corelight cadence and resource usage.
+
+## Network Atlas 2026.12.0rc10
+
+Identity checkpoint from published RC9 `eeacecfbeb26884c6e89e47908fcd3b9936f0fbb`. The targeted regression passed 70 tests. It covers managed identity and address conflicts, remote controller discovery, preserved legacy keys, 52 interface observations representing 24 physical ports and 5 logical interfaces, and FortiSwitch collection scope. Forwarding, scoped views, security, monitoring and release acceptance are in progress.

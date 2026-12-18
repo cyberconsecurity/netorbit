@@ -7,8 +7,7 @@ import ipaddress
 import re
 
 from .const import STATUS_ONLINE, STATUS_RECENT, STATUS_STALE
-
-_MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+from .snmp import parse_mac
 
 # Keyword -> icon. First match wins, checked against the lowercased name.
 _ICON_HINTS: list[tuple[tuple[str, ...], str]] = [
@@ -34,15 +33,8 @@ _ICON_HINTS: list[tuple[tuple[str, ...], str]] = [
 
 def normalize_mac(mac: str | None) -> str | None:
     """Return a lowercase colon separated MAC, or None if it is not a MAC."""
-    if not isinstance(mac, str) or not mac:
-        return None
-    raw = re.sub(r"[^0-9a-fA-F]", "", mac).lower()
-    if len(raw) != 12:
-        return None
-    out = ":".join(raw[i : i + 2] for i in range(0, 12, 2))
-    if out in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
-        return None
-    return out if _MAC_RE.match(out) else None
+    parsed = parse_mac(mac)
+    return parsed if parsed not in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff") else None
 
 
 def is_random_mac(mac: str | None) -> bool:

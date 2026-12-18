@@ -109,6 +109,12 @@ def reconcile_identities(
             (observed or {}).get("freshness", "current"), classification, target, None, {"layer": "identity", **context},
         )
 
+    verified_names = defaultdict(set)
+    for key, node in nodes.items():
+        for name in node.get("verified_names") or ():
+            if name:
+                verified_names[identity(name)].add(key)
+
     for key, target in redirects.items():
         record(key, target, "confirmed", basis="unique MAC address", label=nodes.get(key, {}).get("label"))
 
@@ -157,13 +163,6 @@ def reconcile_identities(
         record(address, None, "conflicting", ip=address, candidates=sorted(owners | peers)[:8],
                reason="several_devices_use_this_address")
 
-    # Operator-verified aliases are scoped to the inventory entry that declares them.
-    verified_names = defaultdict(set)
-    for key, node in nodes.items():
-        for name in node.get("verified_names") or ():
-            if name:
-                verified_names[identity(name)].add(preferred.get(key, key))
-
     controller: dict[str, list[dict]] = defaultdict(list)
     for row in evidence:
         if row["relationship_type"] != "unifi_device":
@@ -186,7 +185,19 @@ def reconcile_identities(
             for candidate in by_ip.get(identity(report["context"]["ip"]), ())
         })
         mac_matches = canonical(by_mac.get(mac, ())) if current else set()
-        named = by_name.get((context.get("controller_name") or "").casefold(), set())
+        name = identity(context.get("controller_name") or "")
+        named = by_name.get(name, set())
+        verified = canonical(verified_names.get(identity(key), set()) | verified_names.get(name, set()))
+        if current and verified:
+            supported = verified | mac_matches | matches
+            if len(supported) == 1:
+                owners[mac] = next(iter(supported))
+                record(key, owners[mac], "confirmed", row, basis="operator-verified alias", label=label, ip=address, mac=mac)
+            else:
+                owners[mac] = key
+                record(key, None, "conflicting", row, label=label, ip=address, mac=mac,
+                       candidates=sorted(supported)[:8], reason="verified_alias_conflict")
+            continue
         if len(mac_matches) == 1 and (not matches or matches <= mac_matches):
             peer = next(iter(mac_matches))
             record(key, peer, "confirmed", row, basis="controller hardware address", label=label, ip=address, mac=mac)
@@ -207,8 +218,9 @@ def reconcile_identities(
                 owners[mac] = peer
         else:
             candidates = sorted(matches | named)[:8]
-            record(key, None, "unknown", row, label=label, ip=address, mac=mac, candidates=candidates,
-                   reason="several_devices_use_this_address" if matches else "same_name_only" if named else "not_on_the_map")
+            if candidates:
+                record(key, None, "unknown", row, label=label, ip=address, mac=mac, candidates=candidates,
+                       reason="several_devices_use_this_address" if matches else "same_name_only")
             owners[mac] = key
     bssid_claims = defaultdict(set)
     for mac, owner in owners.items():
@@ -264,6 +276,12 @@ def reconcile_identities(
             record(peer, None, "conflicting", best, reason="neighbor_identity_conflict", **fields)
         else:
             record(peer, None, "unknown", best, reason="same_name_only" if candidates else "neighbor_not_on_the_map", **fields)
+    for mac, keys in by_mac.items():
+        peers = canonical(keys)
+        if len(peers) == 1 and mac not in nodes:
+            target = next(iter(peers))
+            if parse_mac(target) == mac:
+                record(mac, target, "confirmed", basis="canonical MAC spelling")
     for name, targets in verified_names.items():
         peers = canonical(by_name.get(name, ())) | targets
         if len(peers) == 1:

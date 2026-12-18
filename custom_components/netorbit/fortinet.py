@@ -148,7 +148,7 @@ def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str,
         if not isinstance(port, dict) or not (name := _text(port.get("port-name"))):
             return None
         out.append({
-            "name": name, "serial": serial, "vdom": vdom, "interface_type": _text(port.get("type")),
+            "name": name, "serial": serial, "collection_vdom": vdom, "interface_type": _text(port.get("type")),
             "admin_status": _text(port.get("status")), "native_vlan": _text(port.get("vlan")),
             "allowed_vlans": _names(port.get("allowed-vlans")), "untagged_vlans": _names(port.get("untagged-vlans")),
             "allowed_vlans_all": port.get("allowed-vlans-all") == "enable",
