@@ -164,4 +164,8 @@ Package contents match the source commit and passed redacted secret scanning. Ch
 
 ## Network Atlas 2026.12.0rc9
 
-Development starts at `113e7ff74cd873321097b44a22ed28e6d3b8166c`. The implementation covers shared identity, direction-preserving candidate paths, Security and collection coverage, and independent capture and Corelight observations. Isolated browser and release validation are in progress. The accepted RC8 Corelight package is the Zabbix package for this candidate.
+The package source is `54d57466a980a4d5fb81d57baad98f036ab56f91`, based on accepted RC8 `113e7ff74cd873321097b44a22ed28e6d3b8166c`. RC9 reconciles infrastructure identities, traces direction-preserving forwarding candidates and FortiGate interface policy matches, and displays observed communications and bounded UTMStack collection coverage. TAP and Corelight show mapped ingress, processing and receiver evidence separately.
+
+Validation passed with 431 Python tests and 7 skips, 75 frontend tests, and 39 Corelight tests with 3 subtests. Chromium and WebKit passed all eight views on isolated Home Assistant 2026.12.2 and the dense synthetic browser suite. RC8 → RC9 → RC8 → RC9 preserved 10 entity registry IDs, the options, saved dashboard, manual placement, private trust and 48 recorder samples and 19 Atlas change records. Redacted secret scans found no leaks, and the integration ZIP and TAR match the source tree. The included Corelight archive is byte-identical to the accepted RC8 archive.
+
+Packages, hashes, installation and rollback instructions, and sanitized results are staged privately at `/tmp/netorbit-rc9-lab/release/`. The managed workspace denies writes to the permanent `../local/releases/` directory. Production acceptance remains open for the installed device identities and VDOMs, traffic paths and firewall decisions, UTMStack pagination and event semantics, TAP and receiver coverage, and Corelight cadence and resource usage.
