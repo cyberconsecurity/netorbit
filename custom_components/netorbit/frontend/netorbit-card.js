@@ -2482,7 +2482,7 @@ function netorbitEvidenceSvg(graph, view) {
     .concat(graph.edges.some((e) => e.down) ? ['<span><i class="link-down"></i>Capture link down</span>'] : []).join("");
   const center = boxes.get(graph.nodes.find((node) => node.key === "hub:gateway") || graph.nodes[0]) || { x: 0, y: 0, w: 0, h: 0 };
   const home = view === "physical" || view === "performance" ? [center.x + center.w / 2, center.y + center.h / 2] : [0, 0];
-  return `<div class="atlas-key">${legend}<span class="atlas-zoom-tools"><button type="button" data-atlas-zoom="out" aria-label="Zoom out">−</button><button type="button" class="atlas-fit" aria-pressed="false">Fit diagram</button><button type="button" class="atlas-fit-selection" disabled>Fit selection</button><button type="button" data-atlas-zoom="actual">Actual size</button><button type="button" data-atlas-zoom="in" aria-label="Zoom in">+</button></span></div>
+  return `<div class="atlas-key">${legend}<span class="atlas-zoom-tools"><button type="button" data-atlas-zoom="out" aria-label="Zoom out">−</button><button type="button" class="atlas-fit" aria-pressed="false">Fit diagram</button><button type="button" class="atlas-fit-selection" disabled>Fit selection</button><button type="button" data-atlas-zoom="in" aria-label="Zoom in">+</button></span></div>
     ${graph.truncated ? '<div class="atlas-meta">Graph display limit reached. Search to narrow the graph.</div>' : ""}
     <div class="atlas-graph-scroll" tabindex="0" aria-label="Scrollable topology diagram"><svg data-view="${view}"
       width="${canvasWidth}" height="${canvasHeight}" style="--atlas-width:${canvasWidth}px;--atlas-height:${canvasHeight}px" data-center-x="${home[0] - startX}" data-center-y="${home[1] - startY}" viewBox="${startX} ${startY} ${canvasWidth} ${canvasHeight}" role="group" aria-label="${NO_ATLAS_VIEWS[view]} topology">
@@ -4835,8 +4835,7 @@ class NetOrbitCard extends HTMLElement {
         this._atlasScales[view] = this._atlasFitted ? 1 : "fit";
         this._setAtlasFit(graph, true);
       } else if (zoom) {
-        this._atlasScales[view] = zoom.dataset.atlasZoom === "actual" ? 1
-          : Math.max(0.5, Math.min(2.5, this._atlasScale * (zoom.dataset.atlasZoom === "in" ? 1.25 : 0.8)));
+        this._atlasScales[view] = Math.max(0.5, Math.min(2.5, this._atlasScale * (zoom.dataset.atlasZoom === "in" ? 1.25 : 0.8)));
         this._setAtlasFit(graph, false);
       } else select(event);
     });

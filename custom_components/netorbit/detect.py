@@ -124,7 +124,8 @@ def classify(ev: Evidence) -> Verdict:
         host_kind = _kind_from_text(name_text)
     if host_kind:
         # "ap-3", "eap2" or "deco-office" are strong hints. "switch" is weak: people name light switches that way.
-        weak = host_kind == HUB_SWITCH and not (network_vendor or _SWITCH_MODEL_RE.search(name_text.lower()))
+        weak = host_kind == HUB_SWITCH and not (network_vendor or _SWITCH_MODEL_RE.search(name_text.lower())
+                                               or re.match(r"^switch-\d+(?:[.-]|$)", name_text.lower()))
         if not weak or kind is not None:
             score += 1 if weak else 2
             reasons.append(f"its name looks like a{'n' if host_kind == HUB_AP else ''} {host_kind.replace('_', ' ')}")

@@ -460,6 +460,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """True once a full sweep has finished on this install. Saved, so it survives restarts."""
         return self._initialized
 
+    @property
+    def last_scan(self) -> str | None:
+        return self._last_sweep.isoformat() if self._last_sweep else None
+
     @callback
     def async_add_scan_listener(self, update: Callable[[], None]) -> Callable[[], None]:
         """Call update when the scan progress changes. Returns a function that stops it."""
@@ -1708,7 +1712,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
         return NetOrbitData(
             nodes=nodes, new_devices=new_devices, suggested_hubs=suggestions, sources=sorted(sources),
-            last_scan=self._last_sweep.isoformat() if self._last_sweep else None,
+            last_scan=self.last_scan,
             topology_changes=self._atlas.changes[-100:],
         )
 

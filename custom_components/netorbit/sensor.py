@@ -191,7 +191,7 @@ class NetOrbitSummarySensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity
             "suggested_hubs": data.suggested_hubs if data else [],
             "sources": data.sources if data else [],
             "group_by_type": opts.get("group_by_type", True),
-            "last_scan": data.last_scan if data else None,
+            "last_scan": self.coordinator.last_scan,
             "topology_changes": data.topology_changes if data else [],
             "scanning": scan["scanning"],
             "scan_phase": scan["phase"],
