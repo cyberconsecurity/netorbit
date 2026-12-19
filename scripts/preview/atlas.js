@@ -118,6 +118,7 @@
     monitored(access[1], "6", "Workshop switch", { mapping_basis: "manual" });
     [[fw, "1", 31], [core, "2", 12]].forEach(([key, id, cpu], i) => { metric(key, id, 100 + i, "CPU utilization", "system.cpu.util", cpu, "%", null, { history: Array.from({ length: 12 }, (_, j) => [Date.now() / 1000 - 3600 + j * 300, cpu + 6 * Math.sin(j)]) }); metric(key, id, 110 + i, "Uptime", "system.uptime", 861000, "uptime"); });
     metric(core, "2", 120, "Port 4 incoming traffic", "net.if.in[ifHCInOctets.4]", 910e6, "bps", "Port 4", { utilization_pct: 91 });
+    metric(core, "2", 125, "Port 4 outgoing traffic", "net.if.out[ifHCOutOctets.4]", 0, "bps", "Port 4");
     metric(core, "2", 121, "Port 4 incoming errors", "net.if.in.errors[ifInErrors.4]", 12.4, "pps", "Port 4");
     metric(core, "2", 122, "Port 4 outgoing discards", "net.if.out.discards[ifOutDiscards.4]", 3.1, "pps", "Port 4");
     metric(core, "2", 123, "vlan77 incoming traffic", "net.if.in[ifHCInOctets.77]", 1e6, "bps", null, { interface_resolution: "unresolved", reported_interface: "ifHCInOctets.77", interface_label: "vlan77" });

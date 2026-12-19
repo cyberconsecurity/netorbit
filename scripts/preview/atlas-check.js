@@ -127,6 +127,20 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   const asked = await page.evaluate(() => window.calls[window.calls.length - 1]);
   assert.strictEqual(asked[1], "metric_history");
   assert.strictEqual(asked[2].hours, 24);
+  await page.evaluate(() => {
+    window.replies.metric_history = () => ({
+      status: "success", points: [[1790000000, 0], [1790000060, 0]], samples: 2, averaged: false,
+      summary: { latest: 0, minimum: 0, average: 0, maximum: 0 },
+    });
+  });
+  await inspect.getByRole("button", { name: "Combined RX/TX" }).first().click();
+  const combined = inspect.locator(".atlas-history").filter({ hasText: "Receive and transmit history" });
+  await combined.locator(".atlas-series.tx").waitFor({ state: "attached" });
+  assert.match(await combined.locator(".atlas-series.tx").getAttribute("d"), /^M\d+,127\b/);
+  await combined.getByRole("button", { name: "Dismiss history chart" }).click();
+  assert.strictEqual(await combined.count(), 0);
+  await inspect.getByRole("button", { name: "RX errors history" }).first().click();
+  await inspect.locator(".atlas-history").filter({ hasText: "Port 4 incoming errors" }).locator(".atlas-series").waitFor({ state: "attached" });
   await panels.locator("[data-map-host]").nth(1).selectOption("hub:core");
   await panels.locator("[data-map-save]").nth(1).click();
   const saved = await page.evaluate(() => window.calls[window.calls.length - 1]);
