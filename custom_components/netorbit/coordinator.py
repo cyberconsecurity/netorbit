@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -134,10 +134,12 @@ from .fortinet import (
     LLDP_PATH,
     LOGICAL_READS,
     STATUS_PATH,
+    SwitchCounterSample,
     fortigate_arp_rows,
     fortigate_interface_metrics,
     fortigate_interface_name,
     fortigate_port_index,
+    fortiswitch_interface_id,
     fortiswitch_mac_rows,
     logical_read_path,
     parse_fortigate_logical,
@@ -333,6 +335,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._last_utmstack_poll: float | None = None
         self._history_slot = asyncio.Semaphore(2)
         self._forti: dict[str, Any] = {}  # serial -> FortiSwitch, from the FortiGate's API
+        self._forti_counters: dict[str, SwitchCounterSample] = {}
         self._forti_hubs: dict[str, str] = {}  # serial -> hub id
         self._forti_warned = False
         self._fgt_ports: dict[int, dict[str, Any]] = {}  # the FortiGate's own physical ports
@@ -793,6 +796,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._forti, self._forti_hubs = {}, {}
         self._fgt_ports, self._fgt_neighbors, self._fgt_arp = {}, [], {}
         self._forti_reads.clear()
+        self._forti_counters.clear()
         self._forti_logical_reads.clear()
         self._fgt_arp_path = None
 
@@ -981,6 +985,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             for ip, mac, interface in fortigate_arp_rows(payloads[ARP_PATHS[0]])
         }
         self._forti = parse_fortiswitches(payloads[STATUS_PATH], payloads[DEVICES_PATH])
+        if reads[STATUS_PATH] is None:
+            for sample in self._forti_counters.values():
+                sample.active = False
+                sample.rates.clear()
+                sample.transitions.clear()
+                sample.interval = None
+        else:
+            self._forti_counters = {
+                key: SwitchCounterSample.update(self._forti_counters.get(key), info, now, switch.connected)
+                for switch in self._forti.values()
+                for name, info in switch.interfaces.items()
+                for key in (fortiswitch_interface_id(switch.serial, name),)
+            }
         self._sync_forti_hubs()
         for serial, hub_id in self._forti_hubs.items():
             sw = self._forti.get(serial)
@@ -1817,6 +1834,16 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         orphaned = {}
         if self._forti_reads and set(serials.values()) - self._forti.keys():
             orphaned = fortiswitch_mac_rows(self._forti_reads[DEVICES_PATH].data)
+        switch_config = defaultdict(list)
+        fortilink_config = []
+        for (source, _), snapshot in self._forti_logical_reads.items():
+            if snapshot.status.status != "success":
+                continue
+            for row in snapshot.data or ():
+                if source == "fortiswitch_port_config":
+                    switch_config[row["serial"].casefold(), row["name"].casefold()].append(row)
+                elif source == "fortigate_interface_config" and row["fortilink"]:
+                    fortilink_config.append(row)
         for hub in self.opts[CONF_HUBS]:
             hub_id = hub["id"]
             node = nodes[f"hub:{hub_id}"]
@@ -1972,12 +1999,79 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 collections["fortiswitch_status"] = self._forti_reads[STATUS_PATH].status
                 collections["fortiswitch_detected_device"] = self._forti_reads[DEVICES_PATH].status
                 sw = self._forti.get(serial)
-                for port, info in (sw.ports.items() if sw else ()):
-                    if info.get("counters"):
-                        record(
-                            "fortiswitch_status", "interface_counters", info["name"], port,
-                            classification="confirmed", layer="performance", **info["counters"],
-                        )
+                status = collections["fortiswitch_status"]
+                freshness = "current" if status.status == "success" else "stale"
+                inventory = list(node.interfaces or ())
+                positions: dict[str, list[int]] = {}
+                for i, row in enumerate(inventory):
+                    if row["name"]:
+                        positions.setdefault(row["name"].casefold(), []).append(i)
+                if sw and sw.ip:
+                    record("fortiswitch_status", "management_address", None, None,
+                           classification="confirmed", ip=sw.ip)
+                root_switch = sw
+                while root_switch and root_switch.parent:
+                    root_switch = self._forti.get(root_switch.parent)
+                fortilink_peers = {row["remote_interface"] for row in root_switch.adjacencies
+                                   if row["protocol"] == "fortilink" and row["remote_interface"]} if root_switch else set()
+                fortilink = {(row["name"], row["vdom"]) for row in fortilink_config
+                             if fortilink_peers.intersection((row["name"], *row["members"]))}
+                parent_interface, vdom = next(iter(fortilink)) if len(fortilink) == 1 else (None, None)
+                for info in (sw.interfaces.values() if sw else ()):
+                    name, port = info["name"], info["port"]
+                    canonical_id = fortiswitch_interface_id(serial, name)
+                    found = positions.get(name.casefold(), [])
+                    configured = switch_config[serial.casefold(), name.casefold()]
+                    if vdom is not None:
+                        configured = [row for row in configured if row["collection_vdom"] == vdom]
+                    config = configured[0] if len(configured) == 1 else {}
+                    context = {
+                        "interface_id": canonical_id, "interface_kind": info["interface_kind"],
+                        "fortilink_parent": (by_serial.get(sw.parent.casefold()) if sw.parent else fortigate_key)
+                        if root_switch and any(row["protocol"] == "fortilink" for row in root_switch.adjacencies) else None,
+                        "fortilink_interface": parent_interface, "vdom": vdom,
+                        "admin_status": config.get("admin_status") or info["admin_status"],
+                        "operational_up": info["operational_up"],
+                        "configured_speed": config.get("configured_speed") or info["configured_speed"],
+                        "negotiated_speed_mbps": info["negotiated_speed_mbps"],
+                    }
+                    physical = {"physical": True, "logical": False}.get(info["interface_kind"])
+                    if len(found) <= 1:
+                        prior = inventory[found[0]] if found else {}
+                        observed = {"id": f"if-name:{name}", "name": name, "up": info["operational_up"],
+                                    "speed_mbps": info["negotiated_speed_mbps"], "source": "fortiswitch_status",
+                                    "observed_at": status.last_success_at, "freshness": freshness}
+                        if prior.get("freshness") == "current" and freshness == "stale":
+                            observed = prior
+                        interface = {**prior, **observed, **context, "id": prior.get("id") or observed["id"],
+                                     "physical": physical, "legacy_ports": [port] if port is not None else []}
+                        if prior.get("traffic"):
+                            interface["traffic"] = {**prior["traffic"], **{key: prior[key] for key in (
+                                "source", "observed_at", "freshness",
+                            )}}
+                        if found:
+                            inventory[found[0]] = interface
+                        else:
+                            inventory.append(interface)
+                    sample = self._forti_counters.get(canonical_id)
+                    if sample is None or not (sample.counters or not sw.connected or info["operational_up"] is False):
+                        continue
+                    observed_at = max(sample.counter_times.values(), default=None)
+                    performance = {
+                        **sample.counters, **context, "layer": "performance", "category": "performance",
+                        "physical": physical, "switch_connected": sw.connected,
+                        "counter_scope": {"physical": "physical_port", "logical": "logical_interface"}.get(info["interface_kind"], "unknown"),
+                        "counters": {key: str(value) for key, value in sample.counters.items()},
+                        "counter_observed_at": sample.counter_times, "counter_interval_seconds": sample.interval,
+                        "counter_rates": sample.rates, "counter_transitions": sample.transitions,
+                    }
+                    current = freshness == "current" and observed_at == sample.observed_at
+                    rows.append(RelationshipEvidence(
+                        node.key, name, port, "interface_counters", "fortiswitch_status", observed_at,
+                        "current" if current else "stale", "confirmed", context=performance,
+                    ))
+                if inventory:
+                    node.interfaces = inventory
                 for adj in sw.adjacencies if sw else ():
                     peer = adj["peer"]
                     endpoint = fortigate_key if adj["protocol"] == "fortilink" else by_serial.get(peer.casefold(), peer) if peer else None

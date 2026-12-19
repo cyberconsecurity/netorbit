@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.0rc11
+
+- Publish reported FortiSwitch management addresses and canonical interfaces. Show correlated Zabbix traffic, utilization, speed, errors and discards by direction and sample freshness on ports and physical links. Keep aggregate readings with their logical interface.
+- Distinguish negotiated link state and speed from configuration. Publish exact FortiSwitch totals and directional interval rates with source, freshness and continuity. Keep internal-interface activity in Performance.
+- Keep tagged subscription and signature health separate from detections, and show planned replacement without suppressing an open problem.
+
 ## 2026.12.0rc10
 
 - Share resolved device and interface endpoints between Atlas graphs and candidate paths. Keep original observations, device aliases, switch collection scope and interface conflicts available.

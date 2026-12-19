@@ -17,6 +17,7 @@ from ipaddress import ip_address, ip_interface, ip_network
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -58,6 +59,7 @@ class FortiSwitch:
     uplink: int | None = None  # the port leading towards the FortiGate
     down: dict[int, str] = field(default_factory=dict)  # port -> serial of a switch below it on that port
     ports: dict[int, dict[str, Any]] = field(default_factory=dict)  # port -> {"name", "speed", "up"}
+    interfaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     table: dict[str, int] = field(default_factory=dict)  # mac -> edge port
     adjacencies: list[dict[str, Any]] = field(default_factory=list)
     learned: list[dict[str, Any]] = field(default_factory=list)
@@ -149,7 +151,8 @@ def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str,
             return None
         out.append({
             "name": name, "serial": serial, "collection_vdom": vdom, "interface_type": _text(port.get("type")),
-            "admin_status": _text(port.get("status")), "native_vlan": _text(port.get("vlan")),
+            "admin_status": _text(port.get("status")), "configured_speed": _speed_setting(port.get("speed")),
+            "native_vlan": _text(port.get("vlan")),
             "allowed_vlans": _names(port.get("allowed-vlans")), "untagged_vlans": _names(port.get("untagged-vlans")),
             "allowed_vlans_all": port.get("allowed-vlans-all") == "enable",
             "members": _names(port.get("members")), "isl_trunk": _text(port.get("isl-local-trunk-name")),
@@ -278,12 +281,25 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
                         "peer": _text(port.get(f"{prefix}_peer_device_name")),
                         "remote_interface": _text(port.get(f"{prefix}_peer_port_name")),
                     })
-            if n is None:
+            if not local:
                 continue
-            up = str(port.get("status") or "").lower() == "up"
+            kind = _interface_kind(local, port.get("type"))
+            state = _text(port.get("status"))
+            up = {"up": True, "down": False}.get(state.casefold() if state else "")
             speed = port.get("speed")
-            fs.ports[n] = {"name": port.get("interface"), "speed": speed if up and isinstance(speed, int) and speed > 0 else None, "up": up}
-            counters = _interface_counters(port)
+            speed = speed if fs.connected and up and type(speed) is int and speed > 0 else None
+            counters = _switch_counters(port)
+            fs.interfaces[local.casefold()] = {
+                "name": local, "interface_kind": kind, "port": n if kind == "physical" else None,
+                "operational_up": up if fs.connected else None, "negotiated_speed_mbps": speed,
+                "admin_status": _text(port.get("admin_status")),
+                "configured_speed": _speed_setting(port.get("configured_speed")),
+                "counter_discontinuity": _nonnegative(port.get("counter_discontinuity")),
+                "counters": counters,
+            }
+            if n is None or kind != "physical":
+                continue
+            fs.ports[n] = {"name": local, "speed": speed, "up": bool(up and fs.connected)}
             if counters:
                 fs.ports[n]["counters"] = counters
             if port.get("fortilink_port"):
@@ -430,6 +446,97 @@ def _interface_counters(row: dict[str, Any]) -> dict[str, int]:
         for key in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets", "rx_errors", "tx_errors", "rx_dropped", "tx_dropped")
         if (value := _nonnegative(row.get(key))) is not None
     }
+
+
+def fortiswitch_interface_id(serial: str, name: str) -> str:
+    return f"fortiswitch:{serial.casefold()}:{name.casefold()}"
+
+
+def _interface_kind(name: str, reported_type: Any) -> str:
+    kind = str(reported_type or "").casefold()
+    if re.fullmatch(r"(?:internal|cpu)(?:[-_.]?\d+)?", name, re.I) or kind in {
+        "internal", "logical", "trunk", "aggregate", "vlan", "virtual", "bridge", "loopback",
+    }:
+        return "logical"
+    if port_number(name) is not None or kind in {"physical", "ethernet"}:
+        return "physical"
+    return "unknown"
+
+
+def _speed_setting(value: Any) -> str | int | None:
+    if type(value) is int and value > 0:
+        return value
+    return _text(value)
+
+
+_SWITCH_COUNTERS = tuple(
+    f"{direction}_{metric}"
+    for direction in ("rx", "tx")
+    for metric in ("bytes", "packets", "errors", "discards", "dropped", "oversize", "jabbers")
+)
+_COUNTER_MODULUS = 1 << 64
+
+
+def _switch_counters(row: dict[str, Any]) -> dict[str, int]:
+    counters = {}
+    for key in _SWITCH_COUNTERS:
+        raw = row.get(key)
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,20}", raw):
+            raw = int(raw)
+        if type(raw) is int and 0 <= raw < _COUNTER_MODULUS:
+            counters[key] = raw
+    return counters
+
+
+@dataclass
+class SwitchCounterSample:
+    observed_at: str
+    counters: dict[str, int]
+    counter_times: dict[str, str]
+    active: bool
+    discontinuity: int | None
+    interval: float | None = None
+    rates: dict[str, float] = field(default_factory=dict)
+    transitions: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def update(cls, prior: SwitchCounterSample | None, info: dict, observed_at: str,
+               connected: bool) -> SwitchCounterSample:
+        counters = info["counters"] if connected else {}
+        active = connected and (info["operational_up"] is True or (
+            info["operational_up"] is None and info["interface_kind"] == "logical"
+        ))
+        marker = info["counter_discontinuity"]
+        sample = cls(observed_at, dict(counters), dict.fromkeys(counters, observed_at), active, marker)
+        if prior is None:
+            return sample
+        if not active:
+            sample.counters = {**prior.counters, **sample.counters}
+            sample.counter_times = {**prior.counter_times, **sample.counter_times}
+        if not (active and prior.active):
+            return sample
+        seconds = (datetime.fromisoformat(observed_at) - datetime.fromisoformat(prior.observed_at)).total_seconds()
+        if seconds <= 0:
+            return sample
+        sample.interval = seconds
+        for key in counters.keys() & prior.counters.keys():
+            if prior.counter_times[key] != prior.observed_at:
+                continue
+            before, after = prior.counters[key], counters[key]
+            if marker != prior.discontinuity:
+                sample.transitions[key] = "discontinuity"
+                continue
+            delta = after - before
+            if delta < 0:
+                # A known continuous epoch and readings near the 64-bit boundary
+                # distinguish a wrap from a reset. Unmarked decreases start a new baseline.
+                if marker is None or before < _COUNTER_MODULUS - (1 << 32) or after >= 1 << 32:
+                    sample.transitions[key] = "reset"
+                    continue
+                delta += _COUNTER_MODULUS
+                sample.transitions[key] = "rollover"
+            sample.rates[key] = delta * (8 if key.endswith("_bytes") else 1) / seconds
+        return sample
 
 
 def fortigate_interface_metrics(payload: Any) -> dict[str, dict[str, Any]]:

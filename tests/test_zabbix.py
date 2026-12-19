@@ -201,3 +201,19 @@ async def test_hourly_item_remains_fresh_and_absent_values_keep_their_state():
     assert metrics["72"].context["sample_state"] == "not_yet_collected" and metrics["72"].context["value"] is None
     assert metrics["73"].freshness == "stale"
     assert metrics["74"].context["sample_state"] == "unsupported" and metrics["74"].context["value"] is None
+
+
+def test_maintenance_problem_classification_preserves_open_state():
+    from custom_components.netorbit.zabbix import _problem
+
+    tag = lambda key, value: {"tag": key, "value": value}
+    problem = {"eventid": "123", "objectid": "456", "severity": "4", "suppressed": "0",
+               "tags": [tag("scope", "ips"), tag("disposition", "planned_replacement")]}
+    for title in ("FortiGuard security subscription expired", "IPS signature database is stale"):
+        row = _problem({**problem, "name": title})
+        assert row["category"] == "security_control" and "detection" not in row
+        assert row["administrative_disposition"] == "planned_replacement"
+        assert not row["suppressed"] and not row["acknowledged"]
+    performance = _problem({**problem, "name": "Ingress discards",
+                            "tags": [tag("scope", "performance")]})
+    assert performance["category"] == "performance" and "detection" not in performance

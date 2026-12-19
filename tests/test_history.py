@@ -95,3 +95,27 @@ def test_retained_rc9_switch_scope_and_identity_are_safe_during_failed_upgrade_p
     assert row["freshness"] == "stale" and row["context"]["collection_vdom"] == "root" and "vdom" not in row["context"]
     assert saved["nodes"][HUB]["evidence"][0]["context"]["vdom"] == "root"
     assert saved["changes"][0] in restored.changes
+
+
+def test_disconnected_fortiswitch_retains_counter_totals_across_restart():
+    stamp = NOW.isoformat()
+    def snapshot(operational, totals, at):
+        row = {"source": "fortiswitch_status", "local_device": HUB, "local_interface": "port1",
+               "relationship_type": "interface_counters", "observed_at": at,
+               "freshness": "current" if at else "stale", "context": {
+                   "interface_id": "fortiswitch:fixture:port1", "operational_up": operational,
+                   "counters": totals, "counter_observed_at": dict.fromkeys(totals, at),
+               }}
+        state = _state(rows=[row])
+        state[HUB]["collections"]["fortiswitch_status"] = state[HUB]["collections"].pop("snmp_lldp")
+        return state
+
+    history = AtlasHistory()
+    scope = {"fortinet": "fixture"}
+    history.reconcile(snapshot(True, {"rx_packets": "18446744073709551614"}, stamp), scope, NOW, 30, HUB)
+    restored = AtlasHistory.load(history.payload())
+    result = restored.reconcile(snapshot(False, {}, None), scope, NOW + timedelta(minutes=1), 30, HUB)
+    row = result[HUB]["evidence"][0]
+    assert row["context"]["counters"] == {"rx_packets": "18446744073709551614"}
+    assert row["context"]["counter_observed_at"] == {"rx_packets": stamp}
+    assert row["observed_at"] == stamp and row["freshness"] == "stale"

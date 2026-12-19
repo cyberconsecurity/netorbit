@@ -84,6 +84,28 @@ def _row_id(row: dict) -> str:
     )
 
 
+def _retain_disconnected_counters(evidence: list[dict], stored: list[dict], oldest: datetime) -> None:
+    previous = {row["context"].get("interface_id"): row["context"] for row in stored
+                if row.get("relationship_type") == "interface_counters"}
+    for row in evidence:
+        context = row["context"]
+        if (row.get("relationship_type") != "interface_counters" or row.get("source") != "fortiswitch_status"
+                or not context.get("interface_id")
+                or (context.get("switch_connected") is not False and context.get("operational_up") is not False)):
+            continue
+        prior = previous.get(context["interface_id"], {})
+        times = context["counter_observed_at"]
+        retained = {key: value for key, value in prior.get("counters", {}).items()
+                    if key not in times and _valid_stamp(prior["counter_observed_at"].get(key), oldest)}
+        if retained:
+            row["context"] = {
+                **context, **{key: int(value) for key, value in retained.items()},
+                "counters": {**retained, **context["counters"]},
+                "counter_observed_at": {**{key: prior["counter_observed_at"][key] for key in retained}, **times},
+            }
+            row["observed_at"] = row["observed_at"] or max(row["context"]["counter_observed_at"].values())
+
+
 def _related(row: dict) -> dict:
     context = row.get("context") or {}
     return {
@@ -175,6 +197,8 @@ class AtlasHistory:
                 for row in stored.get("evidence") or ():
                     if source := row.get("source"):
                         staged[source].append(row)
+                if "fortinet" in applicable:
+                    _retain_disconnected_counters(evidence, staged["fortiswitch_status"], oldest)
                 ids = {_row_id(row) for row in evidence}
                 fallback_sources = {source: old_shared[source] for source in staged if source in old_shared and _family(source) != "snmp"}
                 for source, old_status in {**fallback_sources, **old_collections}.items():
@@ -186,7 +210,14 @@ class AtlasHistory:
                     if source not in collections and source not in shared_sources:
                         collections[source] = {**old_status, "status": "stale"}
                     if source == "snmp_interfaces" and interfaces is None:
-                        interfaces = [{**iface, "freshness": "stale"} for iface in stored.get("interfaces") or ()]
+                        interfaces = [{**iface, "freshness": "stale"} for iface in stored.get("interfaces") or ()
+                                      if iface.get("source", source) == source]
+                    if source == "fortiswitch_status":
+                        names = {str(iface.get("name")).casefold() for iface in interfaces or ()}
+                        retained = [{**iface, "freshness": "stale"} for iface in stored.get("interfaces") or ()
+                                    if iface.get("source") == source and str(iface.get("name")).casefold() not in names]
+                        if retained:
+                            interfaces = [*(interfaces or ()), *retained]
                     for row in staged[source]:
                         if _row_id(row) not in ids and (
                             row.get("observed_at") is None or _valid_stamp(row["observed_at"], oldest)

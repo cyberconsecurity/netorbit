@@ -72,7 +72,8 @@ class RelationshipEvidence:
 def collection_scope(row: dict) -> dict:
     """Interpret the FortiSwitch request scope in retained RC8 and RC9 evidence."""
     context = row.get("context") or {}
-    if "vdom" not in context or not (row.get("source") or "").startswith("fortiswitch_"):
+    if (row.get("relationship_type") != "interface_configuration" or "vdom" not in context
+            or not (row.get("source") or "").startswith("fortiswitch_")):
         return row
     context = dict(context)
     domain = context.pop("vdom")

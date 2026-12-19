@@ -2,7 +2,7 @@
  * Draws a live radial map from the NetOrbit integration's sensors.
  * https://github.com/the-scott-davis/netorbit  (MIT)
  */
-const NETORBIT_VERSION = "2026.12.0rc10";
+const NETORBIT_VERSION = "2026.12.0rc11";
 
 const NO_STATUS = {
   online: { color: "#34d399", label: "Online" },
@@ -809,6 +809,7 @@ const NO_ATLAS_LABELS = {
   virtual_interface: "Configured guest interface", wireless_association: "Wireless association",
   tap_port: "TAP port", tap_forwarding: "Inline forwarding", monitor_copy: "Monitor copy",
   interface_inventory: "Reported physical interface",
+  management_address: "Reported management address",
   monitor_cabling: "Capture cabling", visibility_gap: "Visibility gap", monitoring_host: "Zabbix host",
   monitoring_problem: "Zabbix problem", monitoring_event: "Zabbix event", monitoring_map: "Zabbix map",
   monitoring_metric: "Zabbix metric", interface_counters: "Interface counters",
@@ -845,6 +846,8 @@ function noAtlasSource(source) {
   if (source.startsWith("tap:") || source === "manual_tap") return "TAP verification";
   return NO_TOPOLOGY_SOURCE[source] || source.replace(/_/g, " ");
 }
+
+const noManagementText = (row) => [row.context.ip, noAtlasSource(row.source), noSentence(row.freshness), noAge(row.observed_at)].join(" · ");
 
 function noAtlasEvidenceKey(row) {
   const c = row.context || {};
@@ -905,7 +908,7 @@ function netorbitAtlasIndex(entities, names = () => null) {
     const mac = macKey(key);
     if (mac.length === 12) noMap(macs, mac, () => new Set()).add(key);
   }
-  const rows = [], aliases = new Map(), members = new Map(), identities = [], reported = new Map(), roles = new Map(), addresses = new Map();
+  const rows = [], aliases = new Map(), members = new Map(), identities = [], reported = new Map(), roles = new Map(), addresses = new Map(), management = new Map();
   for (const state of entities) for (const row of state.attributes.relationship_evidence || []) rows.push(row);
   const suggest = (key, label, rank) => {
     if (!key || !label) return;
@@ -957,6 +960,7 @@ function netorbitAtlasIndex(entities, names = () => null) {
           source: row.source, observed_at: row.observed_at, freshness: row.freshness, up: c.up == null ? c.link_up : c.up });
         break;
       case "monitoring_host": if (!states.has(key)) suggest(key, c.name || c.technical_name, 5); break;
+      case "management_address": if (c.ip) noMap(management, key, () => []).push(row); break;
       case "physical_cabling":
         if (c.remote_declared) {
           suggest(peer, c.remote_reference || peer, 3);
@@ -1043,10 +1047,25 @@ function netorbitAtlasIndex(entities, names = () => null) {
   };
   const issue = new Map();
   for (const row of identities) if (row.freshness === "current" && !["confirmed", "inferred"].includes(row.classification)) issue.set(row.local_device, row);
-  const index = { names, states, rows, aliases, members, identities, issue, canon, state: find, label, port, role, inventory,
+  const managed = (key) => [canon(key), ...(members.get(canon(key)) || [])].flatMap((owner) => management.get(owner) || []);
+  const portKey = (device, name) => JSON.stringify([canon(device), port(device, name)]), aggregates = new Set();
+  for (const row of rows) {
+    const c = row.context || {};
+    if (row.relationship_type === "aggregate_membership" && row.remote_device != null && row.remote_interface != null) {
+      aggregates.add(portKey(row.remote_device, row.remote_interface));
+    } else if (row.relationship_type === "interface_configuration") {
+      if (/^(?:aggregate|bond|lag|trunk|802\.3ad)$/i.test(c.interface_type) || (row.source || "").startsWith("fortiswitch_port_config") && (c.members || []).length) {
+        aggregates.add(portKey(row.local_device, row.local_interface));
+      }
+      if (c.isl_trunk) aggregates.add(portKey(row.local_device, c.isl_trunk));
+    }
+  }
+  const index = { names, states, rows, aliases, members, identities, issue, canon, state: find, label, port, role, inventory, managed,
+    aggregate: (device, name) => aggregates.has(JSON.stringify([canon(device), name])),
     discovered: (key) => discovered.has(key) || discovered.has(canon(key)),
     known: (key) => !!find(key) || reported.has(key) || reported.has(canon(key)),
-    address: (key) => { const state = find(key); return (state && state.attributes.ip) || addresses.get(key) || addresses.get(canon(key)) || null; } };
+    address: (key) => { const state = find(key), ip = managed(key).find((row) => row.freshness === "current");
+      return (ip && ip.context.ip) || (state && state.attributes.ip) || addresses.get(key) || addresses.get(canon(key)) || null; } };
   NO_ATLAS_INDEX.set(entities, index);
   return index;
 }
@@ -1079,9 +1098,9 @@ function netorbitAtlasRows(entities, view, filters = {}, friendlyName = () => nu
   }
   for (const [key, state] of nodes) {
     const a = state.attributes;
-    const device = [name(key), a.hostname, a.fqdn, a.ip, a.mac, a.topology_role, key];
+    const device = [name(key), a.hostname, a.fqdn, a.ip, index.address(key), a.mac, a.topology_role, key];
     if (view === "overview" && matches(device)) {
-      rows.push({ id: key, kind: "device", title: name(key), node: key, detail: [a.fqdn || a.hostname, a.ip].filter(Boolean).join(" · "), state });
+      rows.push({ id: key, kind: "device", title: name(key), node: key, detail: [a.fqdn || a.hostname, index.address(key)].filter(Boolean).join(" · "), state });
     }
     if (view === "overview" || view === "physical" || view === "performance") {
       const interfaces = a.interfaces && a.interfaces.length ? a.interfaces : a.ports || [];
@@ -1141,7 +1160,7 @@ function noAtlasDetail(item) {
   if (item.kind === "device") return noEsc(item.state.state);
   if (item.kind === "interface") {
     const info = item.iface;
-    return info.if_index != null || info.controller_port != null ? noInterfaceDetails(info)
+    return info.id || info.if_index != null || info.controller_port != null ? noInterfaceDetails(info)
       : noEsc([info.alias, info.up === true ? "Link up" : info.up === false ? "Link down" : "", noSpeedText(info.speed)].filter(Boolean).join(" · "));
   }
   const row = item.row, c = row.context || {};
@@ -1150,6 +1169,7 @@ function noAtlasDetail(item) {
   const capture = c.capture_interface || {}, traffic = capture.traffic || {};
   const fields = [
     noSentence(row.classification), row.freshness === "stale" ? "Stale" : "", noAtlasSource(row.source),
+    row.relationship_type === "management_address" && c.ip,
     c.capture_link && `Capture link ${c.capture_link}`, c.capture_delivery && `Delivery ${c.capture_delivery}`,
     noWords(c.verification_status), c.verification_reference, noWords(c.category), c.event_value,
     noSampleState(c.sample_state), c.trigger_mapping_freshness === "unresolved" ? "Trigger host unresolved" : "",
@@ -1299,7 +1319,9 @@ function noGraphNode(index, key, extra = {}) {
   const home = index.canon(key), issue = index.issue.get(key) || index.issue.get(home), state = index.state(key);
   const virtual = String(home).startsWith("proxmox:");
   const reason = issue && (NO_IDENTITY_REASONS[issue.context.reason] || noWords(issue.context.reason));
-  return { key: home, label: index.label(key), role: index.role(key), ports: new Map(), details: reason ? [reason] : [], lines: [],
+  const details = index.managed(key).map((row) => `Management IP ${noManagementText(row)}`);
+  if (reason) details.push(reason);
+  return { key: home, label: index.label(key), role: index.role(key), ports: new Map(), details, lines: [],
     state, unresolved: !state && !virtual && !index.discovered(key), identity: issue ? noWords(issue.classification) : "", address: index.address(key),
     jump: virtual ? { view: "virtual", query: index.label(key) } : null, ...extra };
 }
@@ -1347,13 +1369,16 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
   const links = index.rows.filter((row) => row.relationship_type in NO_LINK_RANK && row.local_device
     && ((row.context || {}).layer || "physical") === "physical")
     .sort((a, b) => NO_LINK_RANK[a.relationship_type] - NO_LINK_RANK[b.relationship_type]
-      || Number(b.classification === "confirmed") - Number(a.classification === "confirmed"));
+      || Number(b.classification === "confirmed") - Number(a.classification === "confirmed")
+      || Number(b.local_interface != null && b.remote_interface != null) - Number(a.local_interface != null && a.remote_interface != null));
   for (const row of links) {
     const kind = row.relationship_type, managed = management.get(index.canon(row.local_device));
     if (managed && kind === "protocol_adjacency") continue;
     if (row.remote_device == null && kind !== "protocol_adjacency") continue;
     const from = end(row.local_device, row.local_interface);
     const to = row.remote_device == null ? null : end(row.remote_device, row.remote_interface);
+    if (kind === "protocol_adjacency" && (index.aggregate(row.local_device, from.port)
+      || to && index.aggregate(row.remote_device, to.port))) continue;
     const unknown = to || { node: noMap(nodes, `unknown:${from.node.key}:${from.port}`, () => ({ key: `unknown:${from.node.key}:${from.port}`,
       label: "Unidentified neighbor", role: "", ports: new Map(), details: ["The port reports a neighbor without an identity"], lines: [], unresolved: true })), port: null };
     if (from.node === unknown.node) continue;
@@ -1439,6 +1464,7 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
     if (node && !edges.some((edge) => edge.from === node || edge.to === node)) nodes.delete(key);
   }
   for (const node of nodes.values()) noPhysicalFacts(index, node);
+  if (view === "physical") noLinkPerformance(edges, noPerformance(index).devices);
   const graph = noFilterGraph(entities, "physical", filters, names, { view: "physical", nodes: [...nodes.values()], edges, expanded });
   return view === "performance" ? graph : noGroupLeaves(graph);
 }
@@ -1669,7 +1695,7 @@ function noPhysicalFacts(index, node) {
   if (node.chassis) return;
   const keys = [node.key].concat(index.members.get(node.key) || []);
   const reports = index.rows.filter((row) => ["unifi_device", "controller_uplink"].includes(row.relationship_type) && keys.includes(row.local_device));
-  const inventory = index.inventory(node.key).filter(noPhysicalPort);
+  const inventory = index.inventory(node.key).filter((iface) => noPhysicalPort(iface) && !index.aggregate(node.key, iface.name));
   const up = inventory.filter((i) => i.oper_status === 1 || i.up === true).length;
   const wireless = reports.find((row) => row.relationship_type === "controller_uplink" && row.context.layer === "wireless");
   const offline = reports.length && reports.filter((r) => r.relationship_type === "unifi_device").some((r) => r.context.connected === false)
@@ -2519,21 +2545,69 @@ function noPhysicalPort(iface) {
 
 const noAge = (iso) => (iso ? noRel(iso) : "time not reported");
 
+function noSetReading(port, field, value, units, evidence, utilization = null) {
+  if (!Number.isFinite(value) || value < 0) return;
+  const prior = port.readings[field], freshness = evidence.freshness || "unknown";
+  const rank = { current: 2, unknown: 1, stale: 0 };
+  const observed = evidence.observed_at, source = noAtlasSource(evidence.source);
+  if (prior) {
+    const freshnessOrder = rank[freshness] - rank[prior.freshness];
+    const sourceOrder = field === "speed" ? 0 : Number(source === "Zabbix") - Number(prior.source === "Zabbix");
+    if ((freshnessOrder || sourceOrder || String(observed || "").localeCompare(String(prior.observed || ""))) <= 0) return;
+  }
+  port.readings[field] = { value, units, observed, freshness, source,
+    utilization: freshness === "current" && Number.isFinite(utilization) ? utilization : null };
+}
+
+function noZabbixPortReading(port, row) {
+  const c = row.context, directional = /^net\.if\.(in|out)(?:\.(errors|discards|dropped))?$/.exec(c.metric);
+  if (c.supported === false) return;
+  if (c.metric === "net.if.speed" && c.units === "bps" && c.value > 0) {
+    noSetReading(port, "speed", c.value / 1e6, "Mbps", row);
+  } else if (directional) {
+    const side = directional[1] === "in" ? "rx" : "tx";
+    const parameter = /,(errors|discards|dropped)\]$/.exec(c.key);
+    const kind = directional[2] || parameter && parameter[1];
+    if (kind) noSetReading(port, `${side}_${kind === "errors" ? "errors" : "discards"}`, c.value, c.units, row);
+    else if (c.units === "bps") noSetReading(port, side, c.value, c.units, row, c.utilization_pct);
+  }
+}
+
+function noReadingText(reading) {
+  const { value, units, freshness, utilization } = reading;
+  const text = units === "Mbps" ? noSpeedText(value) : noMeasure(value, units);
+  return `${text}${utilization == null ? "" : ` (${utilization}%)`}${freshness === "current" ? "" : ` · ${noSentence(freshness)}`}`;
+}
+
+const NO_PORT_READINGS = { speed: "Link speed", rx: "Receive", tx: "Transmit", rx_errors: "Receive errors", tx_errors: "Transmit errors",
+  rx_discards: "Receive discards", tx_discards: "Transmit discards" };
+
+function noPortPerformance(port) {
+  if (!port) return "";
+  return Object.entries(NO_PORT_READINGS).map(([field, label]) => {
+    const reading = port.readings[field];
+    return reading ? [`${label} ${noReadingText(reading)}`, reading.source, noAge(reading.observed)].filter(Boolean).join(" · ") : "";
+  }).filter(Boolean).map((text) => `<div class="atlas-meta">${noEsc(text)}</div>`).join("");
+}
+
 /** Device and port health from every monitoring source, on the same identities as the topology. */
 function noPerformance(index) {
+  if (index.performance) return index.performance;
   const devices = new Map();
   const of = (key) => noMap(devices, index.canon(key), () => ({ key: index.canon(key), hosts: [], problems: [], metrics: [], ports: new Map(), controller: null }));
-  const portOf = (key, name) => noMap(of(key).ports, name, () => ({ name, metrics: [] }));
+  const portOf = (key, name) => noMap(of(key).ports, name, () => ({ name, metrics: [], readings: {} }));
   let monitored = false;
   const keys = new Set([...index.states.keys(), ...index.rows.filter((row) => ["interface_inventory", "interface_configuration", "unifi_port"].includes(row.relationship_type)).map((row) => row.local_device)].map(index.canon));
   for (const key of keys) {
     for (const iface of index.inventory(key)) {
       const label = iface.name || (iface.if_index != null ? `ifIndex ${iface.if_index}` : `Port ${iface.port}`), traffic = iface.traffic || {};
       const port = portOf(key, label);
-      Object.assign(port, { iface, physical: noPhysicalPort(iface), up: iface.oper_status === 1 || iface.up === true ? true : iface.oper_status === 2 || iface.up === false ? false : null,
-        speed: iface.speed_mbps || iface.speed || null, rx: traffic.rx_bps, tx: traffic.tx_bps, observed: iface.observed_at, stale: iface.freshness === "stale", source: noAtlasSource(iface.source) });
-      const loads = [traffic.rx_utilization_pct, traffic.tx_utilization_pct].filter(Number.isFinite);
-      if (loads.length && !port.stale) port.load = Math.max(...loads);
+      Object.assign(port, { iface, physical: noPhysicalPort(iface), up: typeof iface.up === "boolean" ? iface.up : iface.oper_status === 1 ? true : iface.oper_status === 2 ? false : null,
+        observed: iface.observed_at, stale: iface.freshness === "stale", source: noAtlasSource(iface.source) });
+      const speed = iface.speed_mbps || iface.speed;
+      if (speed > 0) noSetReading(port, "speed", speed, "Mbps", iface);
+      const sample = { ...iface, ...traffic, freshness: iface.freshness === "stale" ? "stale" : traffic.freshness || iface.freshness };
+      for (const side of ["rx", "tx"]) noSetReading(port, side, traffic[`${side}_bps`], "bps", sample, traffic[`${side}_utilization_pct`]);
     }
   }
   for (const row of index.rows) {
@@ -2543,27 +2617,40 @@ function noPerformance(index) {
     else if (row.relationship_type === "unifi_device") { const d = of(key); if (!d.controller || row.freshness === "current") d.controller = row; }
     else if (row.relationship_type === "unifi_port" || row.relationship_type === "interface_counters") {
       const port = portOf(key, index.port(key, row.local_interface));
-      for (const field of ["rx_errors", "tx_errors", "rx_dropped", "tx_dropped", "poe_enabled", "poe_watts", "poe_class", "media"]) if (c[field] != null) port[field] = c[field];
+      for (const field of ["poe_enabled", "poe_watts", "poe_class", "media"]) if (c[field] != null) port[field] = c[field];
+      if (c.counters) {
+        port.switchCounters = row;
+        for (const side of ["rx", "tx"]) {
+          const rate = c.counter_rates || {};
+          noSetReading(port, side, rate[`${side}_bytes`], "bps", row);
+          noSetReading(port, `${side}_errors`, rate[`${side}_errors`], "/s", row);
+          noSetReading(port, `${side}_discards`, rate[`${side}_discards`] == null ? rate[`${side}_dropped`] : rate[`${side}_discards`], "/s", row);
+        }
+      } else {
+        for (const side of ["rx", "tx"]) {
+          noSetReading(port, `${side}_errors`, c[`${side}_errors`], null, row);
+          noSetReading(port, `${side}_discards`, c[`${side}_dropped`], null, row);
+        }
+      }
       if (port.physical == null) port.physical = noPhysicalPort({ ...c, name: port.name, controller_port: row.relationship_type === "unifi_port" ? c.port : null });
       if (port.up == null && c.up != null) port.up = c.up;
       if (!port.observed) { port.observed = row.observed_at; port.source = noAtlasSource(row.source); }
     } else if (row.relationship_type === "monitoring_metric") {
       const d = of(key);
-      if (row.local_interface == null) { d.metrics.push(row); continue; }
+      if (row.local_interface == null || ["unresolved", "ambiguous"].includes(c.interface_resolution)) { d.metrics.push(row); continue; }
       const port = portOf(key, index.port(key, row.local_interface));
       port.metrics.push(row);
       if (port.physical == null) port.physical = noPhysicalPort({ name: port.name });
-      if (c.value == null) continue;
-      const text = `${c.metric} ${c.key}`.toLowerCase(), side = /net\.if\.out|\.out\b/.test(text) ? "tx" : "rx", current = row.freshness === "current";
-      if (/errors/.test(text)) port[`${side}_error_rate`] = c.value;
-      else if (/dropped|discards/.test(text)) port[`${side}_drop_rate`] = c.value;
-      else if (c.units === "bps" && /net\.if\.(in|out)$/.test(c.metric) && (port[side] == null || port.stale)) {
-        port[side] = c.value; port.observed = row.observed_at; port.source = "Zabbix"; port.stale = !current;
-      }
-      if (c.utilization_pct != null && current) port.load = Math.max(port.load || 0, c.utilization_pct);
+      noZabbixPortReading(port, row);
     }
   }
   for (const d of devices.values()) {
+    for (const port of d.ports.values()) {
+      if (index.aggregate(d.key, port.name)) port.physical = false;
+      if (port.up === false && port.iface && String(port.iface.interface_id).startsWith("fortiswitch:")) delete port.readings.speed;
+      const loads = [port.readings.rx, port.readings.tx].filter(Boolean).map((reading) => reading.utilization).filter(Number.isFinite);
+      if (loads.length) port.load = Math.max(...loads);
+    }
     const active = d.problems.filter((row) => !row.context.suppressed), all = d.metrics.concat(...[...d.ports.values()].map((p) => p.metrics));
     const unifi = d.controller && d.controller.context;
     d.active = active;
@@ -2583,15 +2670,36 @@ function noPerformance(index) {
     d.text = { problem: `${active.length} open problem${active.length === 1 ? "" : "s"}`, disabled: "Monitoring disabled in Zabbix", stale: "Monitoring data is stale",
       healthy: "No open problems", empty: "Monitored, no readable items", controller: monitored ? "UniFi only, not in Zabbix" : "Reported by UniFi", unmonitored: "Not monitored" }[d.state];
   }
-  return { devices, monitored };
+  return index.performance = { devices, monitored };
 }
 
 const noLoadBand = (load) => (load == null ? "none" : load >= 80 ? "high" : load >= 50 ? "mid" : "low");
 
+function noLinkPerformance(edges, devices, showMissing = false) {
+  for (const edge of edges) {
+    if (edge.from === edge.to || edge.classification === "conflicting" || !["physical_cabling", "protocol_adjacency", "controller_uplink"].includes(edge.kind)) continue;
+    const endpoints = [[edge.from, edge.p], [edge.to, edge.q]];
+    edge.performance = endpoints.flatMap(([node, terminal]) => {
+      const device = devices.get(node.key), port = !terminal.unresolved && device && device.ports.get(terminal.key);
+      if (!port || !port.physical || !Object.keys(port.readings).length) return [];
+      terminal.title = [terminal.label, ...Object.entries(NO_PORT_READINGS).filter(([field]) => port.readings[field])
+        .map(([field, label]) => `${label} ${noReadingText(port.readings[field])}`)].join(" · ");
+      if (port.load != null) terminal.load = `${port.load}%`;
+      return [{ node, port }];
+    });
+    const loads = edge.performance.map(({ port }) => port.load).filter(Number.isFinite);
+    const load = !edge.stale && loads.length ? Math.max(...loads) : null;
+    if (load != null || showMissing) {
+      edge.load = noLoadBand(load);
+      edge.loadText = load == null ? "Load not reported" : `Peak port utilization ${load}%`;
+    }
+  }
+}
+
 /** The Physical graph with current health on devices and load on links. */
 function noPerformanceGraph(entities, filters, names, expanded = new Set(), path = null) {
   const index = netorbitAtlasIndex(entities, names), { devices, monitored } = noPerformance(index);
-  const category = filters.category || "", plain = { query: filters.query, vlan: filters.vlan, subnet: filters.subnet };
+  const category = filters.category || "", plain = { ...filters, category: "" };
   const scope = filters.scope || "infrastructure";
   let graph = scope === "path" ? noPerformancePath(index, path)
     : netorbitEvidenceGraph(entities, "performance", plain, names, expanded);
@@ -2617,17 +2725,7 @@ function noPerformanceGraph(entities, filters, names, expanded = new Set(), path
     node.lines = [[d && d.cpu != null ? `CPU ${noMeasure(d.cpu, "%")}` : "", d && d.memory != null ? `Memory ${noMeasure(d.memory, "%")}` : "", node.address].filter(Boolean).join(" · ") || "No device metrics",
       d ? d.text : "Not monitored"];
   }
-  for (const edge of graph.edges) {
-    if (edge.from === edge.to) continue;
-    const ends = [[edge.from, edge.p], [edge.to, edge.q]].map(([node, port]) => { const d = devices.get(node.key); return d && d.ports.get(port.key); }).filter(Boolean);
-    const loads = ends.map((port) => port.load).filter((v) => v != null), load = loads.length ? Math.max(...loads) : null;
-    edge.load = noLoadBand(load);
-    edge.loadText = load == null ? "Load not reported" : `Peak load ${load}%`;
-    for (const [node, port] of [[edge.from, edge.p], [edge.to, edge.q]]) {
-      const d = devices.get(node.key), seen = d && d.ports.get(port.key);
-      if (seen && seen.load != null) port.load = `${seen.load}%`;
-    }
-  }
+  noLinkPerformance(graph.edges, devices, true);
   const result = { ...graph, view: "performance", nodes: [...nodes.values()], monitored, devices, category };
   return scope === "path" ? result : noGroupLeaves(result);
 }
@@ -2850,6 +2948,27 @@ function noCorelightPanel(index) {
   }).join("");
 }
 
+function noSwitchCounters(port) {
+  const row = port.switchCounters, c = row ? row.context : port.iface;
+  if (!c || !String(c.interface_id).startsWith("fortiswitch:")) return "";
+  const setting = typeof c.configured_speed === "number" ? noSpeedText(c.configured_speed) : c.configured_speed;
+  const parent = [c.fortilink_interface, c.vdom].filter(Boolean).join(" · ");
+  const label = [c.interface_kind === "logical" ? "Logical interface counters" : "Interface counters",
+    c.admin_status && `Admin ${c.admin_status}`, setting && `Configured ${setting}`, parent].filter(Boolean).join(" · ");
+  const totals = Object.entries(c.counters || {});
+  const readings = totals.length ? noTable(["Counter", "Total", "Rate", "Sampled"], totals.sort().map(([key, value]) => {
+    const direction = key.startsWith("rx_") ? "Ingress" : "Egress";
+    const rate = row.freshness === "current" ? (c.counter_rates || {})[key] : null;
+    const units = key.endsWith("_bytes") ? "bps" : "/s";
+    const at = (c.counter_observed_at || {})[key];
+    const freshness = row.freshness === "current" && at === row.observed_at ? "Current" : "Last known";
+    return [noEsc(`${direction} ${noWords(key.slice(3))}`), noEsc(value),
+      rate == null ? noMissing((c.counter_transitions || {})[key] ? noSentence(c.counter_transitions[key]) : "No rate") : noEsc(noMeasure(rate, units)),
+      noEsc([noAtlasSource(row.source), noAge(at), freshness].join(" · "))];
+  }), label) : "";
+  return readings ? `<details><summary>${noEsc(label)}</summary>${readings}</details>` : `<div class="atlas-meta">${noEsc(label)}</div>`;
+}
+
 /** Values of one device: problems, readings with their age, ports, and history on request. */
 function noHealthInspector(index, node, device, history, hours) {
   if (!device) return '<p class="atlas-meta">No monitoring source reports this device.</p>';
@@ -2857,11 +2976,11 @@ function noHealthInspector(index, node, device, history, hours) {
   let html = `<p class="atlas-meta">${noEsc([device.text, device.unsupported ? `${device.unsupported} items not supported by this host` : "", device.hosts.map((row) => `Zabbix host ${row.context.name || row.context.technical_name}, matched by ${row.context.mapping_basis === "manual" ? "your mapping" : "address or name"}`)[0]].filter(Boolean).join(" · "))}</p>`;
   if (device.problems.length) html += `<h4>Problems</h4>` + noTable(["Severity", "Problem", "Since", ""], device.problems.slice().sort((a, b) => (b.context.severity || 0) - (a.context.severity || 0)).slice(0, 20).map((row) => {
     const c = row.context;
-    return [noState(c.suppressed ? "warn" : c.severity >= 3 ? "bad" : "warn", NO_ZABBIX_SEVERITY[c.severity] || "Unclassified"), noEsc(c.name), noEsc(noAge(c.started_at)) + (c.acknowledged ? " · acknowledged" : "") + (c.suppressed ? " · suppressed" : ""), noAtlasLink(c.url, "Open in Zabbix")];
+    return [noState(c.suppressed ? "warn" : c.severity >= 3 ? "bad" : "warn", NO_ZABBIX_SEVERITY[c.severity] || "Unclassified"), noEsc(c.name), noEsc(noAge(c.started_at)) + (c.acknowledged ? " · acknowledged" : "") + (c.suppressed ? " · suppressed" : "") + (c.administrative_disposition === "planned_replacement" ? " · replacement planned" : ""), noAtlasLink(c.url, "Open in Zabbix")];
   }), "Problems");
-  const ask = (row) => {
+  const ask = (row, label = "History") => {
     const c = row.context;
-    return c.item_id && c.value != null ? `<button type="button" data-history="${noEsc(c.item_id)}">History</button>` : "";
+    return c.item_id && c.value != null ? `<button type="button" data-history="${noEsc(c.item_id)}">${noEsc(label)}</button>` : "";
   };
   const plot = (rows) => rows.filter((row) => history[row.context.item_id]).map((row) => {
     const saved = history[row.context.item_id];
@@ -2871,7 +2990,8 @@ function noHealthInspector(index, node, device, history, hours) {
   const rows = device.metrics.filter((row) => !String(row.context.key).startsWith("corelight.")).sort((a, b) => noNatural(a.context.name, b.context.name));
   if (rows.length) html += `<h4>Device readings</h4>` + noTable(["Reading", "Value", "Source", "Sampled", ""], rows.slice(0, 40).map((row) => {
     const c = row.context;
-    return [noEsc(c.name || c.key) + (row === device.cpuReading || row === device.memoryReading ? ' <span class="atlas-none">Graph summary</span>' : ""),
+    return [noEsc(c.name || c.key) + (row === device.cpuReading || row === device.memoryReading ? ' <span class="atlas-none">Graph summary</span>' : "")
+      + (c.interface_resolution === "unresolved" ? ' <span class="atlas-none">Unresolved interface</span>' : ""),
       c.supported === false ? noState("warn", "Not supported") : c.value == null ? noMissing(noSampleState(c.sample_state || c.status_value) || "No value reported") : noEsc(noMeasure(c.value, c.units)),
       noEsc([noAtlasSource(row.source), c.sampling_interval_s ? `every ${noDuration(c.sampling_interval_s)}` : "interval unknown"].join(" · ")),
       (c.sample_at || row.observed_at ? noEsc(new Date(c.sample_at || row.observed_at).toLocaleString()) : noMissing("No sample")) + (row.freshness === "current" ? "" : " " + noState("warn", noSampleState(c.sample_state) || "Last known")), ask(row)];
@@ -2880,20 +3000,21 @@ function noHealthInspector(index, node, device, history, hours) {
   const ports = [...device.ports.values()].sort((a, b) => noNatural(a.name, b.name));
   const table = (list, title) => {
     if (!list.length) return "";
-    const pair = (a, b, show) => (a == null && b == null ? noMissing() : noEsc(`${a == null ? "?" : show(a)} / ${b == null ? "?" : show(b)}`));
-    const count = (v) => v.toLocaleString(), rate = (v) => `${+Number(v).toFixed(2)}/s`;
-    return `<h4>${title}</h4>` + noTable(["Port", "Link", "In / out", "Load", "Errors in / out", "Drops in / out", "PoE", "Seen", ""], list.slice(0, 64).map((p) => {
-      const metric = p.metrics.find((row) => row.context.units === "bps" && row.context.value != null && /net\.if\.(in|out)$/.test(row.context.metric));
+    const cell = (reading) => reading ? `<span title="${noEsc(`${reading.source} · ${noAge(reading.observed)}`)}">${noEsc(noReadingText(reading))}</span>` : noMissing();
+    const pair = (a, b) => !a && !b ? noMissing() : `${cell(a)} / ${cell(b)}`;
+    return `<h4>${title}</h4>` + noTable(["Port", "Link", "Link speed", "Receive / transmit", "Errors in / out", "Discards in / out", "PoE", "Interface seen", ""], list.slice(0, 64).map((p) => {
+      const { speed, rx, tx, rx_errors, tx_errors, rx_discards, tx_discards } = p.readings;
+      const metrics = ["net.if.in", "net.if.out"].map((name) => p.metrics.find((row) => row.context.metric === name && row.context.units === "bps" && row.context.value != null)).filter(Boolean);
       const alias = p.iface && p.iface.alias && p.iface.alias !== p.name ? `<br><span class="atlas-none">${noEsc(p.iface.alias)}</span>` : "";
-      return [noEsc(p.name) + alias, p.up == null ? noMissing() : noState(p.up ? "good" : "off", p.up ? `Up ${noSpeedText(p.speed)}`.trim() : "Down"), pair(p.rx, p.tx, noBits), p.load == null ? noMissing() : `<span class="atlas-load load-${noLoadBand(p.load)}">${p.load}%</span>`,
-        p.rx_error_rate != null || p.tx_error_rate != null ? pair(p.rx_error_rate, p.tx_error_rate, rate) : pair(p.rx_errors, p.tx_errors, count),
-        p.rx_drop_rate != null || p.tx_drop_rate != null ? pair(p.rx_drop_rate, p.tx_drop_rate, rate) : pair(p.rx_dropped, p.tx_dropped, count),
-        p.poe_watts != null ? noEsc(`${p.poe_watts} W`) : p.poe_enabled === false ? "Off" : noMissing(), noEsc(p.observed ? `${noAge(p.observed)}, ${p.source || "source not reported"}` : "Time not reported") + (p.stale ? " " + noState("warn", "Stale") : ""), metric ? ask(metric) : ""];
+      return [noEsc(p.name) + alias + noSwitchCounters(p), p.up == null ? noMissing() : noState(p.up ? "good" : "off", p.up ? "Up" : "Down"), cell(speed), pair(rx, tx),
+        pair(rx_errors, tx_errors), pair(rx_discards, tx_discards),
+        p.poe_watts != null ? noEsc(`${p.poe_watts} W`) : p.poe_enabled === false ? "Off" : noMissing(), noEsc(p.observed ? `${noAge(p.observed)}, ${p.source || "source not reported"}` : "Time not reported") + (p.stale ? " " + noState("warn", "Stale") : ""),
+        metrics.map((metric) => ask(metric, metric.context.metric === "net.if.in" ? "RX history" : "TX history")).join(" ")];
     }), title) + plot(list.flatMap((p) => p.metrics));
   };
   const physical = ports.filter((p) => p.physical), logical = ports.filter((p) => !p.physical);
   html += table(physical, "Physical ports");
-  if (logical.length) html += `<details data-keep="logical-ports"><summary>${logical.length} logical interface${logical.length === 1 ? "" : "s"} (VLANs, bridges, tunnels, aggregates)</summary>${table(logical, "Logical interfaces")}</details>`;
+  if (logical.length) html += `<details data-keep="logical-ports"><summary>${logical.length} logical interface${logical.length === 1 ? "" : "s"}</summary>${table(logical, "Logical interfaces")}</details>`;
   if (html.includes("data-history")) html = `<label class="atlas-hours">History period <select data-hours>${[1, 6, 24].map((h) => `<option value="${h}"${h === hours ? " selected" : ""}>${h} h</option>`).join("")}</select></label>` + html;
   return html;
 }
@@ -3069,7 +3190,8 @@ function noGraphInspector(index, item, kind) {
     : [item.role, item.address, ...item.lines, ...item.details];
   // A line can hold several facts, so compare them one by one.
   const shown = [...new Set(facts.filter(Boolean).join(" · ").split(" · "))];
-  return `<h3>${noEsc(title)}</h3><p>${noEsc(shown.join(" · "))}</p>` + (rows.length ? noTable(["Evidence", "Source", "Certainty", "Seen", "Details"], rows.slice(0, 20).map((row) => {
+  const performance = (item.performance || []).map(({ node, port }) => `<h4>${noEsc(`${node.label} · ${port.name}`)}</h4>${noPortPerformance(port)}`).join("");
+  return `<h3>${noEsc(title)}</h3><p>${noEsc(shown.join(" · "))}</p>${performance}` + (rows.length ? noTable(["Evidence", "Source", "Certainty", "Seen", "Details"], rows.slice(0, 20).map((row) => {
     const c = row.context || {}, flow = c.observed_direction;
     return [noEsc(NO_ATLAS_LABELS[row.relationship_type]) + ((item.passed || []).includes(row) ? " <span class=\"atlas-none\">(passes through)</span>" : ""), noEsc(noAtlasSource(row.source)), noEsc(noSentence(row.classification)) + (row.freshness === "stale" ? " " + noState("warn", "Stale") : ""), noEsc(noAge(row.observed_at)),
       noEsc([flow && `Copied ${flow.from} → ${flow.to}`, c.system_name && `Neighbor name ${c.system_name}`, c.reference && `Checked in ${c.reference}`, c.vlan_id != null && `VLAN ${c.vlan_id}`, c.subnet, c.gateway && `Next hop ${c.gateway}`, c.zone, c.policy_action, ...(c.addresses || []), c.mac && `MAC ${c.mac}`, noWords(c.verification_status), c.capture_link && `Link ${c.capture_link}`].filter(Boolean).join(" · "))];
@@ -3096,15 +3218,16 @@ function noInterfaceMatches(iface, query) {
   return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }
 
-function noInterfaceDetails(iface) {
+function noInterfaceDetails(iface, includeTraffic = true) {
   const admin = { 1: "Admin up", 2: "Admin down", 3: "Admin testing" }[iface.admin_status];
-  const oper = { 1: "Link up", 2: "Link down", 3: "Testing", 4: "Link unknown", 5: "Dormant",
-    6: "Hardware absent", 7: "Lower layer down" }[iface.oper_status];
+  const oper = typeof iface.up === "boolean" ? iface.up ? "Link up" : "Link down"
+    : { 1: "Link up", 2: "Link down", 3: "Testing", 4: "Link unknown", 5: "Dormant",
+      6: "Hardware absent", 7: "Lower layer down" }[iface.oper_status];
   const fields = [iface.if_index != null ? `ifIndex ${iface.if_index}` : "", iface.description, iface.alias, admin, oper,
     iface.speed_mbps ? noSpeedText(iface.speed_mbps) : "",
     iface.duplex && iface.duplex !== "unknown" ? `${iface.duplex} duplex` : "",
     iface.freshness === "stale" ? "Stale · last known" : ""];
-  for (const [direction, label] of [["rx", "Receive"], ["tx", "Transmit"]]) {
+  for (const [direction, label] of includeTraffic ? [["rx", "Receive"], ["tx", "Transmit"]] : []) {
     const rate = (iface.traffic || {})[`${direction}_bps`];
     const utilization = (iface.traffic || {})[`${direction}_utilization_pct`];
     if (rate != null) {
@@ -6279,13 +6402,15 @@ class NetOrbitCard extends HTMLElement {
       noEsc(n.managed_by);
     const fields = Object.entries(n.fields || {}).map(([k, v]) => row(k, noEsc(v))).join("");
     const topology = ((((this._hass || {}).states || {})[n.entity]) || {}).attributes || {};
+    const management = (topology.relationship_evidence || []).filter((r) => r.relationship_type === "management_address" && r.local_device === n.key)
+      .map((r) => row("Reported management IP", noEsc(noManagementText(r)))).join("");
     const what = n.kind === "hub" ? ({ firewall: "Firewall", isp: "ISP", gateway: "Configured gateway" }[topology.topology_role] || NO_HUB_TYPE[n.hub_type] || "Hub") : "Device";
     const hasPorts = netorbitHasPorts(n);
     const reported = topology.interfaces || [];
     const portButton = hasPorts || reported.length || topology.relationship_evidence || topology.topology_collections;
     const html =
       `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(what)} · <span style="color:${col(n.status)}">${(NO_STATUS[n.status] || NO_STATUS.unknown).label}</span>${n.sleepy ? " · allowed to sleep" : ""}</div>` +
-      `<div class="kv">${row("DNS name", dns && dns !== n.label ? noEsc(dns) : "")}${row("IP", noEsc(n.ip))}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
+      `<div class="kv">${row("DNS name", dns && dns !== n.label ? noEsc(dns) : "")}${row("IP", noEsc(n.ip))}${management}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
       `<div class="sec">Connection</div><div class="kv">${row("Via", noEsc(via))}${n.port ? row("Reported port", noEsc(noPortText(n))) : ""}${n.kind === "device" ? row("Placed", noEsc(NO_PLACEMENT[n.placement] || n.placement || "")) : ""}</div>` +
       (managed || fields ? `<div class="sec">Fields</div><div class="kv">${row("Managed by", managed)}${fields}</div>` : "") +
       `<div class="sec">History</div><div class="kv">${row("First seen", n.first_seen ? noEsc(noRel(n.first_seen)) : "")}${row("Last seen", n.status === "online" ? "now" : noEsc(noRel(n.last_seen)))}${n.ip_changes ? row("IP changes", String(n.ip_changes)) : ""}</div>` +
@@ -6324,8 +6449,13 @@ class NetOrbitCard extends HTMLElement {
     const ports = netorbitPortView(n, all, hubs);
     // Read the current sensor attributes even when the layout signature hasn't changed.
     const topology = () => ((((this._hass || {}).states || {})[n.entity]) || {}).attributes || {};
-    const observations = () => (topology().relationship_evidence || []).filter((r) => !(r.context || {}).layer);
+    const observations = () => (topology().relationship_evidence || []).filter((r) => !(r.context || {}).layer && r.relationship_type !== "management_address");
     const interfaces = () => topology().interfaces || [];
+    const performance = () => {
+      const index = netorbitAtlasIndex(this._entities());
+      const device = noPerformance(index).devices.get(index.canon(n.key));
+      return (name) => noPortPerformance(device && device.ports.get(index.port(n.key, name)));
+    };
     const failure = () => {
       const failed = Object.entries(topology().topology_collections || {}).filter(([s, v]) => NO_TOPOLOGY_SOURCE[s] && v.status === "failed");
       return failed.length ? `<div class="muted">Last read failed · ${noEsc(failed.map(([s]) => NO_TOPOLOGY_SOURCE[s]).join(", "))}</div>` : "";
@@ -6378,10 +6508,12 @@ class NetOrbitCard extends HTMLElement {
       buttons.forEach((b) => { b.hidden = !matchingPorts.has(Number(b.dataset.p)) && !noInterfaceMatches(portByNumber.get(b.dataset.p), query); });
       const results = q(".iface-results");
       if (!count || !results) return;
+      const stats = performance();
       results.innerHTML = matches.slice(0, 24).map((iface) => {
         const rows = observations().filter((r) => (r.context || {}).interface_id === iface.id && r.local_port == null);
+        const readings = stats(iface.name || `if-index:${iface.if_index}`);
         return `<details><summary>${noEsc(iface.name || `Interface ${iface.if_index}`)}</summary>` +
-          `<div class="muted">${noInterfaceDetails(iface)}</div>${noPortEvidence(rows, all)}</details>`;
+          `<div class="muted">${noInterfaceDetails(iface, !readings)}</div>${readings}${noPortEvidence(rows, all)}</details>`;
       }).join("") + (matches.length > 24 ? `<div class="muted">Showing 24 of ${matches.length}. Search to narrow the list.</div>`
         : !matches.length ? `<div class="muted">No matching interfaces.</div>` : "");
       if (query.trim()) q(".iface-list").open = true;
@@ -6406,14 +6538,15 @@ class NetOrbitCard extends HTMLElement {
       };
       const head = `<div class="t">Port ${noEsc(noPortTitle(port.port, port.name))}</div>` +
         `<div class="muted">${[port.state === "down" ? "Link down" : port.up === true ? "Link up" : "", port.speed ? noSpeedText(port.speed) : "", port.alias ? `"${noEsc(port.alias)}"` : ""].filter(Boolean).join(" · ")}</div>`;
-      const details = interfaces().filter((iface) => (iface.legacy_ports || []).includes(port.port))
-        .map((iface) => `<div class="muted">${noInterfaceDetails(iface)}</div>`).join("");
+      const attached = interfaces().filter((iface) => (iface.legacy_ports || []).includes(port.port));
+      const readings = performance()(attached.length === 1 ? attached[0].name || `if-index:${attached[0].if_index}` : port.name);
+      const details = attached.map((iface) => `<div class="muted">${noInterfaceDetails(iface, !readings)}</div>`).join("");
       let what;
       const rows = observations().filter((r) => r.local_port === port.port);
       if (port.targets.length) what = `<div class="muted">${port.uplink ? "Uplink in map layout" : "Associated map nodes"}</div>${port.targets.map(row).join("")}`;
       else if (port.macs && !rows.length) what = `<div class="muted">${port.macs} learned MAC address${port.macs === 1 ? "" : "es"}</div>`;
       else what = "";
-      info.innerHTML = head + details + what + (noPortEvidence(rows, all) || `<div class="muted">Connectivity unknown</div>`);
+      info.innerHTML = head + details + readings + what + (noPortEvidence(rows, all) || `<div class="muted">Connectivity unknown</div>`);
       info.querySelectorAll(".mrow[data-k]").forEach((r) => r.addEventListener("click", () => {
         const t = all[r.dataset.k];
         if (!t) return;

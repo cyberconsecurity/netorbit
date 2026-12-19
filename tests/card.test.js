@@ -937,8 +937,10 @@ test("port popup describes evidence and still highlights legacy associations", (
   const sw = { key: "hub:sw", label: "Switch", hub_type: "switch", entity: "sensor.sw", status: "online",
     ports: [{ port: 1, up: true, nodes: ["nas"], macs: 1 }] };
   const attributes = {
+    netorbit: true, node_key: sw.key,
     interfaces: [{ id: "if-name:eth1", name: "eth1", alias: "Lab uplink", if_index: 101, legacy_ports: [1],
-      admin_status: 1, oper_status: 1, duplex: "full", traffic: { rx_bps: 100, rx_utilization_pct: 0 } }],
+      admin_status: 1, oper_status: 1, duplex: "full", source: "snmp_interfaces", freshness: "current",
+      traffic: { rx_bps: 100, rx_utilization_pct: 0 } }],
     topology_collections: { snmp_fdb: { status: "failed" } },
     relationship_evidence: [
       { local_port: 1, relationship_type: "protocol_adjacency", classification: "confirmed",
@@ -947,6 +949,7 @@ test("port popup describes evidence and still highlights legacy associations", (
         remote_device: "nas", freshness: "stale", context: { fdb_id: 7, vlan_indices: [100, 200] } },
     ],
   };
+  card._config = {};
   card._hass = { states: { "sensor.sw": { attributes } } };
   const nas = { label: "NAS <lab>", kind: "device", status: "online" };
   const info = { innerHTML: "", querySelectorAll: () => [] };
@@ -984,7 +987,7 @@ test("port popup describes evidence and still highlights legacy associations", (
   assert.match(info.innerHTML, /Confirmed protocol adjacency.*remote interface unknown/);
   assert.match(info.innerHTML, /MAC reachability.*NAS &lt;lab&gt;/);
   assert.match(info.innerHTML, /FDB 7 · VLAN 100 · VLAN 200 · Stale/);
-  assert.match(info.innerHTML, /Admin up · Link up · full duplex · Receive 100 b\/s \(0%\)/);
+  assert.match(info.innerHTML, /Admin up · Link up · full duplex.*Receive 100 b\/s \(0%\) · SNMP/s);
   assert.doesNotMatch(info.innerHTML, /plugged into/);
 
   delete attributes.relationship_evidence;
@@ -1267,7 +1270,7 @@ test("Performance tells apart problems, old data, healthy and unmonitored device
   entities[0].attributes.relationship_evidence = [
     host("hub:bad", "1"), problem("hub:bad"), problem("hub:bad", { category: "security", name: "Intrusion" }), host("hub:old", "2"), host("hub:good", "3"), host(null, "4"),
     metric("hub:bad", "Port 1", { metric: "net.if.in", key: "net.if.in[ifHCInOctets.1]", units: "bps", value: 9e8, utilization_pct: 90 }),
-    metric("hub:bad", "Port 1", { item_id: "8", metric: "net.if.in.errors", key: "net.if.in.errors[ifInErrors.1]", units: "", value: 3 }),
+    metric("hub:bad", "Port 1", { item_id: "8", metric: "net.if.in.errors", key: "net.if.in.errors[ifInErrors.1]", units: "pps", value: 3 }),
     metric("hub:old", null, {}, { freshness: "stale" }), metric("hub:good", null, {}),
   ];
   const graph = NO.noPerformanceGraph(entities, {}, () => null);
@@ -1276,8 +1279,84 @@ test("Performance tells apart problems, old data, healthy and unmonitored device
   assert.equal(bad.health.active.length, 1);
   const html = NO.noHealthInspector(NO.netorbitAtlasIndex(entities), bad, bad.health, {}, 6);
   assert.match(html, /Disk is full/);
-  assert.match(html, /Physical ports.*Port 1.*900 Mb\/s.*90%.*3\/s.*1 logical interface.*vlan9/s);
+  assert.match(html, /Physical ports.*Port 1.*900 Mb\/s.*90%.*3 pps.*1 logical interface.*vlan9/s);
   assert.match(NO.netorbitAtlasPanels(entities, "performance", {}, () => null), /Host 4.*No map device has this host.*data-map-host="4"/s);
+});
+
+test("Atlas shows reciprocal LLDP and LACP member readings once per physical link", () => {
+  const a = "hub:small", b = "hub:large", alias = "00:00:5e:00:53:01";
+  const metric = (id, device, port, name, value, units, extra = {}, context = {}) =>
+    atlasRow("monitoring_metric", device, port, "zabbix:host:11", null, {
+      item_id: id, metric: name, key: `${name}[ifIndex:101]`, value, units, supported: true, interface_resolution: "resolved", ...context,
+    }, { source: "zabbix_items", observed_at: "2026-01-01T00:01:00Z", ...extra });
+  const evidence = [
+    atlasRow("identity_match", alias, null, a, null),
+    atlasRow("management_address", a, null, null, null, { ip: "192.0.2.240" }, { source: "fortiswitch_status" }),
+    atlasRow("protocol_adjacency", alias, "Port 1", b, "port1", { protocol: "lldp" }),
+    atlasRow("protocol_adjacency", b, "port1", a, "port1", { protocol: "lldp" }),
+    atlasRow("protocol_adjacency", a, "port2", b, "port2", { protocol: "lldp" }),
+    atlasRow("protocol_adjacency", b, "port2", a, "port2", { protocol: "lldp" }),
+    atlasRow("protocol_adjacency", a, "lag1", b, "lag1", { protocol: "lacp" }),
+    atlasRow("protocol_adjacency", b, "lag1", a, "lag1", { protocol: "lacp" }),
+    ...[a, b].flatMap((device) => ["port1", "port2"].map((port) => atlasRow("aggregate_membership", device, port, device, "lag1"))),
+    metric("1", a, "port1", "net.if.in", 120e6, "bps", {}, { utilization_pct: 12 }),
+    metric("2", a, "port1", "net.if.out", 30e6, "bps", { freshness: "stale" }, { utilization_pct: 3 }),
+    metric("3", b, "port1", "net.if.out", 100e6, "bps", {}, { utilization_pct: 10 }),
+    metric("4", a, "port1", "net.if.in.errors", 2, "pps"),
+    metric("5", a, "port1", "net.if.in.discards", 5, "pps"),
+    metric("6", a, "port1", "net.if.speed", 1e9, "bps"),
+    metric("7", a, null, "net.if.in", 990e6, "bps", {}, { name: "Unmatched reading", interface_resolution: "unresolved" }),
+    metric("8", a, "lag1", "net.if.in", 970e6, "bps", {}, { utilization_pct: 97 }),
+    metric("9", a, "port1", "net.if.in", 800e6, "bps", { freshness: "stale" }, { utilization_pct: 80 }),
+  ];
+  const interfaces = (length) => Array.from({ length }, (_, n) => ({ name: `port${n + 1}`, physical: true }));
+  const states = [atlasState(a, "Small switch", { hub_type: "switch", interfaces: interfaces(10), relationship_evidence: evidence }),
+    atlasState(b, "Large switch", { hub_type: "switch", interfaces: interfaces(28) })];
+  const index = NO.netorbitAtlasIndex(states, () => null);
+  for (const graph of [NO.netorbitEvidenceGraph(states, "physical"), NO.noPerformanceGraph(states, {}, () => null)]) {
+    assert.equal(graph.nodes.length, 2);
+    assert.equal(graph.edges.length, 2);
+    const aNode = graph.nodes.find((node) => node.key === a), edge = graph.edges.find((link) => link.p.key === "port1");
+    assert.equal(aNode.address, "192.0.2.240");
+    assert.equal(edge.observations.length, 2);
+    assert.equal(edge.loadText, "Peak port utilization 12%");
+    const inspector = NO.noGraphInspector(index, edge, "edge");
+    assert.match(inspector, /Link speed 1 Gb\/s.*Receive 120 Mb\/s \(12%\).*Transmit 30 Mb\/s · Stale.*Receive errors 2 pps.*Receive discards 5 pps/s);
+    assert.match(inspector, /Large switch · port1.*Transmit 100 Mb\/s \(10%\)/s);
+    assert.doesNotMatch(inspector, /800 Mb\/s|990 Mb\/s|97%/);
+    if (aNode.health) {
+      assert.equal(aNode.health.ports.size, 11);
+      const health = NO.noHealthInspector(index, aNode, aNode.health, {}, 6);
+      assert.match(health, /Unmatched reading.*Unresolved interface/s);
+      assert.match(health, /RX history.*TX history.*1 logical interface.*lag1/s);
+    }
+  }
+});
+
+test("Performance keeps exact logical counters and a disconnected port's configured speed", () => {
+  const key = "hub:switch", at = "2026-01-01T00:01:00Z", old = "2026-01-01T00:00:00Z";
+  const iface = (name, kind, extra = {}) => ({
+    name, interface_id: `fortiswitch:fixture:${name}`, interface_kind: kind, physical: kind === "physical", ...extra,
+  });
+  const states = [atlasState(key, "Managed switch", { hub_type: "switch",
+    interfaces: [iface("port1", "physical", { up: false, configured_speed: 1000 }), iface("internal", "logical")],
+    relationship_evidence: [
+      atlasRow("interface_counters", key, "port1", null, null, { ...iface("port1", "physical", { configured_speed: 1000 }),
+        layer: "performance", counters: { rx_packets: "18446744073709551614" }, counter_observed_at: { rx_packets: old },
+      }, { source: "fortiswitch_status", observed_at: old, freshness: "stale" }),
+      atlasRow("interface_counters", key, "internal", null, null, { ...iface("internal", "logical"),
+        layer: "performance", counters: { rx_jabbers: "12000", tx_oversize: "30" },
+        counter_rates: { rx_jabbers: 23, tx_oversize: 0 }, counter_observed_at: { rx_jabbers: at, tx_oversize: at },
+      }, { source: "fortiswitch_status", observed_at: at }),
+    ],
+  })];
+  const graph = NO.noPerformanceGraph(states, {}, () => null);
+  const index = NO.netorbitAtlasIndex(states, () => null);
+  const node = graph.nodes.find((node) => node.key === key);
+  const inspector = NO.noHealthInspector(index, node, node.health, {}, 6);
+  assert.match(inspector, /Configured 1 Gb\/s.*18446744073709551614.*Last known.*Down/s);
+  assert.match(inspector, /Logical interface counters.*Ingress jabbers.*12000.*23 \/s.*Egress oversize/s);
+  assert.doesNotMatch(NO.netorbitAtlasPanels(states, "security", {}, () => null), /jabbers|oversize/);
 });
 
 test("Security is quiet without detections and keeps control health apart", () => {

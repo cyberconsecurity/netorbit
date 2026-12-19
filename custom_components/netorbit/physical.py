@@ -94,7 +94,8 @@ class PhysicalEndpoints:
             return self._select(inventory, exact, reference)
         matches = []
         for row in inventory:
-            candidates = [row.get("id"), row.get("name"), row.get("alias"), row.get("description"), *(row.get("altnames") or ()), row.get("mac")]
+            candidates = [row.get("id"), row.get("interface_id"), row.get("name"), row.get("alias"),
+                          row.get("description"), *(row.get("altnames") or ()), row.get("mac")]
             if row.get("if_index") is not None:
                 candidates.append(f"if-index:{row['if_index']}")
             for port in row.get("bridge_ports") or ():

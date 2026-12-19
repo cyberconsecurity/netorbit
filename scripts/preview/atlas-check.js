@@ -120,7 +120,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await card.getByRole("combobox", { name: "Performance scope" }).selectOption("infrastructure");
   await page.evaluate(() => { window.replies = { metric_history: () => ({ status: "success", points: Array.from({ length: 40 }, (_, i) => [1790000000 + i * 60, 20 + i % 9]), samples: 40, averaged: false }) }; });
   await device("Core switch").click();
-  for (const text of ["Port 4 runs above 90%", "12.4/s", "Physical ports"]) assert.ok((await inspect.innerText()).includes(text), text);
+  for (const text of ["Port 4 runs above 90%", "12.4 pps", "3.1 pps", "Physical ports"]) assert.ok((await inspect.innerText()).includes(text), text);
   await inspect.locator("[data-hours]").selectOption("24");
   await inspect.getByRole("button", { name: "History" }).first().click();
   await inspect.locator(".atlas-trend.wide").waitFor();

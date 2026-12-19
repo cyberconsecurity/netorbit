@@ -22,6 +22,7 @@ from custom_components.netorbit.fortinet import (
     LLDP_PATH,
     LOGICAL_READS,
     STATUS_PATH,
+    SwitchCounterSample,
     parse_fortigate_arp,
     parse_fortigate_logical,
     parse_fortigate_ports,
@@ -522,3 +523,29 @@ def test_policy_metadata_retains_direction_and_filters_scope_without_policy_eval
     assert result == [{"vdom": "lab", "policy_id": 7, "name": "Example policy", "source_interfaces": ["tenant"],
                        "destination_interfaces": ["wan1", "vpn"], "policy_action": "accept", "policy_status": "enable"}]
     assert parse_fortigate_logical("fortigate_policies", {"vdom": "other", "results": []}, "lab") is None
+
+
+def test_fortiswitch_rate_intervals_and_discontinuities():
+    counter_max = (1 << 64) - 1
+
+    def reading(counters, second, prior=None, *, up=True, marker=4):
+        info = {"counters": counters, "operational_up": up, "interface_kind": "physical",
+                "counter_discontinuity": marker}
+        return SwitchCounterSample.update(prior, info, f"2026-12-18T12:00:{second:02}+00:00", True)
+
+    first = reading({"rx_bytes": counter_max - 9, "tx_packets": 1 << 60, "rx_discards": 10,
+                     "tx_discards": 4, "rx_errors": 20, "tx_errors": 12}, 0)
+    second = reading({"rx_bytes": 15, "tx_packets": (1 << 60) + 30, "rx_discards": 410,
+                      "tx_discards": 9, "rx_errors": 1, "tx_errors": 22}, 5, first)
+    assert second.interval == 5
+    assert second.rates == {"rx_bytes": 40, "tx_packets": 6, "rx_discards": 80,
+                            "tx_discards": 1, "tx_errors": 2}
+    assert second.transitions == {"rx_bytes": "rollover", "rx_errors": "reset"}
+    reset = reading({"rx_bytes": 400}, 10, second, marker=5)
+    assert reset.rates == {} and reset.transitions == {"rx_bytes": "discontinuity"}
+    disconnected = reading({}, 15, reset, up=False, marker=5)
+    assert disconnected.counters == reset.counters
+    assert disconnected.counter_times == reset.counter_times
+    assert reading({"rx_bytes": 900}, 20, disconnected, marker=5).rates == {}
+    assert reading({"rx_bytes": 1}, 2, reading({"rx_bytes": counter_max}, 0, marker=None),
+                   marker=None).transitions == {"rx_bytes": "reset"}

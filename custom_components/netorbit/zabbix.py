@@ -195,6 +195,15 @@ def _category(raw: dict) -> str:
     tags = raw.get("tags")
     values = {str(row.get("value", "")).casefold() for row in (tags[:64] if isinstance(tags, list) else ())
               if isinstance(row, dict) and str(row.get("tag", "")).casefold() in ("scope", "category", "component")}
+    name = str(raw.get("name") or "")[:512].casefold()
+    if values & {"security_control", "control_health", "subscription_health", "signature_health"} or (
+        re.search(r"\b(?:fortiguard|security|antivirus|ips)\b", name)
+        and (re.search(r"\bsubscription\b.*\bexpired\b|\bexpired\b.*\bsubscription\b", name)
+             or re.search(r"\bsignature(?:s| database)?\b.*\b(?:stale|out.of.date)\b", name))
+    ):
+        return "security_control"
+    if values & {"performance", "interface_performance"}:
+        return "performance"
     if values & {"threat", "ids", "ips", "intrusion", "malware", "detection"}:
         return "security"
     # A generic security tag usually marks a control or hardening check, not an observed threat.
@@ -256,6 +265,10 @@ def _problem(raw: dict) -> dict[str, Any] | None:
     if not event or not trigger:
         return None
     severity = str(raw.get("severity"))
+    tags = raw.get("tags")
+    planned = any(isinstance(tag, dict) and str(tag.get("tag")).casefold() == "disposition"
+                  and str(tag.get("value")).casefold() in {"planned_replacement", "planned replacement"}
+                  for tag in (tags[:64] if isinstance(tags, list) else ()))
     return {
         "event_id": event, "trigger_id": trigger, "name": _text(raw.get("name")),
         "severity": int(severity) if severity in "012345" and len(severity) == 1 else None,
@@ -263,6 +276,7 @@ def _problem(raw: dict) -> dict[str, Any] | None:
         "recovery_event_id": zabbix_id(raw.get("r_eventid")),
         "suppressed": str(raw.get("suppressed")) == "1", "category": (category := _category(raw)),
         **({"detection": _detection(raw)} if category == "security" else {}),
+        **({"administrative_disposition": "planned_replacement"} if planned else {}),
     }
 
 
@@ -901,11 +915,14 @@ def zabbix_evidence(
                        or metric["status_value"] or ("unavailable" if metric["value"] is None else "fresh"))
         if points:
             context["history"] = points
-        if metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale:
+        if (metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale
+                and metric["supported"] and collections["zabbix_items"]["status"] != "failed"):
             speed = speeds.get((ident, metric["if_index"] or metric["interface"]))
             if speed and metric["value"] is not None and 0 <= metric["value"] <= speed["value"]:
-                sample_skew = abs((datetime.fromisoformat(stamp) - datetime.fromisoformat(speed["sample_at"])).total_seconds())
-                if sample_skew <= max(300, config.interval * 3):
+                speed_at = datetime.fromisoformat(speed["sample_at"])
+                speed_limit = max(300, config.interval * 3, (speed["sampling_interval_s"] or 0) * 2 + config.interval)
+                sample_skew = abs((datetime.fromisoformat(stamp) - speed_at).total_seconds())
+                if -30 <= (now - speed_at).total_seconds() <= speed_limit and sample_skew <= max(300, config.interval * 3):
                     context["utilization_pct"] = round(100 * metric["value"] / speed["value"], 2)
         add(
             "zabbix_items", "monitoring_metric", ident, device, interface=interface,
