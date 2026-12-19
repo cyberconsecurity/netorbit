@@ -8,6 +8,7 @@ from typing import Any
 from .snmp import parse_mac
 
 _NUMBERED_PORT = re.compile(r"port\s*(\d+)", re.IGNORECASE)
+_LOCAL_SLOT = re.compile(r"0/(\d+)")
 
 
 def interface_alias(value: str | int) -> str:
@@ -46,7 +47,10 @@ def controller_interface(inventory: list[dict], report: dict) -> dict | None:
             candidates.append((0, row))
         elif controller_port is not None:
             candidates.append((1, row))
-        elif known & reported and row.get("if_type") in (None, 6, 26, 62, 69, 117):
+        elif (known & reported or any(
+            (match := _LOCAL_SLOT.fullmatch(name)) and int(match[1]) == report["port"]
+            for name in known
+        ) and f"port {report['port']}" in reported) and row.get("if_type") in (None, 6, 26, 62, 69, 117):
             candidates.append((2, row))
     if not candidates:
         return None
@@ -74,6 +78,9 @@ class PhysicalEndpoints:
         if reference in self.entries or reference in self.redirects:
             return self.redirects.get(reference, reference), "resolved"
         candidates = self.aliases.get(identity(reference), ())
+        if not candidates and "." not in reference and ":" not in reference:
+            candidates = {key for alias, keys in self.aliases.items()
+                          if alias.partition(".")[0] == identity(reference) for key in keys}
         if len(candidates) == 1:
             return next(iter(candidates)), "resolved"
         return reference, "ambiguous" if candidates else "unresolved"
@@ -104,6 +111,8 @@ class PhysicalEndpoints:
                 candidates.append(str(row["port"]))
             if row.get("controller_port") is not None:
                 candidates.extend((f"unifi-port:{row['controller_port']}", f"Port {row['controller_port']}"))
+                if row.get("freshness") != "stale":
+                    candidates.append(f"0/{row['controller_port']}")
             if row.get("name"):
                 candidates.append(f"if-name:{row['name']}")
             if ref in {interface_alias(item) for item in candidates if item is not None}:

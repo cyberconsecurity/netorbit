@@ -135,8 +135,9 @@ def _text(value: Any, limit: int = 160) -> str | None:
     value = " ".join(value.split())
     # Drop reflected credential-bearing text, including community values in alert descriptions.
     if re.search(r"\b(?:authorization|(?:utm[- ]?)?api[-_ ]?key|community(?:[-_ ]?string)?|password|passwd|"
-                 r"access[-_ ]?token|refresh[-_ ]?token|secret|credential|private[-_ ]?key|token)\b[\"']?\s*[:=]"
-                 r"|\bbearer\s+[^\s]+|-----BEGIN [A-Z ]*PRIVATE KEY-----", value, re.I):
+                 r"access[-_ ]?token|refresh[-_ ]?token|secret|credential|cookie|private[-_ ]?key|token)\b[\"']?\s*[:=]"
+                 r"|\bbearer\s+\S+|\bbasic\s+[A-Za-z0-9+/_.=-]{8,}|://[^/\s]+:[^/\s]+@"
+                 r"|-----BEGIN [A-Z ]*PRIVATE KEY-----", value, re.I):
         return None
     return value[:limit] if value and value.isprintable() else None
 
@@ -210,6 +211,7 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     echoes = int(echoes) if isinstance(echoes, str) and echoes.isdigit() and len(echoes) < 12 else echoes
     tags = [tag for value in (raw.get("tags") or [])[:16] if (tag := _text(value, 48))] if isinstance(raw.get("tags"), list) else []
     severity, status = raw.get("severity"), raw.get("status")
+    original_severity = severity if type(severity) is int else _text(severity, 48)
     if legacy:
         if any(value is not None and type(value) is not int for value in (severity, status)):
             return None
@@ -221,6 +223,7 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
         "id": ident, "name": name, "category": _text(raw.get("category"), 80), "technique": _text(raw.get("technique"), 120),
         "reason": _text(raw.get("description"), 8192),
         "severity": severity if severity in ("low", "medium", "high") else None,
+        "original_severity": original_severity,
         "status": _text(status, 32), "tags": tags, "version": version,
         "started_at": when, "updated_at": _stamp(raw.get("lastUpdate")),
         "data_type": _text(raw.get("dataType"), 64), "data_source": _text(raw.get("dataSource"), 128),
@@ -231,6 +234,17 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
         "protocol": _text(event.get("protocol"), 32) or _text(raw.get("protocol"), 32),
         "event_severity": _text(event.get("severity"), 48) or (event["severity"] if type(event.get("severity")) is int else None),
         "rule_title": name, "signature": _text(signature),
+        "event_message": _text(event.get("message") or details.get("message"), 1024),
+        "subject": _text(event.get("subject") or details.get("subject"), 256),
+        "event_category": category, "event_type": event_type,
+        "session_id": _text(event.get("sessionId") or details.get("sessionId"), 96),
+        "flow_id": _text(event.get("flowId") or details.get("flowId"), 96),
+        "reported_direction": _text(event.get("direction") or details.get("direction"), 48),
+        "sensor": _text(event.get("sensor") or details.get("sensor"), 128),
+        # Only explicit translated endpoints paired with this event's complete observed flow.
+        "nat_original": {side: _side(values.get("original")) for side, values in (
+            ("source", event.get("origin")), ("destination", event.get("target")),
+        ) if isinstance(values, dict) and isinstance(values.get("original"), dict)} if flow_reported else {},
         "action": action, "action_result": result,
         "traffic_disposition": disposition, "event_at": _stamp(event.get("@timestamp")),
         "repeats": echoes if type(echoes) is int and 0 < echoes < 10**9 else 0,

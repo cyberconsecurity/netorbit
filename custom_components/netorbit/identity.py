@@ -164,6 +164,7 @@ def reconcile_identities(
                reason="several_devices_use_this_address")
 
     controller: dict[str, list[dict]] = defaultdict(list)
+    controller_addresses = defaultdict(set)
     for row in evidence:
         if row["relationship_type"] != "unifi_device":
             continue
@@ -171,6 +172,8 @@ def reconcile_identities(
         if not mac:
             continue
         controller[mac].append(row)
+        if row["freshness"] == "current" and (address := row["context"].get("ip")):
+            controller_addresses[identity(address)].add(mac)
     owners: dict[str, str] = {}
     for mac, reports in controller.items():
         row = max(reports, key=lambda report: (report["freshness"] == "current", report.get("observed_at") or ""))
@@ -182,6 +185,7 @@ def reconcile_identities(
         current = row["freshness"] == "current"
         matches = canonical({
             candidate for report in reports if report["freshness"] == "current" and report["context"].get("ip")
+            and len(controller_addresses[identity(report["context"]["ip"])]) == 1
             for candidate in by_ip.get(identity(report["context"]["ip"]), ())
         })
         mac_matches = canonical(by_mac.get(mac, ())) if current else set()

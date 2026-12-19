@@ -44,6 +44,34 @@ def test_forwarding_path_respects_tap_port_direction_and_excludes_monitor_copies
     assert trace_path(devices, rows, "Router", "capture")["status"] == "unknown_endpoint"
 
 
+def test_controller_summary_uses_verified_inline_path_with_separate_port_namespaces():
+    firewall, switch, tap = "hub:firewall", "hub:switch", "tap:inline"
+    devices = {
+        firewall: {"kind": "hub", "name": "Firewall", "interfaces": [{"name": "lan1"}]},
+        switch: {"kind": "hub", "name": "Core", "interfaces": [
+            {"name": "0/3", "controller_port": 3}, {"name": "1/3"},
+        ]},
+    }
+    inventory = PhysicalEndpoints({switch: devices[switch]})
+    assert inventory.interface(switch, "Port 3") == ("0/3", "resolved")
+    assert inventory.interface(switch, "Port 4") == ("Port 4", "unresolved")
+    assert not classify(Evidence(vendor="Nintendo", hostname="switch-3")).suggest
+    rows = [
+        _row("physical_cabling", tap, firewall, "A", "lan1"),
+        _row("physical_cabling", tap, switch, "B", "Port 3"),
+        _row("tap_forwarding", tap, tap, "A", "B"),
+        _row("tap_forwarding", tap, tap, "B", "A"),
+        _row("controller_uplink", switch, firewall, "Port 3", "controller uplink"),
+        _row("physical_cabling", firewall, "ISP router", "wan1", None),
+    ]
+    result = trace_path(devices, rows, "Core", "Firewall", layer="physical")
+    assert len(result["paths"]) == 1
+    hops = result["paths"][0]["hops"]
+    assert [hop["relationship"] for hop in hops] == ["physical_cabling", "tap_forwarding", "physical_cabling"]
+    assert any(row["relationship"] == "controller_uplink" for row in hops[1]["observations"])
+    assert trace_path(devices, rows, "Firewall", "ISP router", layer="physical")["status"] == "candidate"
+
+
 def test_paths_distinguish_vlan_reachability_parallel_links_and_route_scope():
     switch, router, pc = "hub:switch", "hub:router", "pc"
     devices = {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.0rc12
+
+- Reconcile controller uplinks through verified inline TAPs. Show declared cable endpoints and group learned reachability with its port evidence.
+- Distinguish observed addresses, address owners, NAT boundaries, original endpoints and sensors. Show sanitized event fields, unresolved attribution and administrative changes.
+- Reconcile Zabbix monitoring objects by canonical identity and site. Keep service dependencies, multiple manual mappings and existing item IDs.
+- Prioritize infrastructure in Physical and Performance and logical dependencies in Logical. Show wired and mesh uplinks in Wireless and retain graph and detail state across refreshes.
+- Show exact cumulative interface totals, internal readings, combined RX/TX and available error and discard history. Display raw peaks beside plotted averages and let operators dismiss charts.
+- Show the integration and card versions, mismatch status, last successful refresh and collector coverage in Basecamp.
+
 ## 2026.12.0rc11
 
 - Publish reported FortiSwitch management addresses and canonical interfaces. Show correlated Zabbix traffic, utilization, speed, errors and discards by direction and sample freshness on ports and physical links. Keep aggregate readings with their logical interface.

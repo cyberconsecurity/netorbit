@@ -121,15 +121,30 @@ def inline_adjacencies(rows: list[dict], inline: dict | None = None) -> dict:
     if inline is None:
         inline = _inline_connections(rows)
     supporting = defaultdict(list)
+    aggregates = {(row["local_device"], row["local_interface"]): set(row["context"].get("members") or ())
+                  for row in rows if row.get("relationship_type") == "interface_configuration"
+                  and row.get("freshness") == "current"}
+    direct = {frozenset((row["local_device"], row["remote_device"])) for row in rows
+              if row.get("relationship_type") == "physical_cabling" and row.get("classification") == "confirmed"
+              and row.get("freshness") == "current"}
+    def compatible(device, reported, cabled):
+        return reported in (None, cabled) or cabled in aggregates.get((device, reported), ())
+
     for row in rows:
         kind = row.get("relationship_type")
         if kind not in ("protocol_adjacency", "controller_uplink") or (row.get("context") or {}).get("layer") == "wireless":
             continue
         local, remote = row.get("local_device"), row.get("remote_device")
         local_port, remote_port = row.get("local_interface"), row.get("remote_interface")
-        matches = {(tap, a, b) for (device, port), chains in inline.items()
-                   if device == local and local_port in (None, port)
-                   for (peer, peer_port), tap, a, b in chains if peer == remote and remote_port in (None, peer_port)}
+        candidates = [(port, peer_port, (tap, a, b)) for (device, port), chains in inline.items()
+                      if device == local for (peer, peer_port), tap, a, b in chains if peer == remote]
+        matches = {pair for port, peer_port, pair in candidates
+                   if compatible(local, local_port, port) and compatible(remote, remote_port, peer_port)}
+        # Controller summaries can report the managed relationship without physical port identities.
+        # Keep a separately verified direct cable eligible and require a unique inline chain.
+        if (not matches and (kind == "controller_uplink" or (row.get("context") or {}).get("protocol") == "fortilink")
+                and frozenset((local, remote)) not in direct):
+            matches = {pair for _port, _peer_port, pair in candidates}
         if len(matches) == 1:
             tap, first, second = next(iter(matches))
             supporting[tap, first, second].append(row)

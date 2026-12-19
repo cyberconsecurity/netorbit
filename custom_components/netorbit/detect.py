@@ -30,6 +30,7 @@ _AP_RE = re.compile(r"(^|[^a-z])(uap|u6|u7|eap\d*|wap|ap|access[- ]?point|ac-?li
 _SWITCH_RE = re.compile(r"(^|[^a-z])(usw|switch|sw\d*|sg\d+|gs\d+|poe|tl-sg)([^a-z]|$)")
 _SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
+_CONSOLE_RE = re.compile(r"\b(?:nintendo|playstation|xbox)\b|\b(?:ps[345]|switch[- ]?oled)\b")
 
 AUTO_SCORE = 3
 SUGGEST_SCORE = 2
@@ -94,6 +95,11 @@ def classify(ev: Evidence) -> Verdict:
     kind: str | None = None
     vendor = (ev.vendor or "").lower()
     network_vendor = any(v in vendor for v in NETWORK_VENDORS)
+    product = " ".join(value for value in (
+        ev.vendor, ev.registry_model, ev.registry_name, ev.hostname, ev.label,
+    ) if value)
+    if not ev.snmp_bridge and _CONSOLE_RE.search(product.casefold()):
+        return Verdict(0, None, [])
 
     if ev.snmp_bridge:
         score += 3

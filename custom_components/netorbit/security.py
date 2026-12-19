@@ -13,7 +13,10 @@ from .topology import RelationshipEvidence
 
 MAX_DETECTIONS = 200
 CORROBORATION_WINDOW = 900
+SESSION_WINDOW = 30
 _CLOSED = {"completed", "merged", "ignored", "false positive"}
+_ADMIN_CATEGORIES = {"configuration", "configuration_change", "configuration change",
+                     "administrative_change", "administrative change"}
 # Ad and tracker filtering is an ordinary DNS policy result, not a threat.
 _FILTERING = re.compile(r"\b(ad[- ]?block\w*|ad[- ]?guard|pi-?hole|advertis\w*|tracker (?:domain|block)\w*)\b", re.I)
 
@@ -44,6 +47,7 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
         status = (alert["status"] or "").casefold()
         false_positive = status == "false positive" or any(tag.casefold() == "false positive" for tag in alert["tags"])
         source, target = alert["adversary"], alert["target"]
+        direction = alert.get("reported_direction")
         out.append({
             "provider": "utmstack", "source": "utmstack_alerts", "record_id": alert["id"], "name": alert["name"],
             "reason": alert["reason"] or " · ".join(v for v in (alert["category"], alert["technique"]) if v) or None,
@@ -51,14 +55,19 @@ def utmstack_detections(alerts: Iterable[dict]) -> list[dict[str, Any]]:
             "severity_label": alert["severity"], "severity_rank": {"low": 1, "medium": 2, "high": 3}.get(alert["severity"], 0),
             "workflow_status": alert["status"], "disposition": alert.get("traffic_disposition"),
             **{field: alert.get(field) for field in ("event_severity", "rule_title", "signature", "action",
-                                                    "action_result", "authentication_result", "service", "event_at", "flow_basis")},
+                "action_result", "authentication_result", "service", "event_at", "flow_basis", "original_severity",
+                "event_message", "subject", "session_id", "flow_id", "nat_original", "reported_direction")},
+            "event_role": "administrative_change" if {
+                (alert.get(field) or "").casefold() for field in ("event_category", "event_type", "category")
+            } & _ADMIN_CATEGORIES else "detection",
             "active": not false_positive and status not in _CLOSED,
             "started_at": alert["started_at"], "updated_at": alert["updated_at"], "repeats": alert["repeats"],
             "source_ip": source["ip"], "source_host": source["host"], "source_mac": source["mac"], "source_port": source["port"],
             "destination_ip": target["ip"], "destination_host": target["host"], "destination_mac": target["mac"],
             "destination_port": target["port"], "protocol": alert["protocol"],
-            "direction": _direction(source["ip"], target["ip"]), "direction_basis": "address_scope", "provider_version": alert.get("version"),
-            "reported_by": " · ".join(v for v in (alert["data_type"], alert["data_source"]) if v) or None,
+            "direction": direction.casefold() if direction else _direction(source["ip"], target["ip"]),
+            "direction_basis": "reported" if direction else "address_scope", "provider_version": alert.get("version"),
+            "reported_by": alert.get("sensor") or " · ".join(v for v in (alert["data_type"], alert["data_source"]) if v) or None,
             "freshness": alert.get("freshness", "current"),
         })
     return out
@@ -74,17 +83,28 @@ def zabbix_detections(rows: Iterable[dict]) -> list[dict[str, Any]]:
     for row in rows:
         context = row["context"]
         current = row["relationship_type"] == "monitoring_problem"
-        if context.get("category") != "security" or not (current or
+        if context.get("category") not in ("security", "administrative_change") or not (current or
                 row["relationship_type"] == "monitoring_event" and context.get("event_value") == "problem"):
             continue
         if context["event_id"] in out or is_filtering(context.get("name")):
             continue
         flow, severity = context.get("detection") or {}, context.get("severity")
+        event_at, session_at = _at(context.get("started_at")), _at(flow.get("session_at"))
+        has_session = bool(flow.get("session_id") and event_at is not None and session_at is not None
+                           and abs(event_at - session_at) <= SESSION_WINDOW)
         out[context["event_id"]] = {
             "provider": "zabbix", "source": "zabbix_problems", "record_id": context["event_id"],
             "name": flow.get("signature") or context.get("name") or "Tagged security event", "reason": context.get("name"),
             "rule_title": context.get("name"),
-            **{field: flow.get(field) for field in ("signature", "action", "action_result", "event_severity")},
+            "event_role": "administrative_change" if context["category"] == "administrative_change" else "detection",
+            "original_severity": severity,
+            "event_at": context.get("started_at"),
+            "flow_basis": "last_event" if has_session else None,
+            "nat_original": {side: {"ip": flow.get(f"original_{side}_ip"), "port": flow.get(f"original_{side}_port")}
+                             for side in ("source", "destination")} if has_session else {},
+            **{field: flow.get(field) for field in ("signature", "action", "action_result", "event_severity",
+                "authentication_result", "session_id", "flow_id", "session_at")},
+            "reported_direction": flow.get("direction"),
             "severity_label": labels[severity] if severity is not None else None,
             "severity_rank": {0: 0, 1: 1, 2: 1, 3: 2, 4: 3, 5: 3}.get(severity, 0),
             "workflow_status": ("Resolved" if context.get("recovery_event_id") else "Suppressed" if current and context.get("suppressed")
@@ -95,7 +115,8 @@ def zabbix_detections(rows: Iterable[dict]) -> list[dict[str, Any]]:
             "source_host": None, "destination_host": None, "source_mac": None, "destination_mac": None,
             "direction": flow.get("direction") or _direction(flow.get("source_ip"), flow.get("destination_ip")),
             "direction_basis": "reported" if flow.get("direction") else "address_scope",
-            "reported_by": "Zabbix", "reporting_device": row["local_device"], "url": context.get("url"),
+            "reported_by": "Zabbix", "monitoring_object": row.get("remote_device"), "url": context.get("url"),
+            "reporting_device": row["local_device"],
             "freshness": row["freshness"],
         }
     return list(out.values())
@@ -126,14 +147,16 @@ def corroborate(records: list[dict]) -> list[list[dict]]:
         when = _at(record["started_at"])
         for group in groups if all(pair) else ():
             first = group[0]
-            if (first["source_ip"], first["destination_ip"]) != pair or first["active"] != record["active"]:
+            if ((first["source_ip"], first["destination_ip"]) != pair or first["active"] != record["active"]
+                    or first.get("event_role", "detection") != record.get("event_role", "detection")):
                 continue
             ports = {row["destination_port"] for row in (first, record)} - {None}
+            source_ports = {row.get("source_port") for row in (first, record)} - {None}
             other = _at(first["started_at"])
             near = when is not None and other is not None and abs(when - other) <= CORROBORATION_WINDOW
             same_name = first["name"].casefold() == record["name"].casefold()
             protocols = {row["protocol"].casefold() for row in (first, record) if row.get("protocol")}
-            if near and len(ports) < 2 and len(protocols) < 2 and same_name and first["provider"] != record["provider"]:
+            if near and len(ports) < 2 and len(source_ports) < 2 and len(protocols) < 2 and same_name and first["provider"] != record["provider"]:
                 home = group
                 break
         if home is None:
@@ -160,6 +183,8 @@ def virtual_endpoints(rows: Iterable[dict]) -> dict[str, set[str]]:
 def detection_evidence(
     records: list[dict], statuses: dict[str, dict], endpoints: dict[str, set[str]],
     administrative_context: dict[str, dict] | None = None,
+    nat_boundaries: set[str] | None = None,
+    wan_addresses: dict[str, set[str]] | None = None,
 ) -> tuple[list[RelationshipEvidence], bool]:
     """Evidence rows for grouped detections. `endpoints` maps current IPs and MACs to map nodes."""
     def locate(record: dict, side: str) -> tuple[str | None, str | None]:
@@ -174,13 +199,44 @@ def detection_evidence(
                 return next(iter(matches)), basis
         return None, "Ambiguous endpoint" if mac or addresses else None
 
+    def attribution(record: dict, side: str) -> dict:
+        address = record.get(f"{side}_ip")
+        owners = endpoints.get(address, set())
+        owner = next(iter(owners)) if len(owners) == 1 else None
+        node, basis = locate(record, side)
+        boundaries = (wan_addresses or {}).get(address, set()) | (
+            owners & (nat_boundaries or set()) if address and ip_address(address).is_global else set()
+        )
+        boundary = next(iter(boundaries)) if len(boundaries) == 1 else None
+        original = (record.get("nat_original") or {}).get(side, {})
+        original_node = None
+        matched = False
+        # Embedded translation evidence shares the event timestamp and the observed flow.
+        # An alert summary, or a timestamp without both ports and protocol, is insufficient.
+        if record.get("freshness") != "stale" and record.get("flow_basis") == "last_event" and _at(record.get("event_at")) is not None and (
+            all(record.get(field) for field in ("source_ip", "destination_ip", "source_port", "destination_port", "protocol"))
+            and original.get("ip") and original.get("port")
+            and (original["ip"], original["port"]) != (address, record.get(f"{side}_port"))
+        ):
+            matched = True
+            original_node, _ = locate({f"{side}_ip": original["ip"], f"{side}_mac": original.get("mac")}, side)
+            node, basis = original_node, "Original endpoint reported in the same flow event"
+        elif boundaries:
+            node, basis = None, "Unresolved attribution at the NAT boundary"
+        return {
+            f"{side}_node": node, f"{side}_match": basis, f"{side}_address_owner": owner,
+            f"{side}_nat_boundary": boundary, f"{side}_original_node": original_node,
+            f"{side}_original_ip": original.get("ip") if matched else None,
+            f"{side}_original_port": original.get("port") if matched else None,
+        }
+
     administrative_context = administrative_context or {}
     rows = []
     groups = corroborate(records)
     for group in groups[:MAX_DETECTIONS]:
         lead = group[0]
-        source, source_basis = locate(lead, "source")
-        target, target_basis = locate(lead, "destination")
+        parties = {**attribution(lead, "source"), **attribution(lead, "destination")}
+        source, target = parties["source_node"], parties["destination_node"]
         source_scope = "internal" if source else _scope(lead.get("source_ip"))
         target_scope = "internal" if target else _scope(lead.get("destination_ip"))
         direction = "host_local" if lead.get("flow_basis") == "host_local" else lead.get("direction") if lead.get("direction_basis") == "reported" else {
@@ -188,14 +244,21 @@ def detection_evidence(
         }.get((source_scope, target_scope))
         stale = any(row.get("freshness") == "stale" for row in group) or statuses.get(lead["source"], {}).get("status") == "failed"
         times = sorted(row["started_at"] for row in group if row["started_at"])
+        disposition = (lead.get("disposition") or "").casefold()
+        normalized_disposition = ("allowed" if disposition in {"accept", "accepted", "allow", "allowed"} else "denied"
+                                  if disposition in {"denied", "deny", "blocked", "block", "dropped", "drop", "reject", "rejected"} else None)
+        auth = (lead.get("authentication_result") or "").casefold()
+        normalized_auth = ("success" if auth in {"success", "succeeded", "successful"} else "failure"
+                           if auth in {"failure", "failed", "unsuccessful"} else None)
         rows.append(RelationshipEvidence(
             source or target or f"detection:{lead['provider']}:{lead['record_id']}", None, None, "security_detection", lead["source"],
             lead["started_at"], "stale" if stale else "current", "confirmed", target if source else None, None,
             {
                 "layer": "security", **{key: value for key, value in lead.items() if key != "source"},
                 "first_seen": times[0] if times else None, "last_seen": times[-1] if times else None,
-                "source_node": source, "source_match": source_basis, "destination_node": target, "destination_match": target_basis,
+                **parties,
                 "source_scope": source_scope, "destination_scope": target_scope, "direction": direction,
+                "normalized_disposition": normalized_disposition, "normalized_authentication_result": normalized_auth,
                 "source_admin_context": administrative_context.get(source),
                 "destination_admin_context": administrative_context.get(target),
                 "providers": sorted({row["provider"] for row in group}), "report_count": len(group),

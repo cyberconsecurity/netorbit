@@ -171,6 +171,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(await inspect.isVisible());
 
   await open("atlasdense");
+  await card.locator(".atlas-build summary").click();
+  assert.match(await card.locator(".atlas-build").innerText(), /Backend 2026\.12\.0rc12 · Card 2026\.12\.0rc12[\s\S]*Last successful refresh[\s\S]*Collector/);
+  await card.locator(".atlas-build summary").click();
+  assert.ok(await card.locator("svg.map").isVisible(), "dense Overview");
   await view("physical");
   assert.ok(await graph.locator(".atlas-box").count() < 40, "150 endpoints remain grouped");
   await geometry("dense physical");
@@ -187,6 +191,12 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(Number(await graph.locator("svg").getAttribute("data-atlas-scale")) >= 0.72);
   assert.match(await inspect.innerText(), /198.18.4.212\/30[\s\S]*Next hop 198.51.100.1/);
   await shot("logical-focused");
+  await query.fill("");
+  for (const name of ["virtual", "wireless", "monitoring", "performance", "security"]) {
+    await view(name);
+    assert.ok(await graph.locator("svg").isVisible(), `dense ${name} graph`);
+    await geometry(`dense ${name}`);
+  }
 
   await open("atlasquiet");
   await view("security");

@@ -64,6 +64,46 @@ async def test_zabbix_host_batches_finish_without_losing_later_hosts() -> None:
     assert snapshot.hosts.data[-1]["host_id"] == str(MAX_HOSTS + 1)
 
 
+async def test_remote_sites_services_and_multiple_manual_objects_share_existing_items() -> None:
+    def interface(ident, ip):
+        return {"interfaceid": ident, "ip": ip, "useip": "1"}
+
+    async def get(method, params):
+        if method == "host.get":
+            return [
+                {"hostid": "1", "name": "Remote switch", "interfaces": [interface("11", "192.0.2.2")],
+                 "tags": [{"tag": "netorbit.site", "value": "Example branch"}]},
+                {"hostid": "2", "name": "Another monitoring object for the same switch"},
+                {"hostid": "3", "name": "Synthetic web check", "interfaces": [interface("31", "127.0.0.1")],
+                 "tags": [{"tag": "netorbit.depends_on", "value": "1"}]},
+                {"hostid": "4", "name": "Unscoped switch", "interfaces": [interface("41", "192.0.2.2")]},
+                {"hostid": "5", "name": "Excluded", "tags": [{"tag": "netorbit.scope", "value": "out_of_scope"}]},
+            ]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            return [{"itemid": "50", "hostid": "2", "key_": "net.if.in[uplink]", "units": "bps",
+                     "value_type": "3", "lastvalue": "0", "lastclock": "1767225600", "state": "0"}]
+        return []
+
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), stamp.isoformat())
+    devices = {
+        "unifi:branch": {"ips": ("192.0.2.2", "192.0.2.22"), "sites": {"example branch"},
+                         "zabbix_host_id": "2", "interfaces": [{"name": "uplink"}], "object_kind": "infrastructure"},
+        "hub:local": {"ips": ("192.0.2.2",), "sites": {"headquarters"}},
+    }
+    rows, _ = zabbix_evidence(zabbix_connection(URL, TOKEN, 60), snapshot, devices, stamp)
+    matched = [row.context for row in rows["unifi:branch"] if row.relationship_type == "monitoring_host"]
+    assert [(row["host_id"], row["mapping_basis"]) for row in matched] == [("1", "identity"), ("2", "manual")]
+    [item] = [row for row in rows["unifi:branch"] if row.relationship_type == "monitoring_metric"]
+    assert item.local_interface == "uplink" and item.context["item_id"] == "50" and item.context["value"] == 0
+    unmapped = {row.context["host_id"]: row.context for row in rows[None] if row.relationship_type == "monitoring_host"}
+    assert unmapped["3"]["monitored_object_kind"] == "synthetic_check" and unmapped["3"]["reconciliation"] == "service_object"
+    assert unmapped["4"]["reconciliation"] == "ambiguous"
+    assert unmapped["5"]["reconciliation"] == "out_of_scope"
+    [dependency] = [row for row in rows[None] if row.relationship_type == "monitoring_dependency"]
+    assert dependency.context["dependency_host_id"] == "1"
+
+
 async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log() -> None:
     async def get(method, params):
         if method == "host.get":

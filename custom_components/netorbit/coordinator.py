@@ -236,6 +236,7 @@ class NetOrbitData:
     suggested_hubs: list[dict[str, Any]] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
     last_scan: str | None = None
+    last_refresh: str | None = None
     topology_changes: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -542,6 +543,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._save()
         self._alive_keys = {k for k, _ in alive}
         data = self._build(now, self._alive_keys)
+        data.last_refresh = dt_util.utcnow().isoformat()
         self._fire_transitions(data)
         return data
 
@@ -562,6 +564,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._infer_layout(now)
             self._save()
         data = self._build(now, self._alive_keys)
+        data.last_refresh = self.data.last_refresh
         self.async_set_updated_data(data)
 
     async def _sweep(self, now: datetime) -> None:
@@ -1884,6 +1887,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             "traffic": inventory.data.traffic.get(index),
                             "observed_at": inventory.status.last_success_at,
                             "freshness": "current" if inventory.status.status == "success" else "stale",
+                            "counters": {f"{side}_bytes": str(value) for side in ("rx", "tx")
+                                         if (value := getattr(info, f"{side}_octets")) is not None},
                         }
                         for index, info in by_index.items()
                     ]
@@ -1990,9 +1995,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         by_mac.get(mac, mac), classification="inferred", local_device=fortigate_key, mac=mac, ip=ip, reported_interface=reported,
                     )
                 for name, counters in fortigate_interface_metrics(self._forti_reads[INTERFACES_PATH].data).items():
+                    physical = any(info["name"] == name for info in self._fgt_ports.values())
                     record(
                         "fortigate_interfaces", "interface_counters", name, forti_ports.get(name),
                         classification="confirmed", local_device=fortigate_key, layer="performance", **counters,
+                        physical=physical, counters={key: str(value) for key, value in counters.items()},
                     )
 
             if serial and self._forti_reads:
@@ -2197,10 +2204,20 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         admin_context.setdefault(canonical, {}).setdefault(field, set()).add(value)
         for value, keys in virtual_endpoints(root.relationship_evidence or ()).items():
             endpoints.setdefault(value, set()).update(redirects.get(key, key) for key in keys)
+        wan_addresses = defaultdict(set)
+        for row in root.relationship_evidence or ():
+            context = row["context"]
+            if (row["relationship_type"] == "interface_configuration" and row["freshness"] == "current"
+                    and row["source"].startswith("fortigate_interface_config") and context.get("role") == "wan"):
+                for value in (context.get("address"), *(context.get("addresses") or ())):
+                    if value:
+                        key = row["local_device"]
+                        wan_addresses[value.split("/", 1)[0]].add(redirects.get(key, key))
         rows, limited = detection_evidence(records, root.topology_collections or {}, endpoints, {
             key: {field: " / ".join(sorted(values))[:160] for field, values in fields.items()}
             for key, fields in admin_context.items()
-        })
+        }, {redirects.get(key, key) for key, node in nodes.items() if node.topology_role == "firewall"}
+            | ({self._fortigate_node_key(nodes)} if self._forti_reads else set()), wan_addresses)
         root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
         if limited:
             stamp = dt_util.utcnow().isoformat()
@@ -2249,6 +2266,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 "zabbix_host_id": node.fields.get("Zabbix host ID"),
                 "interface_map": parse_interface_map(node.fields.get("Zabbix interfaces")),
                 "interfaces": entries[node.key]["interfaces"],
+                "object_kind": "endpoint" if node.topology_role == "endpoint" else "infrastructure"
+                if node.topology_role and node.topology_role != "remote_site" else "unknown",
             }
             for node in nodes.values()
         }
@@ -2263,7 +2282,21 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     else:
                         addr.append(alias)
                         names.append(alias)
-            identities[key] = {"ips": addr, "macs": macs, "dns": names, "interfaces": identity["interfaces"]}
+            identities[key] = {"ips": addr, "macs": macs, "dns": names, "interfaces": identity["interfaces"],
+                               "object_kind": "infrastructure"}
+        for node in nodes.values():
+            for row in node.relationship_evidence or ():
+                if row["relationship_type"] != "unifi_device" or row["freshness"] != "current":
+                    continue
+                key, context = row["local_device"], row["context"]
+                ident = identities.setdefault(key, {"interfaces": entries[key]["interfaces"],
+                                                    "object_kind": "infrastructure"})
+                ident["ips"] = (*ident.get("ips", ()), context.get("ip"))
+                ident["macs"] = (*ident.get("macs", ()), context.get("mac"))
+                ident["dns"] = (*ident.get("dns", ()), context.get("controller_name"))
+                source = row["source"]
+                label = (root.topology_collections or {}).get(source, {}).get("label")
+                ident.setdefault("sites", set()).update(value.casefold() for value in (source.partition(":")[2], label) if value)
         for row in root.relationship_evidence or ():
             if row["relationship_type"] not in ("guest_placement", "virtual_interface"):
                 continue
@@ -2284,9 +2317,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             if physical not in identities or virtual not in identities:
                 continue
             data, target = identities.pop(physical), identities[virtual]
-            for field in ("zabbix_host_id", "interface_map"):
-                if data.get(field) and not target.get(field):
-                    target[field] = data[field]
+            target["zabbix_host_ids"] = (*target.get("zabbix_host_ids", ()), *data.get("zabbix_host_ids", ()),
+                                         *str(data.get("zabbix_host_id") or "").split(","))
+            target["interface_map"] = {**(data.get("interface_map") or {}), **(target.get("interface_map") or {})}
+            target["sites"] = set(target.get("sites", ())) | set(data.get("sites", ()))
+            target["interfaces"] = [*target.get("interfaces", ()), *data.get("interfaces", ())]
             target["macs"] = (*target.get("macs", ()), *data.get("macs", ()), data.get("mac"))
             target["ips"] = (*target.get("ips", ()), *data.get("ips", ()), data.get("ip"))
             target["dns"] = (*target.get("dns", ()), *data.get("dns", ()))
@@ -2452,6 +2487,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     candidates = [item for item in entry["interfaces"] if item.get("name") == row["local_interface"]]
                     if len(candidates) == 1 and controller_interface(candidates, context) is candidates[0]:
                         item = candidates[0]
+                        item["controller_port"] = context["port"]
                         item["altnames"] = sorted({*(item.get("altnames") or ()), *_port_names(context)})
         virtual_claims = {}
         for row in root.relationship_evidence or ():
@@ -2510,6 +2546,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if row["relationship_type"] not in ("physical_cabling", "monitor_cabling"):
                     continue
                 if row["source"] == "manual_cabling":
+                    # Verified cable conflicts are recomputed after resolving the endpoints.
+                    row["classification"] = "confirmed"
                     original_device, original_port = row["remote_device"], row["remote_interface"]
                     remote, state = endpoints.device(original_device)
                     port, port_state = endpoints.interface(remote, original_port) if state == "resolved" else (
@@ -2520,6 +2558,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         remote_reference=original_device, remote_interface_reference=original_port,
                         local_interface_reference=row["local_interface"], local_interface_resolution=local_state,
                         remote_device_resolution=state, remote_interface_resolution=port_state,
+                        remote_declared=state == "unresolved",
                         node_key=remote if state == "resolved" else None,
                     )
                     row.update(local_interface=local, remote_device=remote, remote_interface=port)
@@ -2538,6 +2577,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
         observations = [row for node in nodes.values() for row in node.relationship_evidence or ()
                         if row["relationship_type"] in ("physical_cabling", "monitor_cabling", "protocol_adjacency")]
+        inline = {id(row) for reports in inline_adjacencies(observations).values() for row in reports}
+        observations = [row for row in observations if id(row) not in inline]
         for raw, normalized in zip(observations, classify_conflicts([RelationshipEvidence(**row) for row in observations]), strict=True):
             raw["classification"] = normalized.classification
 

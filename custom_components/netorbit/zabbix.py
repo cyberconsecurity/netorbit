@@ -175,6 +175,14 @@ def _host(raw: dict) -> dict[str, Any] | None:
     inventory = raw.get("inventory") if isinstance(raw.get("inventory"), dict) else {}
     macs = [mac for name in ("macaddress_a", "macaddress_b") if (mac := normalize_mac(inventory.get(name)))]
     interfaces = []
+    tags: dict[str, set[str]] = {}
+    for tag in (raw["tags"][:64] if isinstance(raw.get("tags"), list) else ()):
+        if isinstance(tag, dict) and tag.get("tag") in ("netorbit.kind", "netorbit.site", "netorbit.scope", "netorbit.depends_on"):
+            if value := _text(tag.get("value")):
+                tags.setdefault(tag["tag"], set()).add(value)
+    def unique(name):
+        values = tags.get(f"netorbit.{name}", ())
+        return next(iter(values)) if len(values) == 1 else None
     reported = raw.get("interfaces")
     for interface in reported[:64] if isinstance(reported, list) else ():
         if not isinstance(interface, dict) or not (ident := zabbix_id(interface.get("interfaceid"))):
@@ -188,6 +196,8 @@ def _host(raw: dict) -> dict[str, Any] | None:
         "host_id": key, "technical_name": _text(raw.get("host")), "name": _text(raw.get("name")),
         "monitoring_enabled": {"0": True, "1": False}.get(str(raw.get("status"))),
         "macs": macs, "interfaces": interfaces, "interfaces_truncated": isinstance(reported, list) and len(reported) > 64,
+        "object_kind": unique("kind"), "site": unique("site"), "scope": unique("scope"),
+        "depends_on": sorted({ident for value in tags.get("netorbit.depends_on", ()) if (ident := zabbix_id(value))}),
     }
 
 
@@ -204,6 +214,8 @@ def _category(raw: dict) -> str:
         return "security_control"
     if values & {"performance", "interface_performance"}:
         return "performance"
+    if values & {"configuration_change", "administrative_change"}:
+        return "administrative_change"
     if values & {"threat", "ids", "ips", "intrusion", "malware", "detection"}:
         return "security"
     # A generic security tag usually marks a control or hardening check, not an observed threat.
@@ -220,6 +232,10 @@ _DETECTION_TAGS = {
     "source_port": "source_port", "destination_port": "destination_port", "protocol": "protocol", "proto": "protocol",
     "direction": "direction", "signature": "signature", "disposition": "disposition",
     "action": "action", "action_result": "action_result", "event_severity": "event_severity",
+    "authentication_result": "authentication_result", "session_id": "session_id", "flow_id": "flow_id",
+    "original_source_ip": "original_source_ip", "original_source_port": "original_source_port",
+    "original_destination_ip": "original_destination_ip", "original_destination_port": "original_destination_port",
+    "session_at": "session_at",
 }
 
 
@@ -235,6 +251,8 @@ def _detection(raw: dict) -> dict[str, Any]:
             value = _ip(value)
         elif field_name.endswith("_port"):
             value = int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value) and 0 < int(value) < 65536 else None
+        elif field_name == "session_at":
+            value = _timestamp(value)
         else:
             value = value.strip()[:64] if isinstance(value, str) and value.strip() and value.isprintable() else None
         if value is not None:
@@ -315,6 +333,7 @@ def _metric(raw: dict) -> dict[str, Any] | None:
         "host_id": host, "item_id": item, "value_type": 3 if str(raw.get("value_type")) == "3" else 0, "key": key, "metric": name, "name": _text(raw.get("name")),
         "interface": interface, "if_index": int(if_index[1]) if if_index else None, "units": _text(raw.get("units")),
         "value": sample, "status_value": status_value, "sample_at": stamp, "supported": {"0": True, "1": False}.get(str(raw.get("state"))),
+        "exact_value": str(sample) if type(sample) is int and abs(sample) >= 2**53 else None,
         "sampling_interval_s": _cadence(raw.get("delay")), "master_item_id": zabbix_id(raw.get("master_itemid")),
     }
 
@@ -452,6 +471,7 @@ async def collect_zabbix(
         "output": ["hostid", "host", "name", "status"],
         "selectInterfaces": ["interfaceid", "ip", "dns", "useip", "type", "available"],
         "selectInventory": ["macaddress_a", "macaddress_b"], "limitSelects": 65,
+        "selectTags": ["tag", "value"],
     }
     problem_params = {
         "output": ["eventid", "objectid", "name", "severity", "clock", "acknowledged", "suppressed"],
@@ -705,10 +725,12 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
     points = []
     for row in raw[:2000]:
         try:
-            at, value = int(row["clock"]), float(row["value"])
+            at = int(row["clock"])
+            value = int(row["value"]) if item["value_type"] == 3 else float(row["value"])
         except (KeyError, ValueError, TypeError, OverflowError):
             continue
-        if math.isfinite(value) and stamp - hours * 3600 <= at <= stamp:
+        valid = 0 <= value < 2**64 if item["value_type"] == 3 else math.isfinite(value)
+        if valid and stamp - hours * 3600 <= at <= stamp:
             points.append((at, value))
     points.sort()
     intervals = sorted(second[0] - first[0] for first, second in zip(points, points[1:]) if second[0] > first[0])
@@ -719,6 +741,8 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
         values = [value for _at, value in points]
         result["summary"] = {"latest": values[-1], "minimum": min(values), "maximum": max(values),
                              "average": math.fsum(value / len(values) for value in values)}
+        result["summary_exact"] = {key: str(value) for key, value in result["summary"].items()
+                                   if type(value) is int and abs(value) >= 2**53}
     result["window"] = [stamp - hours * 3600, stamp]
     result["gaps"] = gaps[:64]
     size = max(1, math.ceil(len(points) / MAX_HISTORY_POINTS))
@@ -731,8 +755,26 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
             "samples": len(points), "averaged": size > 1}
 
 
+_DEVICE_OBJECTS = {"infrastructure", "endpoint", "unknown"}
+_SERVICE_OBJECTS = {"application", "cloud_service", "synthetic_check", "aggregate_health"}
+
+
+def _physical_address(value):
+    address = _ip(value)
+    if address:
+        parsed = ip_address(address)
+        if not (getattr(parsed, "ipv4_mapped", None) or parsed).is_loopback:
+            return address
+    return None
+
+
+def _host_dns(interface):
+    dns = (interface.get("dns") or "").casefold().rstrip(".")
+    return dns if dns and dns != "localhost" and not dns.endswith(".localhost") else None
+
+
 def _unmapped_reason(host: dict) -> str:
-    if host["macs"] or any(i["ip"] and i["use_ip"] or i["dns"] for i in host["interfaces"]):
+    if host["macs"] or any(_physical_address(i["ip"]) and i["use_ip"] or _host_dns(i) for i in host["interfaces"]):
         return "no_device_with_this_address"
     return "host_reports_no_address"
 
@@ -754,7 +796,7 @@ def zabbix_evidence(
     explicit: dict[str, set[str]] = {}
     for key, device in devices.items():
         for address in (device.get("ip"), *device.get("ips", ())):
-            if value := _ip(address):
+            if value := _physical_address(address):
                 addresses.setdefault(value, set()).add(key)
         for mac in (device.get("mac"), *device.get("macs", ())):
             if value := normalize_mac(mac):
@@ -762,51 +804,78 @@ def zabbix_evidence(
         for dns in device.get("dns", ()):
             if isinstance(dns, str) and dns:
                 dns_names.setdefault(dns.casefold().rstrip("."), set()).add(key)
-        if hostid := zabbix_id(device.get("zabbix_host_id")):
-            explicit.setdefault(hostid, set()).add(key)
+        for value in (*device.get("zabbix_host_ids", ()), *str(device.get("zabbix_host_id") or "").split(",")):
+            if hostid := zabbix_id(value.strip()):
+                explicit.setdefault(hostid, set()).add(key)
 
     def add(
         source: str, kind: str, hostid: str | None, device: str | None, *,
         classification: str = "confirmed", interface: str | None = None, timestamp: str | None = None,
-        stale: bool = False, **context: Any,
+        stale: bool = False, related_host_id: str | None = None, **context: Any,
     ) -> None:
         info = collections[source]
         monitored = f"zabbix:host:{hostid}" if hostid else None
+        related = f"zabbix:host:{related_host_id}" if related_host_id else monitored
         rows.setdefault(device, []).append(RelationshipEvidence(
             device or monitored or "zabbix", interface, None, kind, source, timestamp or info["last_success_at"],
-            "stale" if stale or info["status"] == "failed" else "unknown" if info["status"] == "partial" and timestamp is None else "current", classification, monitored, None,
+            "stale" if stale or info["status"] == "failed" else "unknown" if info["status"] == "partial" and timestamp is None else "current", classification, related, None,
             {"layer": "monitoring", **context},
         ))
 
     matching = {}
+    known_hosts = {host["host_id"] for host in snapshot.hosts.data or ()}
     for host in snapshot.hosts.data or ():
         ident = host["host_id"]
         candidates = set(explicit.get(ident, ()))
         classification = "confirmed" if candidates else "inferred"
-        if not candidates:
+        kind = (host.get("object_kind") or "").casefold().replace(" ", "_").replace("-", "_")
+        kind = kind if kind in _DEVICE_OBJECTS | _SERVICE_OBJECTS else "unknown"
+        site = (host.get("site") or "").casefold()
+        outside = (host.get("scope") or "").casefold() == "out_of_scope"
+        reason = _unmapped_reason(host)
+        if kind == "unknown" and any(i["use_ip"] and i["ip"] and
+                                     ip_address(i["ip"]).is_loopback for i in host["interfaces"]) and reason == "host_reports_no_address":
+            kind = "synthetic_check"
+        if not candidates and kind in _DEVICE_OBJECTS and not outside:
             for mac in host["macs"]:
                 candidates.update(macs.get(mac, ()))
             for interface in host["interfaces"]:
-                if interface["use_ip"] and interface["ip"]:
+                if interface["use_ip"] and _physical_address(interface["ip"]):
                     candidates.update(addresses.get(interface["ip"], ()))
-                if not interface["use_ip"] and interface["dns"]:
-                    candidates.update(dns_names.get(interface["dns"].casefold().rstrip("."), ()))
+                if not interface["use_ip"] and (dns := _host_dns(interface)):
+                    candidates.update(dns_names.get(dns, ()))
+            if site:
+                candidates = {key for key in candidates if site in devices[key].get("sites", ())}
             if host["technical_name"]:
                 by_name = dns_names.get(host["technical_name"].casefold().rstrip("."), set())
+                if site:
+                    by_name = {key for key in by_name if site in devices[key].get("sites", ())}
                 if not candidates:
                     candidates.update(by_name)
                 elif len(candidates) > 1 and len(candidates & by_name) == 1:
                     candidates.intersection_update(by_name)
         device = next(iter(candidates)) if len(candidates) == 1 else None
+        if device and kind == "unknown":
+            kind = devices[device].get("object_kind") or "unknown"
+        disposition = ("matched" if device else "out_of_scope" if outside else "service_object"
+                       if kind in _SERVICE_OBJECTS or reason == "host_reports_no_address" and not candidates
+                       else "ambiguous" if candidates else "unmatched_device")
         matching[ident] = device
         add(
             "zabbix_hosts", "monitoring_host", ident, device,
             classification=classification if device else "conflicting" if candidates else "unknown",
             candidate_nodes=sorted(candidates)[:8],
             mapping_basis="manual" if explicit.get(ident) and device else "identity" if device else None,
-            mapping_reason=None if device else "several_devices_match" if candidates else _unmapped_reason(host),
+            mapping_reason=None if device else "several_devices_match" if candidates else reason,
+            reconciliation=disposition, monitored_object_kind=kind,
+            device_sites=sorted(devices[device].get("sites", ())) if device else [],
             url=f"{config.url}/zabbix.php?" + urlencode({"action": "problem.view", "hostids[0]": ident}), **host,
         )
+        for dependency in host.get("depends_on", ()):
+            if dependency != ident:
+                add("zabbix_hosts", "monitoring_dependency", ident, device, related_host_id=dependency,
+                    classification="confirmed" if dependency in known_hosts else "unknown",
+                    host_id=ident, dependency_host_id=dependency, site=host.get("site"))
     for problem in snapshot.problems.data or ():
         trigger_id, event_id = problem["trigger_id"], problem["event_id"]
         impacted = (snapshot.triggers.data or {}).get(trigger_id, []) or [None]

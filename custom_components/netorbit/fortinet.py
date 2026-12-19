@@ -440,14 +440,6 @@ def parse_fortigate_ports(interfaces: Any, lldp: Any) -> tuple[dict[int, dict[st
     return ports, neighbors
 
 
-def _interface_counters(row: dict[str, Any]) -> dict[str, int]:
-    return {
-        key: value
-        for key in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets", "rx_errors", "tx_errors", "rx_dropped", "tx_dropped")
-        if (value := _nonnegative(row.get(key))) is not None
-    }
-
-
 def fortiswitch_interface_id(serial: str, name: str) -> str:
     return f"fortiswitch:{serial.casefold()}:{name.casefold()}"
 
@@ -543,7 +535,7 @@ def fortigate_interface_metrics(payload: Any) -> dict[str, dict[str, Any]]:
     rows = payload.get("results") if isinstance(payload, dict) else None
     return {
         name: counters for name, row in rows.items()
-        if isinstance(row, dict) and (counters := _interface_counters(row))
+        if isinstance(row, dict) and (counters := _switch_counters(row))
     } if isinstance(rows, dict) else {}
 
 

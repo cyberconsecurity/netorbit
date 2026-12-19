@@ -582,3 +582,32 @@ def test_fortilink_authentication_preserves_destination_only_match_and_unknown_p
     assert detail["destination_node"] == "hub:managed" and detail["direction"] == "internal"
     assert (detail["service"], detail["protocol"], detail["authentication_result"], detail["disposition"]) == ("ssh", None, "success", None)
     assert detail["severity_label"] == "high"
+
+
+def test_public_address_owner_requires_complete_translation_evidence_for_attribution():
+    public, private, remote = "203.0.113.5", "192.0.2.18", "198.51.100.12"
+    owners = {public: {"hub:firewall"}, private: {"scanner"}}
+    wan = {public: {"hub:firewall"}}
+    event = {
+        "@timestamp": NOW.isoformat(), "protocol": "tcp", "sessionId": "synthetic-session",
+        "origin": {"ip": public, "port": 51000, "original": {"ip": private, "port": 50000}},
+        "target": {"ip": remote, "port": 443}, "subject": "Synthetic subject", "signature": "Example signature",
+        "message": "Authorization: bearer synthetic-value", "sensor": "Synthetic sensor",
+    }
+    record = parse_alert(_alert(name="Synthetic flow", lastEvent=event))
+    assert record["event_message"] is None and record["subject"] == "Synthetic subject"
+    scanner = {"scanner": {"Device role": "Authorized scanner"}}
+    rows, _ = detection_evidence(utmstack_detections([record]), {}, owners, scanner, wan_addresses=wan)
+    detail = rows[0].context
+    assert detail["source_node"] == "scanner"
+    assert detail["source_address_owner"] == detail["source_nat_boundary"] == "hub:firewall"
+    assert detail["source_original_ip"] == private and detail["destination_ip"] == remote
+    assert detail["reported_by"] == "Synthetic sensor" and detail["session_id"] == "synthetic-session"
+    assert detail["active"] and detail["source_admin_context"] == scanner["scanner"]
+    for incomplete in ({**event, "origin": {"ip": public}}, {**event, "@timestamp": None}):
+        record = parse_alert(_alert(lastEvent=incomplete))
+        rows, _ = detection_evidence(utmstack_detections([record]), {}, owners, wan_addresses=wan)
+        assert rows[0].context["source_node"] is None
+        assert rows[0].context["source_address_owner"] == "hub:firewall"
+    administrative = parse_alert(_alert(lastEvent={**event, "category": "configuration_change"}))
+    assert utmstack_detections([administrative])[0]["event_role"] == "administrative_change"

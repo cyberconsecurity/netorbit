@@ -1440,6 +1440,22 @@ test("Atlas history scales subsecond latency to readable units", () => {
   assert.equal(noMeasure(.0004, "bps"), "0.0004 b/s");
 });
 
+test("Physical collapses even a single FDB endpoint and leaves its port evidence available", () => {
+  const core = "hub:core", endpoint = "00:00:5e:00:53:03";
+  const states = [
+    atlasState(core, "Example core", { topology_role: "switch", interfaces: [{ name: "0/3" }], relationship_evidence: [
+      atlasRow("mac_reachability", core, "0/3", endpoint, null, { mac: endpoint, fdb_id: 7 }, { classification: "inferred" }),
+    ] }),
+    atlasState(endpoint, "Example console", { kind: "device", topology_role: "endpoint" }),
+  ];
+  const graph = NO.netorbitEvidenceGraph(states, "physical");
+  assert.equal(graph.nodes.some((node) => node.key === endpoint), false);
+  const group = graph.nodes.find((node) => node.group);
+  assert.equal(graph.edges[0].kind, "endpoint_reachability");
+  assert.equal(graph.edges[0].observations[0].local_interface, "0/3");
+  assert.ok(NO.netorbitEvidenceGraph(states, "physical", {}, undefined, new Set([group.key])).nodes.some((node) => node.key === endpoint));
+});
+
 test("Logical topology opens bounded groups and can find a route past the former display limit", () => {
   const gateway = "hub:gateway";
   const rows = Array.from({ length: 300 }, (_, i) => atlasRow("route", gateway, "lan1", null, null,

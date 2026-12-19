@@ -159,7 +159,9 @@
     top.topology_collections = { [NET]: status("success", [], "Main site"), "unifi_ports:spare": status("failed", ["controller_disconnected"], "Spare controller"), [WIFI]: status("success", [], "Main site"), "unifi_wireless:spare": status("failed", ["controller_disconnected"], "Spare controller"),
       zabbix_hosts: status("success"), zabbix_problems: status("success"), zabbix_history: status("failed", ["method_not_allowed_by_role"]), zabbix_events: status("failed", ["method_not_allowed_by_role"]), zabbix_maps: status("success", ["no_maps_shared"]) };
     if (!options.quiet) top.topology_collections.utmstack_alerts = status("success");
-    states["sensor.netorbit_devices_online"] = { entity_id: "sensor.netorbit_devices_online", state: "60", attributes: { netorbit: true, kind: "summary", stale_hours: 24, mode: "manual", config_entry_id: "preview", suggested_hubs: [], new_devices: [] } };
+    states["sensor.netorbit_devices_online"] = { entity_id: "sensor.netorbit_devices_online", state: "60", attributes: { netorbit: true, kind: "summary",
+      backend_version: "2026.12.0rc12", last_refresh: "2026-01-01T00:00:00+00:00",
+      stale_hours: 24, mode: "manual", config_entry_id: "preview", suggested_hubs: [], new_devices: [] } };
     return states;
   }
   Object.assign(window.NETORBIT_SCENARIOS, { atlas: scenario({}), atlasdense: scenario({ dense: true }), atlasquiet: scenario({ quiet: true, warm: true }) });
