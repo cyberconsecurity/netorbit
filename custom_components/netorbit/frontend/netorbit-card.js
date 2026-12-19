@@ -5130,6 +5130,21 @@ class NetOrbitCard extends HTMLElement {
       this._traceAtlas(form.dataset.ambiguousTrace, from ? from.value : form.dataset.from, to ? to.value : form.dataset.to);
     });
     panels.addEventListener("click", (event) => {
+      const summary = event.target.closest("details[data-detection-card] > summary");
+      if (summary) {
+        event.preventDefault();
+        const card = summary.parentElement, id = card.dataset.detectionCard;
+        card.open = !card.open;
+        if (card.open) this._atlasOpenDetections.add(id);
+        else {
+          this._atlasOpenDetections.delete(id);
+          if (this._atlasTraces[id]) {
+            this._clearAtlasTrace(id);
+            this._renderAtlas(true);
+          }
+        }
+        return;
+      }
       const save = event.target.closest("[data-map-save]"), trace = event.target.closest("[data-trace]");
       if (save) this._saveMapping(save.dataset.mapSave);
       if (trace) {
