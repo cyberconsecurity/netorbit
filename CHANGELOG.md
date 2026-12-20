@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.0rc13
+
+- Lay out Physical by infrastructure tier at readable scale. Collapse learned endpoints by attachment, retain port evidence and use verified inline TAP paths in forwarding candidates.
+- Show reported FortiLink dependencies, VDOMs, zones, subnets, interfaces and routes in Logical. Identify gaps in VPN and other logical evidence.
+- Open Performance on findings, with separate current readings and monitor history, device and port details, and optional troubleshooting topology.
+- Open Security on detections. Show the observed communication, reporting sensor, event details and candidate forwarding paths while retaining unresolved NAT attribution.
+- Preserve wired and mesh topology, bound expanded Virtual diagrams, separate current and last verified TAP observations, and show both build versions and collector maintenance in Atlas status.
+- Keep gaming consoles out of network equipment classification. Preserve Zabbix service dependencies and leave conflicting hardware matches unresolved.
+
 ## 2026.12.0rc12
 
 - Reconcile controller uplinks through verified inline TAPs. Show declared cable endpoints and group learned reachability with its port evidence.

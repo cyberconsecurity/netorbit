@@ -2,11 +2,15 @@
 // (needs playwright and a server on :8766, or on the address in NETORBIT_PREVIEW). SHOTS=<dir> saves screenshots.
 const { chromium, webkit } = require("playwright");
 const assert = require("node:assert");
+const fs = require("node:fs");
 const ENGINE = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
 const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/\/+$/, "");
 (async () => {
   const browser = await { chromium, webkit }[ENGINE].launch(process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } : {});
-  const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+  const [width, height] = (process.env.ATLAS_VIEWPORT || "1920x1080").split("x").map(Number);
+  const size = `${width}x${height}`;
+  const measured = [];
+  const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(8000);
   page.on("pageerror", (e) => { console.error("PAGE ERROR", e.message); process.exitCode = 1; });
   const open = async (scenario) => {
@@ -18,7 +22,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   const view = async (name) => { await card.locator(".atlas-view").selectOption(name); };
   const query = card.getByRole("searchbox", { name: "Search devices and interfaces" });
   const device = (name) => graph.locator(`.atlas-node-label[aria-label^="${name} ·"]`).first();
-  const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${ENGINE}-${name}.png`, fullPage: true }); };
+  const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${ENGINE}-${size}-${name}.png`, fullPage: true }); };
   // Geometry the reader depends on: boxes stay apart, wires stay out of boxes, labels stay inside, no raw IDs.
   const geometry = (name) => graph.locator("svg").evaluate((svg, label) => {
     const n = (e, a) => Number(e.getAttribute(a)), problems = [];
@@ -32,19 +36,61 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
         for (const b of boxes) if (r > b.x + 1 && l < b.x + b.w - 1 && d > b.y + 1 && t < b.y + b.h - 1) problems.push(`wire crosses box ${b.i}`);
       });
     }
-    svg.querySelectorAll(".atlas-node").forEach((node, i) => node.querySelectorAll("text").forEach((text) => {
-      const t = text.getBBox(), b = boxes[i];
-      if (t.x < b.x - 1 || t.x + t.width > b.x + b.w + 1 || t.y + t.height > b.y + b.h + 2) problems.push(`text "${text.textContent}" leaves its box`);
-      if (/^(unifi|zabbix|proxmox|hub|tap):|if-index:/.test(text.textContent)) problems.push(`raw ID ${text.textContent}`);
-    }));
-    return problems.map((p) => `${label}: ${p}`);
-  }, name).then((problems) => assert.deepStrictEqual(problems, []));
+    svg.querySelectorAll(".atlas-node").forEach((node, i) => {
+      const labels = [...node.querySelectorAll("text")].filter((text) => text.textContent.trim()).map((text) => ({
+        text: text.textContent, ...Object.fromEntries(["x", "y", "width", "height"].map((key) => [key, text.getBBox()[key]])),
+      }));
+      labels.forEach((t, index) => {
+        const b = boxes[i];
+        if (t.x < b.x - 1 || t.x + t.width > b.x + b.w + 1 || t.y + t.height > b.y + b.h + 2) problems.push(`text "${t.text}" leaves its box`);
+        if (/^(unifi|zabbix|proxmox|hub|tap):|if-index:/.test(t.text)) problems.push(`raw ID ${t.text}`);
+        for (const other of labels.slice(index + 1)) {
+          const overlapX = Math.min(t.x + t.width, other.x + other.width) - Math.max(t.x, other.x);
+          const overlapY = Math.min(t.y + t.height, other.y + other.height) - Math.max(t.y, other.y);
+          if (overlapX > 1 && overlapY > 1) problems.push(`labels "${t.text}" and "${other.text}" overlap`);
+        }
+      });
+    });
+    const scroll = svg.parentElement;
+    const names = [...svg.querySelectorAll(".atlas-node-label text:first-of-type")];
+    const font = names.map((text) => parseFloat(getComputedStyle(text).fontSize) * Math.hypot(text.getScreenCTM().a, text.getScreenCTM().b));
+    const bounds = svg.getBoundingClientRect();
+    if (label.includes("virtual") && bounds.height > 1800) problems.push("virtual host lanes expanded beyond 1800 CSS pixels");
+    if (label === "dense logical selection" && boxes.length > 24) problems.push("a single matching route expanded unrelated routes");
+    if (label.includes("physical") && Math.min(...font) < 12) problems.push("infrastructure label is below 12 CSS pixels");
+    const scrolled = [false, false];
+    if (label.includes("physical") && (bounds.width > scroll.clientWidth + 1 || bounds.height > scroll.clientHeight + 1)) {
+      if (getComputedStyle(scroll).overflowX !== "auto" || getComputedStyle(scroll).overflowY !== "auto" ||
+          scroll.tabIndex !== 0 || scroll.scrollWidth + 1 < bounds.width || scroll.scrollHeight + 1 < bounds.height) {
+        problems.push("oversize diagram lacks readable scroll navigation");
+      }
+      const prior = [scroll.scrollLeft, scroll.scrollTop];
+      scroll.scrollTo(0, 0);
+      scroll.scrollTo(scroll.scrollWidth, scroll.scrollHeight);
+      scrolled[0] = scroll.scrollLeft > 0;
+      scrolled[1] = scroll.scrollTop > 0;
+      if (bounds.width > scroll.clientWidth + 1 && !scrolled[0]) problems.push("diagram cannot be scrolled horizontally");
+      if (bounds.height > scroll.clientHeight + 1 && !scrolled[1]) problems.push("diagram cannot be scrolled vertically");
+      scroll.scrollTo(...prior);
+    }
+    const anchors = [...svg.querySelectorAll(".atlas-node")].reduce((count, node) => {
+      const keys = [...node.querySelectorAll("[data-port]")].map((p) => p.dataset.port);
+      return count + keys.length - new Set(keys).size;
+    }, 0);
+    if (anchors) problems.push(`${anchors} duplicate anchors`);
+    return { name: label, problems, nodes: boxes.length, minLabelCssPx: Math.min(...font), duplicateAnchors: anchors,
+      diagram: [Math.round(bounds.width), Math.round(bounds.height)], viewport: [scroll.clientWidth, scroll.clientHeight], scrolled };
+  }, name).then((result) => {
+    measured.push(result);
+    assert.deepStrictEqual(result.problems, []);
+  });
 
   await open("atlas");
   // Overview keeps the map, its layout choice and the edit mode.
   assert.ok(await card.locator("svg.map").isVisible());
   await card.locator('.lay button[data-l="tree"]').click();
   const chips = await card.locator(".head .chip").allTextContents();
+  const positions = await card.evaluate((element) => element._pos);
 
   await view("physical");
   assert.strictEqual(await card.locator("svg.map").isVisible(), false);
@@ -75,6 +121,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(await graph.locator(".atlas-box").count() < boxes);
   await graph.getByRole("button", { name: "Expand node-a", exact: true }).click();
   assert.strictEqual(await graph.locator(".atlas-box").count(), boxes);
+  await graph.getByRole("button", { name: "Show guests of vmbr0", exact: true }).first().click();
   await graph.getByRole("button", { name: "Hide guests of vmbr0", exact: true }).first().click();
   assert.match(await graph.innerText(), /\d guests hidden/);
   await graph.getByRole("button", { name: "Show guests of vmbr0", exact: true }).first().click();
@@ -110,6 +157,12 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await shot("wireless");
 
   await view("performance");
+  assert.strictEqual(await graph.isVisible(), false);
+  const findings = card.getByRole("table", { name: "Performance findings", exact: true });
+  assert.ok(await findings.isVisible());
+  assert.match(await findings.innerText(), /Port 4.*Receive errors/s);
+  await shot("performance-findings");
+  await card.getByRole("button", { name: "Show troubleshooting topology" }).click();
   await geometry("performance"); await shot("performance");
   assert.strictEqual(await graph.locator(".atlas-box.overlay-problem").count(), 1, "default Performance is infrastructure");
   assert.strictEqual(await graph.locator(".atlas-wire.load-high").count(), 1);
@@ -128,15 +181,17 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(asked[1], "metric_history");
   assert.strictEqual(asked[2].hours, 24);
   await page.evaluate(() => {
-    window.replies.metric_history = () => ({
-      status: "success", points: [[1790000000, 0], [1790000060, 0]], samples: 2, averaged: false,
-      summary: { latest: 0, minimum: 0, average: 0, maximum: 0 },
-    });
+    window.replies.metric_history = ({ item_id }) => {
+      const value = item_id === "120" ? 210000 : 0;
+      return { status: "success", points: [[1790000000, value], [1790000060, value]], samples: 2, averaged: false,
+        summary: { latest: value, minimum: value, average: value, maximum: value } };
+    };
   });
   await inspect.getByRole("button", { name: "Combined RX/TX" }).first().click();
   const combined = inspect.locator(".atlas-history").filter({ hasText: "Receive and transmit history" });
   await combined.locator(".atlas-series.tx").waitFor({ state: "attached" });
   assert.match(await combined.locator(".atlas-series.tx").getAttribute("d"), /^M\d+,127\b/);
+  assert.notStrictEqual(await combined.locator(".atlas-series:not(.tx)").getAttribute("d"), await combined.locator(".atlas-series.tx").getAttribute("d"));
   await combined.getByRole("button", { name: "Dismiss history chart" }).click();
   assert.strictEqual(await combined.count(), 0);
   await inspect.getByRole("button", { name: "RX errors history" }).first().click();
@@ -149,14 +204,32 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await view("security");
   await shot("security");
-  assert.strictEqual(await graph.locator('svg[data-view="security"]').isVisible(), true);
+  assert.strictEqual(await graph.isVisible(), false);
   assert.strictEqual(await panels.locator(".atlas-threat:not(.closed)").count(), 2);
   assert.strictEqual((await panels.locator(".atlas-threats").innerText()).includes("Port 4"), false, "operational problems stay out");
-  await page.evaluate(() => { window.replies.trace_path = () => ({ status: "candidate", paths: [{ hops: [{ source_device: "hub:gateway", destination_device: "hub:core", source_interface: "lan1", destination_interface: "Port 1", relationship: "protocol_adjacency", classification: "confirmed", freshness: "current", vlan_ids: [] }], unknowns: ["forwarding_policy_unverified"] }] }); });
+  await page.evaluate(() => {
+    const links = [
+      ["isp:provider", null, "tap:lab-tap", "1A", "physical_cabling"],
+      ["tap:lab-tap", "1A", "tap:lab-tap", "1B", "tap_forwarding"],
+      ["tap:lab-tap", "1B", "hub:gateway", "wan1", "physical_cabling"],
+      ["hub:gateway", "lan1", "hub:core", "Port 1", "protocol_adjacency"],
+    ];
+    const hops = links.map(([source_device, source_interface, destination_device, destination_interface, relationship]) =>
+      ({ source_device, destination_device, source_interface, destination_interface, relationship,
+        classification: "confirmed", freshness: "current", vlan_ids: [] }));
+    window.replies.trace_path = () => ({ status: "candidate", paths: [{ hops, unknowns: ["forwarding_policy_unverified"] }] });
+  });
   await panels.locator(".atlas-threat:not(.closed) > summary").first().click();
-  await panels.getByRole("button", { name: "Show a possible network path" }).first().click();
+
   await panels.locator(".atlas-paths").waitFor();
   assert.match(await panels.locator(".atlas-paths").innerText(), /Candidate path from topology evidence[\s\S]*Edge firewall · lan1[\s\S]*Firewall policy is not checked/);
+  const path = await panels.locator(".atlas-paths ol").innerText();
+  assert.match(path, /Provider router[\s\S]*lab-tap · 1A[\s\S]*lab-tap · 1B[\s\S]*Edge firewall · wan1/);
+  assert.doesNotMatch(path, /Packet sensor|Copy configured/);
+  assert.match(await panels.locator(".atlas-threat[open]").innerText(), /Log store[\s\S]*Reported by[\s\S]*packet-sensor/);
+  await panels.locator(".atlas-threat[open] > summary").click();
+  await page.evaluate(() => window.pushHass());
+  assert.strictEqual(await panels.locator(".atlas-threat[open]").count(), 0);
   await card.locator(".atlas-tracer > summary").click();
   await card.getByRole("combobox", { name: "Path from" }).fill("Edge firewall");
   await card.getByRole("combobox", { name: "Path to" }).fill("Core switch");
@@ -173,6 +246,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await shot("logical");
   await view("overview");
   assert.ok(await card.locator('.lay button[data-l="tree"]').evaluate((b) => b.classList.contains("on")), "the saved layout is kept");
+  assert.deepStrictEqual(await card.evaluate((element) => element._pos), positions);
   assert.deepStrictEqual(await card.locator(".head .chip").allTextContents(), chips);
   await shot("overview");
 
@@ -185,13 +259,46 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(await inspect.isVisible());
 
   await open("atlasdense");
+  await card.evaluate((element) => {
+    element._config.collector_maintenance = { "unifi_ports:spare": "Scheduled controller maintenance" };
+    element._renderAtlas(true);
+  });
+  assert.match(await card.locator(".atlas-build summary").innerText(), /Backend 2026\.12\.0rc13 · Card 2026\.12\.0rc13/);
   await card.locator(".atlas-build summary").click();
-  assert.match(await card.locator(".atlas-build").innerText(), /Backend 2026\.12\.0rc12 · Card 2026\.12\.0rc12[\s\S]*Last successful refresh[\s\S]*Collector/);
+  assert.match(await card.locator(".atlas-build").innerText(), /Backend 2026\.12\.0rc13 · Card 2026\.12\.0rc13[\s\S]*Last successful refresh[\s\S]*Collector/);
+  const status = card.locator(".atlas-build");
+  assert.strictEqual(await status.getByRole("row").filter({ hasText: "zabbix_hosts" }).count(), 1);
+  assert.match(await status.getByRole("row").filter({ hasText: "unifi_ports:spare" }).innerText(), /failed[\s\S]*Maintenance Scheduled controller maintenance/);
+  assert.match(await status.getByRole("row").filter({ hasText: "zabbix_items" }).innerText(), /partial[\s\S]*next inventory batches/);
   await card.locator(".atlas-build summary").click();
   assert.ok(await card.locator("svg.map").isVisible(), "dense Overview");
   await view("physical");
   assert.ok(await graph.locator(".atlas-box").count() < 40, "150 endpoints remain grouped");
   await geometry("dense physical");
+  const relationships = await card.evaluate((element) => {
+    const { nodes, edges } = element._atlasGraphModel;
+    const between = (a, b) => edges.filter((edge) => [edge.from.key, edge.to.key].includes(a) && [edge.from.key, edge.to.key].includes(b));
+    const uplink = nodes.find((node) => node.label === "Hallway AP");
+    const bypass = between("hub:gateway", "unifi:00:00:5e:00:53:5a");
+    const switched = edges.filter((edge) => (edge.from.label === "Rack switch" || edge.to.label === "Rack switch")
+      && (edge.from.label === "label-printer" || edge.to.label === "label-printer"));
+    return { endpoints: element._entities().filter((state) => state.attributes.topology_role === "endpoint").length,
+      expanded: nodes.filter((node) => /^Lab endpoint/.test(node.label)).length, groups: nodes.filter((node) => node.group).length,
+      manual: nodes.some((node) => node.label === "Backup provider handoff" && !node.unresolved), bypass: bypass.length,
+      inlinePairs: nodes.filter((node) => node.chassis).length, passedController: edges.some((edge) => edge.passed.some((row) => row.relationship_type === "controller_uplink")),
+      uplinkAnchors: [...uplink.ports.keys()], switchLinkCount: switched.length,
+      learnedAsCable: edges.some((edge) => edge.kind === "physical_cabling" && edge.observations.some((row) => row.relationship_type === "mac_reachability")) };
+  });
+  assert.ok(relationships.endpoints >= 145 && relationships.endpoints <= 160, JSON.stringify(relationships));
+  assert.deepStrictEqual({ ...relationships, endpoints: 150, groups: 4 }, { endpoints: 150, expanded: 0, groups: 4, manual: true, bypass: 0, inlinePairs: 2,
+    passedController: true, uplinkAnchors: ["uplink"], switchLinkCount: 1, learnedAsCable: false });
+  measured.push({ relationships });
+  const learned = graph.getByRole("button", { name: "Expand Learned endpoints" }).first();
+  await learned.click();
+  assert.ok(await graph.locator(".atlas-node-label[aria-label^='Lab endpoint']").count() > 0);
+  await graph.getByRole("button", { name: "Collapse Learned endpoints" }).first().click();
+  await page.evaluate(() => window.pushHass());
+  assert.strictEqual(await graph.locator(".atlas-node-label[aria-label^='Lab endpoint']").count(), 0);
   await shot("physical-dense");
   await view("logical");
   assert.ok(await graph.locator(".atlas-box").count() < 10);
@@ -206,11 +313,42 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.match(await inspect.innerText(), /198.18.4.212\/30[\s\S]*Next hop 198.51.100.1/);
   await shot("logical-focused");
   await query.fill("");
-  for (const name of ["virtual", "wireless", "monitoring", "performance", "security"]) {
+  const logical = await card.evaluate((element) => {
+    const model = element._atlasGraphModel;
+    return model.edges.some((edge) => edge.kind === "logical_dependency" && edge.from.key === "hub:gateway" && edge.to.key === "hub:core");
+  });
+  assert.ok(logical, "FortiLink connects the managed switch");
+  await query.fill("Branch VPN");
+  const tunnel = await card.evaluate((element) => {
+    const { nodes, edges } = element._atlasGraphModel;
+    return { vdom: nodes.some((node) => node.role === "Virtual domain" && node.label === "branch"),
+      tunnel: nodes.some((node) => node.role === "VPN or tunnel interface"),
+      kinds: [...new Set(edges.map((edge) => edge.kind))].sort() };
+  });
+  assert.ok(tunnel.vdom && tunnel.tunnel);
+  for (const kind of ["logical_route", "logical_zone", "logical_segment"]) assert.ok(tunnel.kinds.includes(kind), JSON.stringify(tunnel));
+  measured.push({ logical: tunnel });
+  await query.fill("");
+  for (const name of ["virtual", "wireless", "monitoring"]) {
     await view(name);
     assert.ok(await graph.locator("svg").isVisible(), `dense ${name} graph`);
     await geometry(`dense ${name}`);
   }
+  await view("performance");
+  assert.strictEqual(await graph.isVisible(), false);
+  await card.getByRole("table", { name: "Performance findings", exact: true }).getByRole("button", { name: "Core switch" }).first().click();
+  const internal = inspect.locator('details[data-keep="internal-interfaces"]');
+  await internal.locator(":scope > summary").click();
+  await internal.getByText("Logical interface counters").click();
+  for (const total of ["18446744073709551615", "9007199254740993"]) assert.ok(await internal.getByText(total, { exact: true }).isVisible());
+  await internal.locator(":scope > summary").click();
+  await view("overview"); await view("performance");
+  await card.getByRole("table", { name: "Performance findings", exact: true }).getByRole("button", { name: "Core switch" }).first().click();
+  await page.evaluate(() => window.pushHass());
+  assert.ok(await internal.evaluate((element) => !element.open), "dismissed internal interface panel stays closed");
+  await view("security");
+  assert.strictEqual(await graph.isVisible(), false);
+  assert.strictEqual(await panels.locator(".atlas-threat[open]").count(), 0);
 
   await open("atlasquiet");
   await view("security");
@@ -232,5 +370,6 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await graph.getByRole("button", { name: "Zoom in", exact: true }).click();
   assert.ok(await graph.locator("svg").evaluate((svg) => svg.getBoundingClientRect().width) > fitWidth, "zoom increases fitted size");
   await browser.close();
-  console.log(`atlas views ok in ${ENGINE}`);
+  if (process.env.SHOTS) fs.writeFileSync(`${process.env.SHOTS}/${ENGINE}-${size}-measurements.json`, JSON.stringify(measured, null, 2));
+  console.log(`atlas views ok in ${ENGINE} at ${size}`, JSON.stringify(measured));
 })().catch((error) => { console.error(error); process.exit(1); });

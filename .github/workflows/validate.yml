@@ -112,7 +112,10 @@ jobs:
           exit $code
       - name: Atlas views in ${{ matrix.browser }}
         timeout-minutes: 4
-        run: BROWSER=${{ matrix.browser }} timeout -k 10 200 node scripts/preview/atlas-check.js
+        run: |
+          for viewport in 1920x1080 1366x768; do
+            ATLAS_VIEWPORT="$viewport" BROWSER=${{ matrix.browser }} timeout -k 10 90 node scripts/preview/atlas-check.js
+          done
 
   examples:
     runs-on: ubuntu-latest

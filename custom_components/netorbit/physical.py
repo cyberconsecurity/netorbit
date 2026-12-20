@@ -113,6 +113,14 @@ class PhysicalEndpoints:
                 candidates.extend((f"unifi-port:{row['controller_port']}", f"Port {row['controller_port']}"))
                 if row.get("freshness") != "stale":
                     candidates.append(f"0/{row['controller_port']}")
+            # This spelling describes a local fixed-slot port in the current switch
+            # inventory. Keep it separate from bare indices and numbered chassis slots.
+            if row.get("freshness") != "stale" and row.get("physical") is True:
+                name = interface_alias(row["name"]) if row.get("name") is not None else ""
+                if slot := _LOCAL_SLOT.fullmatch(name):
+                    candidates.append(f"Port {slot[1]}")
+                elif number := _NUMBERED_PORT.fullmatch(name):
+                    candidates.append(f"0/{number[1]}")
             if row.get("name"):
                 candidates.append(f"if-name:{row['name']}")
             if ref in {interface_alias(item) for item in candidates if item is not None}:

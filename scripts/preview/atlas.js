@@ -47,6 +47,23 @@
     put("physical_cabling", "manual_tap", TAP, "2B", shed, "Port 1", lab({ layer: "physical", remote_device_resolution: "resolved" }));
     put("protocol_adjacency", "fortigate_lldp", fw, "lan2", shed, "Port 1", { protocol: "lldp" });
     for (const [a, b] of [["1A", "1B"], ["1B", "1A"], ["2A", "2B"], ["2B", "2A"]]) put("tap_forwarding", "manual_tap", TAP, a, TAP, b, lab({ layer: "physical" }));
+    if (options.dense) {
+      const outside = "backup-provider.example.test";
+      put("physical_cabling", "manual_cabling", fw, "wan2", outside, "handoff", { layer: "physical", remote_declared: true, remote_reference: "Backup provider handoff" });
+      put("controller_uplink", NET, shed, "Port 9", fw, "Controller uplink",
+        { layer: "physical", inline_pair: [TAP, "2B", "2A"] }, { classification: "inferred" });
+      link(access[3], "0/9", "printer-chassis", "eth0");
+      const ap = states["sensor.netorbit_hallway_ap"].attributes;
+      ap.interfaces = [port("uplink", 1, true, 1000, null, null, { mac: mac(210) })];
+      put("protocol_adjacency", "snmp_lldp", access[0], "Port 5", aps[0], mac(210), { protocol: "lldp", site: "Main" });
+      put("controller_uplink", NET, aps[0], "uplink", access[0], "Port 5", { layer: "physical", site: "Main" }, { classification: "inferred" });
+      put("unifi_device", "unifi_ports:remote", "unifi:remote-ap", null, null, null,
+        { layer: "physical", controller_name: "Remote site AP", device_role: "access_point", site: "Remote" });
+      put("unifi_device", "unifi_ports:remote", "unifi:remote-switch", null, null, null,
+        { layer: "physical", controller_name: "Remote site switch", device_role: "switch", site: "Remote" });
+      put("controller_uplink", "unifi_ports:remote", "unifi:remote-ap", null, "unifi:remote-switch", "Port 6",
+        { layer: "physical", site: "Remote" }, { classification: "inferred" });
+    }
     const copies = [["1A", "1B", "M1"], ["1B", "1A", "M1"], ["1A", "1B", "M3"], ["1B", "1A", "M3"], ["1A", "1B", "M4"], ["1B", "1A", "M4"], ["2A", "2B", "M2"], ["2B", "2A", "M2"], ["2A", "2B", "M4"]];
     for (const [from, to, out] of copies) put("monitor_copy", "manual_tap", TAP, from, TAP, out, lab({ layer: "monitoring", observed_direction: { from, to } }));
     const host = (n) => `${PVE}:node:node-${n}`, guest = (id, kind) => `${PVE}:guest:${kind || "qemu"}:${id}`;
@@ -129,6 +146,13 @@
     monitored(null, "20", "Old backup server", { mapping_reason: "no_device_with_this_address" }, { classification: "unknown" });
     monitored(null, "21", "Core switch spare", { mapping_reason: "several_devices_match", candidate_nodes: [core, access[3]] }, { classification: "conflicting" });
     monitored(null, "22", "Cloud probe", { mapping_reason: "host_reports_no_address", interfaces: [] }, { classification: "unknown" });
+    if (options.dense) {
+      monitored(null, "23", "Remote HTTPS probe", { reconciliation: "service_object", monitored_object_kind: "service", site: "Remote" }, { classification: "unknown" });
+      monitored("unifi:remote-switch", "24", "Remote site switch", { reconciliation: "matched", monitored_object_kind: "device", site: "Remote" });
+      const internal = { interface_id: "fortiswitch:fixture:internal", interface_kind: "logical", physical: false };
+      put("interface_counters", "fortiswitch_status", core, "internal", null, null, { ...internal,
+        counters: { rx_bytes: "18446744073709551615", tx_bytes: "9007199254740993" }, counter_rates: {} });
+    }
     const sen = (item, k, value, units, context, extra) => metric(sensor, "4", item, k, k, value, units || "", null, context, extra);
     sen(200, "corelight.boot.uptime_s", options.warm ? 400 : 93000, "s");
     [["zeek", 1], ["loss", options.warm ? 0 : 1], ["peer_loss", 2], ["suricata", 1], ["bridge", 4]].forEach(([name, value], i) => { sen(210 + i, `corelight.source.${name}.state`, value); sen(220 + i, `corelight.source.${name}.event_at`, name === "loss" && options.warm ? 0 : Date.now() / 1000 - 90, "unixtime"); });
@@ -153,15 +177,32 @@
     if (options.dense) for (let i = 0; i < 310; i++) put("route", "fortigate_routes", fw, "wan1", null, null, {
       layer: "logical", subnet: `198.18.${Math.floor(i / 64)}.${i % 64 * 4}/30`, gateway: "198.51.100.1",
     });
+    if (options.dense) {
+      put("interface_configuration", "fortigate_interface_config:branch", fw, "branch-lan", null, null,
+        { layer: "logical", vdom: "branch", interface_type: "aggregate", fortilink: true, addresses: ["203.0.113.1/27"] });
+      put("interface_configuration", "fortigate_interface_config:branch", fw, "Branch VPN", null, null,
+        { layer: "logical", vdom: "branch", interface_type: "tunnel", addresses: ["203.0.113.33/30"] });
+      put("zone_membership", "fortigate_zones:branch", fw, "Branch VPN", null, null, { layer: "logical", vdom: "branch", zone: "VPN zone" });
+      put("route", "fortigate_ipv4_routes:branch", fw, "Branch VPN", null, null,
+        { layer: "logical", vdom: "branch", subnet: "198.51.100.128/25", gateway: "203.0.113.34" });
+      put("interface_inventory", "fortiswitch_status", core, "Port 1", null, null,
+        { fortilink_parent: fw, fortilink_interface: "branch-lan", vdom: "branch", physical: true });
+    }
 
     const status = (value, reasons, label) => ({ status: value, last_attempt_at: now(), last_success_at: value === "failed" ? old(4000) : now(), reasons: reasons || [], label });
     const top = states["sensor.netorbit_edge_firewall"].attributes;
     top.relationship_evidence = root;
     top.topology_collections = { [NET]: status("success", [], "Main site"), "unifi_ports:spare": status("failed", ["controller_disconnected"], "Spare controller"), [WIFI]: status("success", [], "Main site"), "unifi_wireless:spare": status("failed", ["controller_disconnected"], "Spare controller"),
       zabbix_hosts: status("success"), zabbix_problems: status("success"), zabbix_history: status("failed", ["method_not_allowed_by_role"]), zabbix_events: status("failed", ["method_not_allowed_by_role"]), zabbix_maps: status("success", ["no_maps_shared"]) };
+    if (options.dense) {
+      states["sensor.netorbit_core_switch"].attributes.topology_collections = {
+        zabbix_hosts: top.topology_collections.zabbix_hosts,
+      };
+      top.topology_collections.zabbix_items = status("partial", ["inventory_sweep_in_progress"]);
+    }
     if (!options.quiet) top.topology_collections.utmstack_alerts = status("success");
     states["sensor.netorbit_devices_online"] = { entity_id: "sensor.netorbit_devices_online", state: "60", attributes: { netorbit: true, kind: "summary",
-      backend_version: "2026.12.0rc12", last_refresh: "2026-01-01T00:00:00+00:00",
+      backend_version: "2026.12.0rc13", last_refresh: "2026-01-01T00:00:00+00:00",
       stale_hours: 24, mode: "manual", config_entry_id: "preview", suggested_hubs: [], new_devices: [] } };
     return states;
   }

@@ -72,6 +72,19 @@ def test_controller_summary_uses_verified_inline_path_with_separate_port_namespa
     assert trace_path(devices, rows, "Firewall", "ISP router", layer="physical")["status"] == "candidate"
 
 
+def test_port_spelling_is_device_scoped_and_does_not_guess_between_candidates():
+    inventory = PhysicalEndpoints({
+        "switch": {"interfaces": [{"name": "0/9", "physical": True}, {"name": "1/9", "physical": True}]},
+        "other": {"interfaces": [{"name": "Port 9", "physical": True}, {"name": "uplink", "mac": "00:00:5e:00:53:09"}]},
+        "ambiguous": {"interfaces": [{"name": "Port 9", "physical": True}, {"name": "uplink", "alias": "0/9"}]},
+    })
+    assert inventory.interface("switch", "Port 9") == ("0/9", "resolved")
+    assert inventory.interface("switch", 9) == (9, "unresolved")
+    assert inventory.interface("other", "0/9") == ("Port 9", "resolved")
+    assert inventory.interface("other", "00-00-5e-00-53-09") == ("uplink", "resolved")
+    assert inventory.interface("ambiguous", "0/9") == ("0/9", "ambiguous")
+
+
 def test_paths_distinguish_vlan_reachability_parallel_links_and_route_scope():
     switch, router, pc = "hub:switch", "hub:router", "pc"
     devices = {

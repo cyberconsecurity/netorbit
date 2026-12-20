@@ -756,7 +756,7 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
 
 
 _DEVICE_OBJECTS = {"infrastructure", "endpoint", "unknown"}
-_SERVICE_OBJECTS = {"application", "cloud_service", "synthetic_check", "aggregate_health"}
+_SERVICE_OBJECTS = {"service", "application", "cloud_service", "synthetic_check", "aggregate_health"}
 
 
 def _physical_address(value):
@@ -824,11 +824,16 @@ def zabbix_evidence(
 
     matching = {}
     known_hosts = {host["host_id"] for host in snapshot.hosts.data or ()}
+    interface_metrics = {metric["host_id"] for metric in snapshot.items.data or ()
+                         if metric["supported"] and metric["metric"] in {"net.if.in", "net.if.out", "net.if.speed"}
+                         and (metric["if_index"] is not None or metric["interface"])}
     for host in snapshot.hosts.data or ():
         ident = host["host_id"]
         candidates = set(explicit.get(ident, ()))
         classification = "confirmed" if candidates else "inferred"
         kind = (host.get("object_kind") or "").casefold().replace(" ", "_").replace("-", "_")
+        if kind == "device":
+            kind = "endpoint"
         kind = kind if kind in _DEVICE_OBJECTS | _SERVICE_OBJECTS else "unknown"
         site = (host.get("site") or "").casefold()
         outside = (host.get("scope") or "").casefold() == "out_of_scope"
@@ -836,9 +841,11 @@ def zabbix_evidence(
         if kind == "unknown" and any(i["use_ip"] and i["ip"] and
                                      ip_address(i["ip"]).is_loopback for i in host["interfaces"]) and reason == "host_reports_no_address":
             kind = "synthetic_check"
+        hardware = {key for mac in host["macs"] for key in macs.get(mac, ())}
+        if kind == "unknown" and host.get("depends_on") and not host["macs"] and ident not in interface_metrics:
+            kind = "service"
         if not candidates and kind in _DEVICE_OBJECTS and not outside:
-            for mac in host["macs"]:
-                candidates.update(macs.get(mac, ()))
+            candidates.update(hardware)
             for interface in host["interfaces"]:
                 if interface["use_ip"] and _physical_address(interface["ip"]):
                     candidates.update(addresses.get(interface["ip"], ()))
@@ -852,7 +859,7 @@ def zabbix_evidence(
                     by_name = {key for key in by_name if site in devices[key].get("sites", ())}
                 if not candidates:
                     candidates.update(by_name)
-                elif len(candidates) > 1 and len(candidates & by_name) == 1:
+                elif not hardware and len(candidates) > 1 and len(candidates & by_name) == 1:
                     candidates.intersection_update(by_name)
         device = next(iter(candidates)) if len(candidates) == 1 else None
         if device and kind == "unknown":

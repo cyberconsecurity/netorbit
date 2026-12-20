@@ -72,6 +72,7 @@ def test_rollup_status():
         ("iPhone", "mdi:cellphone"),
         ("hp-envy-printer", "mdi:printer"),
         ("roborock-s7", "mdi:robot-vacuum"),
+        ("PlayStation-Living-Room-TV", "mdi:gamepad-variant"),
         ("something", "mdi:lan-connect"),
         (None, "mdi:lan-connect"),
     ],

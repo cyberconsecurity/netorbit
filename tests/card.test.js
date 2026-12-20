@@ -1409,7 +1409,7 @@ test("dense physical topology groups endpoints with multiple learned attachments
   })).concat(keys.map((key) => atlasState(key, key, { kind: "device", topology_role: "endpoint" })));
   const overview = NO.netorbitEvidenceGraph(states, "physical", {});
   assert.ok(overview.nodes.length < 15);
-  assert.equal(overview.nodes.filter((node) => node.group).length, 8);
+  assert.equal(overview.nodes.filter((node) => node.group).length, 1);
   const focused = NO.netorbitEvidenceGraph(states, "physical", { query: "endpoint:71" });
   assert.equal(focused.edges.length, 2);
   assert.equal(focused.nodes.length, 3);

@@ -132,7 +132,7 @@ def inline_adjacencies(rows: list[dict], inline: dict | None = None) -> dict:
 
     for row in rows:
         kind = row.get("relationship_type")
-        if kind not in ("protocol_adjacency", "controller_uplink") or (row.get("context") or {}).get("layer") == "wireless":
+        if kind not in ("protocol_adjacency", "controller_uplink") or (row.get("context") or {}).get("layer") in {"wireless", "monitoring"}:
             continue
         local, remote = row.get("local_device"), row.get("remote_device")
         local_port, remote_port = row.get("local_interface"), row.get("remote_interface")
@@ -239,7 +239,8 @@ def _routed_hops(rows: list[dict], address, vdom: str | None, inline: dict) -> l
     for row in rows:
         kind, c = row.get("relationship_type"), row.get("context") or {}
         if kind == "wan_next_hop" and row.get("freshness") == "current":
-            wan_links[row["local_device"], row.get("local_interface"), row.get("remote_device"), c.get("vdom"), c.get("vrf")] = row
+            gateway = c.get("gateway") or row.get("remote_device")
+            wan_links[row["local_device"], row.get("local_interface"), gateway, c.get("vdom"), c.get("vrf")] = row
         if kind not in ("route", "interface_configuration") or vdom is not None and vdom != c.get("vdom"):
             continue
         for value in (c.get("subnet"), *(c.get("addresses") or ())):
@@ -279,7 +280,8 @@ def _routed_hops(rows: list[dict], address, vdom: str | None, inline: dict) -> l
                     **detail, "gateway_attachment": "candidate_on_verified_inline_wan",
                 }), source_device=provider, source_interface=None, relationship="external_route")
             elif wan:
-                provider = f"isp:{wan['remote_device']}"
+                reported = wan["remote_device"]
+                provider = reported if reported != c.get("gateway") else f"isp:{reported}"
                 hops.append(_hop(wan, provider, "logical", details=detail))
                 hop = replace(_hop(row, destination, "logical", details=detail), source_device=provider,
                               source_interface=None, relationship="external_route")

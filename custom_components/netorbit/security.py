@@ -204,8 +204,9 @@ def detection_evidence(
         owners = endpoints.get(address, set())
         owner = next(iter(owners)) if len(owners) == 1 else None
         node, basis = locate(record, side)
+        gateway_owned_source = side == "source" and record.get("flow_basis") != "host_local"
         boundaries = (wan_addresses or {}).get(address, set()) | (
-            owners & (nat_boundaries or set()) if address and ip_address(address).is_global else set()
+            owners & (nat_boundaries or set()) if address and (gateway_owned_source or ip_address(address).is_global) else set()
         )
         boundary = next(iter(boundaries)) if len(boundaries) == 1 else None
         original = (record.get("nat_original") or {}).get(side, {})

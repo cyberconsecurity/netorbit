@@ -78,6 +78,8 @@ async def test_remote_sites_services_and_multiple_manual_objects_share_existing_
                  "tags": [{"tag": "netorbit.depends_on", "value": "1"}]},
                 {"hostid": "4", "name": "Unscoped switch", "interfaces": [interface("41", "192.0.2.2")]},
                 {"hostid": "5", "name": "Excluded", "tags": [{"tag": "netorbit.scope", "value": "out_of_scope"}]},
+                {"hostid": "6", "name": "Remote HTTPS availability", "interfaces": [interface("61", "192.0.2.22")],
+                 "tags": [{"tag": "netorbit.depends_on", "value": "1"}]},
             ]
         if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
             return [{"itemid": "50", "hostid": "2", "key_": "net.if.in[uplink]", "units": "bps",
@@ -100,8 +102,10 @@ async def test_remote_sites_services_and_multiple_manual_objects_share_existing_
     assert unmapped["3"]["monitored_object_kind"] == "synthetic_check" and unmapped["3"]["reconciliation"] == "service_object"
     assert unmapped["4"]["reconciliation"] == "ambiguous"
     assert unmapped["5"]["reconciliation"] == "out_of_scope"
-    [dependency] = [row for row in rows[None] if row.relationship_type == "monitoring_dependency"]
-    assert dependency.context["dependency_host_id"] == "1"
+    assert unmapped["6"]["reconciliation"] == "service_object"
+    dependencies = [row for row in rows[None] if row.relationship_type == "monitoring_dependency"]
+    assert {row.context["host_id"] for row in dependencies} == {"3", "6"}
+    assert {row.context["dependency_host_id"] for row in dependencies} == {"1"}
 
 
 async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log() -> None:

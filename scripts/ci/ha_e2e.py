@@ -572,10 +572,12 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
     selector = card.locator(".atlas-view")
     graph, inspect, panels = card.locator(".atlas-graph"), card.locator(".atlas-inspect"), card.locator(".atlas-panels")
     await selector.select_option("performance")
-    host = graph.locator('.atlas-node-label[aria-label^="pve-lab ·"]').first
+    assert not await graph.is_visible()
+    findings = card.get_by_role("table", name="Performance findings", exact=True)
+    assert "Example host CPU is high" in await findings.inner_text()
+    await card.get_by_role("button", name="Show troubleshooting topology", exact=True).click()
     await graph.locator(".atlas-box.overlay-problem").first.wait_for(state="visible")
-    await host.focus()
-    await page.keyboard.press("Enter")
+    await findings.get_by_role("button", name="pve-lab", exact=True).first.click()
     text = await inspect.inner_text()
     assert "Example host CPU is high" in text and "93%" in text and "eno1" in text, text
     status = await card.locator(".atlas-status").inner_text()
@@ -586,24 +588,26 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
     assert "Unplaced host" in text, text
     await page.screenshot(path=str(out / f"{engine}-performance.png"), full_page=True)
     await selector.select_option("security")
+    assert not await graph.is_visible()
     text = await panels.inner_text()
     assert "Example signatures are old" in text and "Example host CPU is high" not in text, text
     if detections:
         assert "Example exploit attempt" in text, text
-        edge = graph.locator('[data-kind="security_detection"]').first
-        assert "203.0.113.50" in await edge.get_attribute("aria-label")
-        assert "pve-lab" in await edge.get_attribute("aria-label")
         assert "11.4.11" in text and "1 unique alerts" in text, text
-        await edge.focus()
-        await page.keyboard.press("Enter")
-        await inspect.locator("[data-open-detection]").first.click()
-        trace = panels.get_by_role("button", name="Show a possible network path").first
+        incident = panels.locator("details[data-detection-card]").filter(has_text="Example exploit attempt")
+        await incident.locator(":scope > summary").click()
+        assert "203.0.113.50" in await incident.inner_text()
+        assert "pve-lab" in await incident.inner_text(), await incident.inner_text()
+        pending = incident.get_by_role("button", name="Hide candidate paths")
+        await pending.wait_for(timeout=10000)
+        await pending.click()
+        trace = incident.get_by_role("button", name="Show a possible network path")
         await card.evaluate("""card => {
             card._savedAsk = card._askAtlas;
             card._askAtlas = () => new Promise(resolve => { card._resolveTestTrace = resolve; });
         }""")
         await trace.click()
-        await panels.get_by_text("Looking for a path.").wait_for()
+        await panels.get_by_text("Looking for a path.").wait_for(timeout=10000)
         await panels.get_by_role("button", name="Hide candidate paths").click()
         await card.evaluate("""card => {
             card._resolveTestTrace({status: "unknown_path", paths: []});
@@ -625,15 +629,12 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
         assert await graph.locator('[data-kind="logical_route"]').count()
         await selector.select_option("security")
         assert await trace.is_visible() and not await panels.get_by_text("Looking for a path.").count()
-        await panels.locator("details[data-detection-card] > summary").first.click()
+        await incident.locator(":scope > summary").click()
         await trace.wait_for(state="hidden")
         await selector.select_option("wireless")
         await selector.select_option("security")
         assert not await trace.is_visible()
-        await edge.focus()
-        await page.keyboard.press("Enter")
-        await inspect.locator("[data-open-detection]").first.click()
-        await trace.click()
+        await incident.locator(":scope > summary").click()
         await panels.get_by_text("Communication was reported.", exact=False).wait_for()
     else:
         assert "No active security detections" in text and "Not configured" in text, text

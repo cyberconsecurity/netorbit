@@ -11,6 +11,7 @@ from .snmp import parse_mac
 
 # Keyword -> icon. First match wins, checked against the lowercased name.
 _ICON_HINTS: list[tuple[tuple[str, ...], str]] = [
+    (("playstation", "ps4", "ps5", "xbox", "nintendo", "switch-console", "steamdeck", "steam deck"), "mdi:gamepad-variant"),
     (("iphone", "android", "pixel", "galaxy", "phone"), "mdi:cellphone"),
     (("ipad", "tablet"), "mdi:tablet"),
     (("macbook", "laptop", "notebook", "thinkpad"), "mdi:laptop"),
@@ -22,7 +23,6 @@ _ICON_HINTS: list[tuple[tuple[str, ...], str]] = [
     (("printer", "print", "hp", "epson", "brother", "canon"), "mdi:printer"),
     (("thermostat",), "mdi:thermostat"),
     (("vacuum", "roomba", "roborock", "deebot"), "mdi:robot-vacuum"),
-    (("playstation", "ps4", "ps5", "xbox", "nintendo", "switch-console", "steamdeck"), "mdi:gamepad-variant"),
     (("homeassistant", "home-assistant", "hass"), "mdi:home-assistant"),
     (("nas", "synology", "qnap", "unraid", "truenas", "server"), "mdi:server"),
     (("esp", "shelly", "tasmota", "tuya", "plug", "bulb", "light"), "mdi:chip"),

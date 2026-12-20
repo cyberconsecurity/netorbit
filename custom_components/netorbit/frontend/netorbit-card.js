@@ -2,7 +2,7 @@
  * Draws a live radial map from the NetOrbit integration's sensors.
  * https://github.com/the-scott-davis/netorbit  (MIT)
  */
-const NETORBIT_VERSION = "2026.12.0rc12";
+const NETORBIT_VERSION = "2026.12.0rc13";
 
 const NO_STATUS = {
   online: { color: "#34d399", label: "Online" },
@@ -799,7 +799,7 @@ const NO_ATLAS_VIEWS = {
   overview: "Overview", physical: "Physical", logical: "Logical", virtual: "Virtual",
   wireless: "Wireless", monitoring: "TAP/Monitoring", performance: "Performance", security: "Security",
 };
-const NO_ATLAS_GRAPHS = ["physical", "logical", "monitoring", "virtual", "wireless", "performance", "security"];
+const NO_ATLAS_GRAPHS = ["physical", "logical", "monitoring", "virtual", "wireless"];
 const NO_ATLAS_LABELS = {
   protocol_adjacency: "Protocol adjacency", physical_cabling: "Verified cabling",
   mac_reachability: "MAC reachability", ip_reachability: "IP reachability", unknown: "Connectivity unknown",
@@ -1030,8 +1030,14 @@ function netorbitAtlasIndex(entities, names = () => null) {
     const folded = fold(text), records = inventory(key);
     const exact = records.find((i) => i.name && String(i.name).toLowerCase() === text.toLowerCase());
     if (exact) return String(exact.name);
-    const candidates = records.filter((i) => index ? String(i.if_index) === index[1]
-      : [i.name, i.id, i.mac, i.alias, i.description, i.controller_port != null ? `Port ${i.controller_port}` : null, ...(i.altnames || [])].some((name) => name != null && fold(name) === folded));
+    const candidates = records.filter((i) => {
+      if (index) return String(i.if_index) === index[1];
+      const own = fold(i.name || ""), slot = /^0\/(\d+)$/.exec(own), numbered = /^port (\d+)$/.exec(own);
+      const equivalent = i.freshness !== "stale" && (i.physical === true || i.if_type === 6)
+        ? slot ? `Port ${slot[1]}` : numbered ? `0/${numbered[1]}` : null : null;
+      return [i.name, i.id, i.mac, i.alias, i.description, equivalent,
+        i.controller_port != null ? `Port ${i.controller_port}` : null, ...(i.altnames || [])].some((name) => name != null && fold(name) === folded);
+    });
     const matches = new Set(candidates.map((i) => i.name).filter(Boolean));
     return matches.size === 1 ? String([...matches][0]) : index ? `ifIndex ${index[1]}` : text;
   };
@@ -1245,7 +1251,7 @@ function noAtlasCollectionMessage(source, result) {
     pagination_total_changed: "The reported count changed during pagination",
     pagination_duplicate_alerts: "Alert IDs overlapped between or within pages",
     pagination_no_progress: "Pagination stopped after a page added no new alerts",
-    unsupported_utmstack_version: "Choose UTMStack 11.4.8 or 12 in NetOrbit options",
+    unsupported_utmstack_version: "Choose UTMStack 11.4.8, 11.4.11 or 12 in NetOrbit options",
     alert_schema_incompatible: "The reply does not match the selected UTMStack version",
     alert_search_access_denied: "Check the API key's user and alert search access",
     some_alerts_unreadable: "Some alerts had an unexpected format and were skipped",
@@ -1253,6 +1259,21 @@ function noAtlasCollectionMessage(source, result) {
   const reasons = (result.reasons || []).map((reason) => hints[reason] || noWords(reason));
   const label = source.startsWith("zabbix_") ? `Zabbix ${method}` : [noAtlasSource(source), result.label && `"${result.label}"`].filter(Boolean).join(" ");
   return [`${label} ${result.status}`, ...new Set(reasons)].join(" · ");
+}
+
+function noCollectorCoverage(entities) {
+  const results = new Map();
+  const severity = { failed: 3, partial: 2, unknown: 1, success: 0 };
+  for (const state of entities) for (const [source, reading] of Object.entries(state.attributes.topology_collections || {})) {
+    const prior = results.get(source);
+    if (!prior) { results.set(source, reading); continue; }
+    const stamp = String(reading.last_attempt_at || ""), previous = String(prior.last_attempt_at || "");
+    const worst = severity[reading.status] > severity[prior.status];
+    const current = stamp > previous || stamp === previous && worst ? reading : prior;
+    results.set(source, { ...current, last_success_at: [prior.last_success_at, reading.last_success_at].filter(Boolean).sort().pop(),
+      reasons: stamp === previous ? [...new Set([...(prior.reasons || []), ...(reading.reasons || [])])] : current.reasons });
+  }
+  return results;
 }
 
 function noAtlasTrend(points, units, wide = false, history = {}) {
@@ -1487,14 +1508,21 @@ function noWirelessGraph(index, filters, expanded) {
     }
   }
   const add = (from, to, kind, row, a, b) => {
-    const edge = noMap(edges, JSON.stringify([from.key, to.key, kind]), () => ({
+    const wired = kind !== "wireless_uplink" && kind !== "endpoint_reachability";
+    const peers = [...edges.values()].filter((edge) => wired && edge.from === from && edge.to === to && edge.kind in NO_LINK_RANK &&
+      (a == null || edge.p.key == null || a === edge.p.key) && (b == null || edge.q.key == null || b === edge.q.key));
+    const edge = peers.length === 1 ? peers[0] : noMap(edges, JSON.stringify([from.key, to.key, kind, a, b]), () => ({
       from, to, p: noGraphPort(from, a, { used: true }), q: noGraphPort(to, b, { used: true }), kind,
       directional: false, classification: row.classification, stale: true, observations: [], passed: [],
     }));
     edge.observations.push(row);
     edge.stale = edge.stale && row.freshness !== "current";
+    if (edge.p.key == null && a != null) edge.p = noGraphPort(from, a, { used: true });
+    if (edge.q.key == null && b != null) edge.q = noGraphPort(to, b, { used: true });
+    if (row.classification === "conflicting") edge.classification = "conflicting";
   };
-  for (const row of index.rows) {
+  const rank = (row) => row.relationship_type in NO_LINK_RANK ? NO_LINK_RANK[row.relationship_type] : 3;
+  for (const row of index.rows.slice().sort((a, b) => rank(a) - rank(b))) {
     if (!row.remote_device || row.context.inline_pair) continue;
     if (row.relationship_type === "controller_uplink" && row.context.layer === "wireless") {
       add(device(row.remote_device), device(row.local_device), "wireless_uplink", row, "Mesh", "Uplink");
@@ -1530,6 +1558,8 @@ function noWirelessGraph(index, filters, expanded) {
       add(ap, client, "endpoint_reachability", row, c.ssid || "SSID unknown", c.band || "Radio unknown");
     }
   }
+  const used = new Set([...edges.values()].flatMap((edge) => [edge.p, edge.q]));
+  for (const node of nodes.values()) for (const [key, port] of node.ports) if (port.used && !used.has(port)) node.ports.delete(key);
   return { view: "wireless", nodes: [...nodes.values()], edges: [...edges.values()], collapsed,
     truncated: [...groups].some(([ap, members]) => !collapsed.has(ap.key) && members.length > 30) };
 }
@@ -1543,33 +1573,30 @@ function noGroupLeaves(graph) {
   }
   for (const node of graph.nodes) {
     const edges = connections.get(node) || [];
-    if (!edges.length && node.health) noMap(branches, null, () => []).push(node);
+    if (!edges.length && node.health && graph.nodes.length > 32) noMap(branches, null, () => []).push(node);
     if (edges.length && edges.every((edge) => edge.kind === "endpoint_reachability" && edge.to === node)) {
       const preferred = edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || noNatural(a.from.key, b.from.key))[0];
       noMap(branches, preferred.from, () => []).push(node);
     }
   }
-  const dense = [...branches.values()].reduce((total, group) => total + group.length, 0) > 32;
   const nodes = new Set(graph.nodes), edges = new Set(graph.edges);
   for (const [parent, items] of branches) {
-    if (items.length <= (dense ? 3 : 8) && !items.some((node) => (connections.get(node) || []).some(
-      (edge) => edge.observations.some((row) => row.relationship_type === "mac_reachability")))) continue;
-    items.sort((a, b) => noNatural(a.label, b.label));
-    for (let start = 0; start < items.length; start += 10) {
-      const batch = items.slice(start, start + 10), key = `${graph.view}:group:${parent ? parent.key : "standalone"}:${start}`;
-      const group = { key, label: parent ? `Learned endpoints ${start + 1}–${start + batch.length}` : `Monitored devices ${start + 1}–${start + batch.length}`,
-        role: "Group", ports: new Map(), group: true, lines: [`${batch.length} devices`], details: batch.map((node) => node.label) };
-      nodes.add(group);
-      if (graph.expanded.has(key)) continue;
-      closed.add(key);
-      const hidden = batch.flatMap((node) => connections.get(node) || []);
-      for (const edge of hidden) edges.delete(edge);
-      for (const node of batch) nodes.delete(node);
-      if (parent) {
-        const port = noGraphPort(parent, group.label, { used: true, bus: true });
-        edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, "Learned addresses"), kind: "endpoint_reachability",
-          classification: "inferred", observations: hidden.flatMap((edge) => edge.observations), passed: [] });
-      }
+    items.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.key, b.key));
+    const key = `${graph.view}:group:${parent ? parent.key : "standalone"}`;
+    const group = { key, label: parent ? "Learned endpoints" : "Monitored devices",
+      role: "Group", ports: new Map(), group: true, lines: [`${items.length} devices`], details: items.map((node) => node.label) };
+    nodes.add(group);
+    const open = graph.expanded.has(key);
+    if (!open) closed.add(key);
+    const reachability = [...new Set(items.flatMap((node) => connections.get(node) || []))];
+    if (!open) {
+      for (const edge of reachability) edges.delete(edge);
+      for (const node of items) nodes.delete(node);
+    }
+    if (parent) {
+      const port = noGraphPort(parent, group.label, { used: true, bus: true });
+      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, "Learned addresses"), kind: "endpoint_reachability",
+        classification: "inferred", observations: reachability.flatMap((edge) => edge.observations), passed: [] });
     }
   }
   const used = new Set([...edges].flatMap((edge) => [edge.p, edge.q]));
@@ -1585,7 +1612,7 @@ function noLogicalGraph(entities, filters, names, expanded) {
   const zones = new Set(index.rows.filter((row) => row.relationship_type === "zone_membership")
     .map((row) => JSON.stringify([index.canon(row.local_device), vdom(row), row.context.zone])));
   const inventory = new Set(index.rows.filter((row) => row.relationship_type === "interface_configuration")
-    .map((row) => JSON.stringify([index.canon(row.local_device), vdom(row), row.local_interface])));
+    .map((row) => JSON.stringify([index.canon(row.local_device), vdom(row), index.port(row.local_device, row.local_interface)])));
   const link = (from, to, kind, row, directional = false) => {
     if (from === to) return;
     const id = JSON.stringify([from.key, to.key, kind]);
@@ -1604,40 +1631,49 @@ function noLogicalGraph(entities, filters, names, expanded) {
   const logical = index.rows.filter((row) => (row.context || {}).layer === "logical" &&
     ["interface_configuration", "zone_membership", "route", "wan_next_hop", "policy_relationship"].includes(row.relationship_type));
   const search = noFiltered(filters);
-  const inherited = (device, c) => {
+  const deviceNode = (device) => add(device, index.label(device), index.role(device) || "Network device");
+  const domainNode = (device, domain) => domain
+    ? add(JSON.stringify(["vdom", device, domain]), domain, "Virtual domain", deviceNode(device)) : deviceNode(device);
+  const inherited = (device, c, row) => {
     if (!c.fortilink_parent) return;
-    const base = add(device, index.label(device), index.role(device) || "Network device");
+    const parent = index.canon(c.fortilink_parent), base = deviceNode(device);
+    if (parent === device) return;
     const facts = [`FortiLink via ${index.label(c.fortilink_parent)}`, c.fortilink_interface, c.vdom && `Inherited VDOM ${c.vdom}`].filter(Boolean).join(" · ");
     if (!base.details.includes(facts)) base.details.push(facts);
+    link(deviceNode(parent), base, "logical_dependency", row, true);
+    if (c.vdom && c.fortilink_interface) {
+      const name = index.port(parent, c.fortilink_interface), recordKey = JSON.stringify(["interface", parent, c.vdom, name]);
+      if (inventory.has(JSON.stringify([parent, c.vdom, name]))) {
+        const owner = add(recordKey, name, "FortiLink", group(domainNode(parent, c.vdom), "Interfaces"));
+        link(owner, base, "logical_dependency", row, true);
+      }
+    }
   };
-  for (const [key] of index.states) for (const iface of index.inventory(key)) inherited(index.canon(key), iface);
   for (const row of index.rows) {
     if (["interface_inventory", "interface_counters"].includes(row.relationship_type))
-      inherited(index.canon(row.local_device), row.context || {});
+      inherited(index.canon(row.local_device), row.context || {}, row);
+    else if (row.relationship_type === "protocol_adjacency" && row.context.protocol === "fortilink" && row.remote_device)
+      inherited(index.canon(row.local_device), { fortilink_parent: row.remote_device, fortilink_interface: row.remote_interface }, row);
+  }
+  for (const [key] of index.states) for (const iface of index.inventory(key)) {
+    if (!iface.fortilink_parent || !iface.name || !iface.observed_at) continue;
+    inherited(index.canon(key), iface, { local_device: key, local_interface: iface.name, remote_device: iface.fortilink_parent,
+      remote_interface: iface.fortilink_interface, relationship_type: "interface_inventory", classification: "inferred",
+      source: iface.source, observed_at: iface.observed_at, freshness: iface.freshness, context: iface });
   }
   for (const row of logical) {
     const c = row.context, device = index.canon(row.local_device), domain = vdom(row), scope = [device, domain, c.vrf == null ? "" : c.vrf];
-    const base = add(device, index.label(device), index.role(device) || "Network device");
-    const scopeNode = domain ? add(JSON.stringify(["vdom", device, domain]), domain, "Virtual domain", base) : base;
+    const scopeNode = domainNode(device, domain);
     const zone = (name) => add(JSON.stringify(["zone", device, domain, name]), name, "Firewall zone", group(scopeNode, "Zones"));
     const iface = (name, role = "Interface") => {
       const canonical = index.port(device, name);
       const node = add(JSON.stringify(["interface", device, domain, canonical]), canonical || "Interface not reported", role, group(scopeNode, "Interfaces"));
-      if (!inventory.has(JSON.stringify([device, domain, name]))) node.unresolved = true;
+      if (!inventory.has(JSON.stringify([device, domain, canonical]))) node.unresolved = true;
       return node;
     };
     const kind = row.relationship_type;
-    const role = c.vlan_id != null ? `VLAN ${c.vlan_id}` : noSentence(c.interface_type || c.type || "Interface");
-    if (!search && kind === "interface_configuration" && row.source.startsWith("fortiswitch_port_config")
-        && !c.parent_interface && !c.vlan_id && !(c.members || []).length) {
-      base.records.push(noAtlasEvidenceKey(row));
-      continue;
-    }
-    if (!search && kind === "interface_configuration" && c.interface_type === "physical" && !c.address
-        && !(c.addresses || []).length && !c.fortilink) {
-      scopeNode.records.push(noAtlasEvidenceKey(row));
-      continue;
-    }
+    const role = c.vlan_id != null ? `VLAN ${c.vlan_id}` : /^(tunnel|ipsec|ssl-vpn|vpn)$/i.test(c.interface_type || "")
+      ? "VPN or tunnel interface" : noSentence(c.interface_type || c.type || "Interface");
     if (kind === "policy_relationship") {
       const endpoint = (name, role) => {
         if (name === "any") return scopeNode;
@@ -1651,8 +1687,9 @@ function noLogicalGraph(entities, filters, names, expanded) {
       for (const name of c.destination_interfaces || []) link(policy, endpoint(name, "Outgoing interface or zone"), "logical_policy", row, true);
       continue;
     }
-    const port = iface(row.local_interface, role);
-    port.records.push(noAtlasEvidenceKey(row));
+    const port = row.local_interface != null ? iface(row.local_interface, role) : null;
+    if (!port && kind !== "route" && kind !== "wan_next_hop") continue;
+    if (port) port.records.push(noAtlasEvidenceKey(row));
     if (kind === "interface_configuration") {
       port.role = role;
       port.unresolved = false;
@@ -1661,16 +1698,17 @@ function noLogicalGraph(entities, filters, names, expanded) {
       const route = add(JSON.stringify(["route", ...scope, c.subnet, c.destination_object, c.gateway]), c.subnet || c.destination_object || "Destination not reported",
         c.blackhole ? "Blackhole route" : c.configured ? "Configured route" : "Routing table", group(scopeNode, "Routes"));
       route.records.push(noAtlasEvidenceKey(row));
-      route.lines = [c.gateway && `Next hop ${c.gateway}`, domain && `VDOM ${domain}`].filter(Boolean);
-      link(port, route, "logical_route", row, true);
-    } else if (c.zone) {
-      const owner = zone(c.zone);
-      if (port.parent.role !== "Firewall zone") port.parent = owner;
-      owner.records.push(noAtlasEvidenceKey(row));
-      link(port, owner, "logical_zone", row);
+      route.lines = [c.gateway && `Next hop ${c.gateway}`, domain && `VDOM ${domain}`, !port && "Interface not reported"].filter(Boolean);
+      if (port) link(port, route, "logical_route", row, true);
     } else {
+      if (c.zone) {
+        const owner = zone(c.zone);
+        if (port.parent.role !== "Firewall zone") port.parent = owner;
+        owner.records.push(noAtlasEvidenceKey(row));
+        link(port, owner, "logical_zone", row);
+      }
       for (const address of new Set([c.subnet || c.address, ...(c.addresses || [])].filter(Boolean))) {
-        const segment = add(JSON.stringify(["segment", ...scope, address, c.vlan_id]), address, "Subnet", group(port, "Subnets"));
+        const segment = add(JSON.stringify(["segment", ...scope, address, c.vlan_id]), address, "Subnet", port);
         segment.records.push(noAtlasEvidenceKey(row));
         link(port, segment, "logical_segment", row);
       }
@@ -1681,6 +1719,7 @@ function noLogicalGraph(entities, filters, names, expanded) {
   }
   const children = new Map();
   for (const node of nodes.values()) noMap(children, node.parent, () => []).push(node);
+  for (const [parent, items] of children) children.set(parent, items.filter((node) => node.role !== "Group" || children.has(node)));
   const byLabel = (a, b) => noNatural(a.label, b.label) || noNatural(a.key, b.key);
   for (const [parent, items] of children) {
     items.sort(byLabel);
@@ -1701,6 +1740,14 @@ function noLogicalGraph(entities, filters, names, expanded) {
   const addAncestors = (node) => { for (let at = node; at && !shown.has(at); at = at.parent) shown.add(at); };
   if (search) for (const node of nodes.values()) {
     if (node.records.some((id) => matching.has(id))) addAncestors(node);
+  }
+  if (search) {
+    const matched = new Set([...shown].filter((node) => node.records.some((id) => matching.has(id))));
+    for (const edge of edges) {
+      if (edge.kind === "logical_route" && !edge.observations.some((row) => matching.has(noAtlasEvidenceKey(row)))) continue;
+      if (matched.has(edge.from)) addAncestors(edge.to);
+      if (matched.has(edge.to)) addAncestors(edge.from);
+    }
   }
   const visit = (node, depth) => {
     shown.add(node);
@@ -1723,6 +1770,8 @@ function noLogicalGraph(entities, filters, names, expanded) {
   }
   for (const edge of edges) {
     if (!shown.has(edge.from) || !shown.has(edge.to) || edge.from === edge.to.parent || edge.to === edge.from.parent) continue;
+    if (edge.kind === "logical_dependency" && !edge.from.parent &&
+        edges.some((other) => other.kind === edge.kind && other.to === edge.to && other.from.parent && shown.has(other.from))) continue;
     visible.push({ ...edge, p: terminal(edge.from, "right"), q: terminal(edge.to, "left") });
   }
   return { view: "logical", nodes: [...shown], edges: visible, collapsed: closed, searching: search };
@@ -2071,14 +2120,14 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
   if (!matching) {
     const guestCounts = new Map();
     for (const edge of edges) if (edge.kind === "guest_network") noMap(guestCounts, edge.from.key, () => new Set()).add(edge.to.key);
-    for (const [key, guests] of guestCounts) if (guests.size > 10 && !closed.has(`!${key}`)) closed.add(key);
+    for (const [key, guests] of guestCounts) if (guests.size > 4 && !closed.has(`!${key}`)) closed.add(key);
   }
   // A closed bridge hides guests that use no other open bridge.
   if (!matching) for (const node of [...nodes.values()].filter((n) => n.guest)) {
     const own = edges.filter((edge) => edge.to === node);
-    if (!own.length || own.some((edge) => !closed.has(edge.from.key))) continue;
-    for (const bridge of new Set(own.map((edge) => edge.from))) bridge.hidden = (bridge.hidden || 0) + 1;
-    nodes.delete(node.key);
+    const hidden = new Set(own.filter((edge) => closed.has(edge.from.key)).map((edge) => edge.from));
+    for (const bridge of hidden) bridge.hidden = (bridge.hidden || 0) + 1;
+    if (own.length && own.every((edge) => hidden.has(edge.from))) nodes.delete(node.key);
   }
   for (const node of nodes.values()) if (node.hidden) node.lines.push(`${node.hidden} guest${node.hidden === 1 ? "" : "s"} hidden`);
   for (const { key, peer, peerPort, row } of cables) {
@@ -2106,7 +2155,8 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
     if (c.utilization_pct != null && row.freshness === "current") node.utilization = Math.max(node.utilization || 0, c.utilization_pct);
   }
   for (const node of nodes.values()) if (node.utilization != null) node.lines.push(`${node.utilization}% utilization`);
-  let live = edges.filter((edge) => nodes.get(edge.from.key) === edge.from && nodes.get(edge.to.key) === edge.to), selected = [...nodes.values()];
+  let live = edges.filter((edge) => nodes.get(edge.from.key) === edge.from && nodes.get(edge.to.key) === edge.to &&
+    (matching || edge.kind !== "guest_network" || !closed.has(edge.from.key))), selected = [...nodes.values()];
   let lanes = [...hosts.values()];
   if (matching) {
     const base = { edges: live }, hostHits = new Set(lanes.filter((lane) => lane.rows.some((row) => matching.has(row))).map((lane) => lane.key));
@@ -2137,6 +2187,7 @@ const NO_GRAPH_EDGE = {
   logical_route: ["route-edge", "Route"],
   logical_segment: ["cable", "Segment membership"],
   logical_policy: ["uplink", "Reported policy relationship"],
+  logical_dependency: ["uplink", "Reported FortiLink dependency"],
   logical_group: ["bridge-edge", "Topology group"],
   wireless_uplink: ["uplink", "Wireless mesh uplink"],
   endpoint_reachability: ["adjacency", "Learned endpoint reachability"],
@@ -2162,7 +2213,7 @@ function noPortSides(graph, colOf) {
   }));
 }
 
-const noHeader = (node) => 45 + 15 * node.lines.length;
+const noHeader = (node) => 46 + 17 * node.lines.length;
 const noBoxHeight = (node, sides) => noHeader(node) + 21 * Math.max(sides.left.length, sides.right.length) + 10;
 
 /** Place boxes near their wanted position without overlap, top to bottom. */
@@ -2171,7 +2222,7 @@ function noStack(nodes, wanted, height, gap, top) {
   const out = new Map();
   let y = top;
   for (const [node, want] of order) {
-    const at = Math.max(y, want - height(node) / 2);
+    const at = Number.isFinite(want) ? Math.max(y, want - height(node) / 2) : y;
     out.set(node, at);
     y = at + height(node) + gap;
   }
@@ -2303,42 +2354,43 @@ function noLayeredLayout(graph) {
     for (const child of children.get(root)) assign(child, 1, sign.get(child));
     for (const [node, depth] of level) node.rank = Math.abs(depth);
     const part = { nodes: [...parent.keys()], edges: graph.edges.filter((edge) => parent.has(edge.from)) };
-    const colOf = (node) => level.get(node), sides = noPortSides(part, colOf);
+    const tiers = new Map(), columns = new Map();
+    for (const node of part.nodes) noMap(tiers, level.get(node), () => []).push(node);
+    const room = Math.max(3, Math.floor((graph.viewportHeight || 650) / 120));
+    let column = 0;
+    for (const [, list] of [...tiers].sort(([a], [b]) => a - b)) {
+      list.sort((a, b) => weight(a) - weight(b) || noNatural(a.label, b.label) || noNatural(a.key, b.key));
+      const count = Math.ceil(list.length / room), capacity = Math.ceil(list.length / count);
+      list.forEach((node, i) => columns.set(node, column + Math.floor(i / capacity)));
+      column += count;
+    }
+    const colOf = (node) => columns.get(node), sides = noPortSides(part, colOf);
     for (const node of part.nodes) for (const side of ["left", "right"]) {
       const place = (port) => { const peer = children.get(node).findIndex((child) => neighbors.get(node).some((n) => n.peer === child && n.port === port)); return peer < 0 ? 1e6 : peer; };
       sides.get(node)[side].sort((a, b) => place(a) - place(b) || noNatural(a.label, b.label));
     }
-    const height = (node) => noBoxHeight(node, sides.get(node)), gap = 18, block = new Map();
-    const measure = (node, kids = children.get(node)) => {
-      const size = kids.reduce((sum, child) => sum + measure(child) + gap, -gap);
-      const own = Math.max(height(node), kids.length ? size : 0);
-      if (kids === children.get(node)) block.set(node, own);
-      return own;
-    };
-    const ys = new Map();
-    const place = (node, y, room, kids = children.get(node)) => {
-      const size = kids.reduce((sum, child) => sum + block.get(child) + gap, -gap);
-      let at = y + Math.max(0, (room - Math.max(0, size)) / 2);
-      ys.set(node, y + (room - height(node)) / 2);
-      for (const child of kids) {
-        // A small shift lines the child's port up with its parent's, so the wire between them is straight.
-        const link = part.edges.find((e) => e.from === node && e.to === child || e.to === node && e.from === child), [own, far] = link.from === node ? [link.p, link.q] : [link.q, link.p];
-        const row = (n, port) => { const side = sides.get(n); return noHeader(n) + 8 + 21 * (side.left.includes(port) ? side.left : side.right).indexOf(port); };
-        const want = ys.get(node) + row(node, own) - (at + (block.get(child) - height(child)) / 2 + row(child, far));
-        place(child, at + (Math.abs(want) <= gap / 2 || kids.length === 1 && Math.abs(want) <= (room - block.get(child)) / 2 ? want : 0), block.get(child));
-        at += block.get(child) + gap;
-      }
-    };
-    const left = children.get(root).filter((child) => sign.get(child) < 0), right = children.get(root).filter((child) => sign.get(child) > 0);
-    const room = Math.max(measure(root, left.slice()), measure(root, right.slice()));
-    place(root, top, room, left);
-    place(root, top, room, right);
+    const height = (node) => noBoxHeight(node, sides.get(node));
+    const groups = new Map(), ys = new Map(), rootColumn = colOf(root);
+    for (const node of part.nodes) noMap(groups, colOf(node), () => []).push(node);
+    // Pack each tier independently. A leaf fan-out does not reserve space in preceding tiers.
+    for (const col of [...groups.keys()].sort((a, b) => Math.abs(a - rootColumn) - Math.abs(b - rootColumn) || a - b)) {
+      const list = groups.get(col), desired = noMeanPeer(part, ys, height);
+      const near = (node) => Math.min(desired(node), top + 60);
+      for (const [node, y] of noStack(list, col !== rootColumn ? near : () => top, height, 16, top)) ys.set(node, y);
+    }
+    const bottom = Math.max(...part.nodes.map((node) => ys.get(node) + height(node)));
+    for (const list of groups.values()) {
+      const first = Math.min(...list.map((node) => ys.get(node)));
+      const last = Math.max(...list.map((node) => ys.get(node) + height(node)));
+      const shift = (top + bottom - first - last) / 2;
+      for (const node of list) ys.set(node, ys.get(node) + shift);
+    }
     if (root.key !== "hub:gateway" && boxes.size) captions.push({ x: 24, y: top - 14, text: "No reported link to the gateway" });
-    merge(noRouteColumns(part, colOf, sides, ys, {}), part.edges);
+    merge(noRouteColumns(part, colOf, sides, ys, { width: 200 }), part.edges);
   }
   const alone = graph.nodes.filter((node) => !boxes.has(node) && !neighbors.get(node).length).sort((a, b) => weight(a) - weight(b) || noNatural(a.label, b.label));
   if (alone.length) {
-    const perRow = Math.max(3, Math.min(5, Math.floor((width - 24) / (NO_GRAPH_WIDTH + 22)) || 3));
+    const perRow = Math.max(3, Math.min(8, Math.floor((Math.max(width, graph.viewportWidth || 0) - 24) / (NO_GRAPH_WIDTH + 22)) || 3));
     captions.push({ x: 24, y: top - 12, text: "No cable, neighbor or uplink reported for these devices" });
     for (let i = 0; i < alone.length; i += perRow) {
       const line = alone.slice(i, i + perRow), part = { nodes: line, edges: graph.edges.filter((edge) => line.includes(edge.from)) };
@@ -2363,7 +2415,7 @@ function noLayeredLayout(graph) {
 function noMeanPeer(graph, ys, height) {
   return (node) => {
     const own = graph.edges.filter((edge) => edge.from === node || edge.to === node).map((edge) => edge.from === node ? edge.to : edge.from).filter((peer) => ys.has(peer));
-    return own.length ? own.reduce((sum, peer) => sum + ys.get(peer) + height(peer) / 2, 0) / own.length : 1e5;
+    return own.length ? own.reduce((sum, peer) => sum + ys.get(peer) + height(peer) / 2, 0) / own.length : Infinity;
   };
 }
 
@@ -2522,7 +2574,7 @@ function netorbitEvidenceSvg(graph, view) {
         <title>${spoken}</title><rect class="atlas-hit" x="${x}" y="${y}" width="${w}" height="${noHeader(node)}"/>
         <text x="${x + 12}" y="${y + 21}">${noEsc(noTrunc(node.label, Math.floor((w - (toggles ? 56 : 22)) / 7.6)))}</text>
         <text class="atlas-node-info" x="${x + 12}" y="${y + 38}">${noEsc(noTrunc(info, chars))}</text>
-        ${node.lines.map((line, j) => `<text class="atlas-node-info${node.overlay && j === node.lines.length - 1 ? " atlas-state" : ""}" x="${x + 12}" y="${y + 53 + 15 * j}">${noEsc(noTrunc(line, chars))}</text>`).join("")}</g>${toggle}${ports}</g>`,
+        ${node.lines.map((line, j) => `<text class="atlas-node-info${node.overlay && j === node.lines.length - 1 ? " atlas-state" : ""}" x="${x + 12}" y="${y + 56 + 17 * j}">${noEsc(noTrunc(line, chars))}</text>`).join("")}</g>${toggle}${ports}</g>`,
     };
   });
   const lanes = frames.map((frame) => {
@@ -2534,7 +2586,7 @@ function netorbitEvidenceSvg(graph, view) {
   }).join("");
   const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "tap_forwarding"], performance: [], wireless: ["wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
     monitoring: ["physical_cabling", "monitor_copy", "monitor_cabling", "capture_path"],
-    logical: ["logical_interface", "logical_zone", "logical_route", "logical_segment", "logical_policy"], security: ["security_detection"] }[view] || [];
+    logical: ["logical_interface", "logical_zone", "logical_route", "logical_segment", "logical_policy", "logical_dependency"], security: ["security_detection"] }[view] || [];
   const present = new Set(graph.edges.map((edge) => edge.kind));
   const legend = kinds.filter((kind) => present.has(kind)).map((kind) => `<span><i class="${NO_GRAPH_EDGE[kind][0]}"></i>${NO_GRAPH_EDGE[kind][1]}</span>`)
     .concat(view === "virtual" ? ['<span><i class="frame"></i>Frame: runs on this host</span>'] : [])
@@ -2786,6 +2838,74 @@ const noState = (kind, text) => `<span class="atlas-pill ${kind}">${noEsc(text)}
 const noMissing = (text = "Not reported") => `<span class="atlas-none">${noEsc(text)}</span>`;
 const noPanel = (title, body, note) => `<section class="atlas-panel"><h3>${noEsc(title)}</h3>${note ? `<p class="atlas-meta">${noEsc(note)}</p>` : ""}${body}</section>`;
 
+function noPerformanceFindings(index, filters, topologyOpen, wirelessLimits = {}) {
+  const { devices } = noPerformance(index), findings = [];
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const deviceLink = (key, port) => `<button type="button" data-performance-device="${noEsc(key)}" data-performance-port="${noEsc(port)}">${noEsc(index.label(key))}</button>`;
+  const add = (key, port, metric, value, evidence, rank, basis) => {
+    if (!terms.every((term) => [key, index.label(key), index.address(key), port, metric].join(" ").toLowerCase().includes(term))) return;
+    findings.push({ key, port, metric, value, evidence, rank, basis });
+  };
+  for (const d of devices.values()) {
+    for (const row of d.active) {
+      const c = row.context;
+      if (filters.category && c.category && c.category !== filters.category) continue;
+      add(d.key, row.local_interface, c.name, NO_ZABBIX_SEVERITY[c.severity] || "Unclassified", {
+        source: row.source, observed_at: c.started_at || row.observed_at, freshness: row.freshness,
+      }, 5 + (c.severity || 0), "Open monitor problem since");
+    }
+    if (filters.category === "application") continue;
+    if (!terms.length && (filters.scope || "infrastructure") === "infrastructure" &&
+        !["Router", "Switch", "Firewall", "Gateway", "Access point", "Proxmox host", "ISP"].includes(index.role(d.key))) continue;
+    for (const p of d.ports.values()) {
+      for (const [field, reading] of Object.entries(p.readings)) {
+        const counter = /_(errors|discards)$/.test(field);
+        const rate = counter && ["/s", "pps", "eps"].includes(reading.units);
+        if (field !== "speed" && !counter && reading.utilization == null) continue;
+        if (counter && !reading.value) continue;
+        const rank = reading.freshness === "current" ? reading.utilization >= 80 ? 4 : rate ? 3 : counter ? 2 : 0 : 0;
+        add(d.key, p.name, field === "speed" ? "Reported link speed" : counter ? NO_PORT_READINGS[field] : `${NO_PORT_READINGS[field]} utilization`,
+          noReadingText(reading), reading, rank, counter && !rate ? "Reported counter or sample" : "Snapshot");
+      }
+    }
+    for (const [label, value, row] of [
+      ["CPU utilization", d.cpu, d.cpuReading || d.controller], ["Memory utilization", d.memory, d.memoryReading || d.controller],
+    ]) if (Number.isFinite(value) && row) add(d.key, null, label, noMeasure(value, "%"), row, value >= 80 ? 4 : 0, "Snapshot");
+    for (const row of d.metrics) {
+      const c = row.context;
+      if (/^vfs\.fs\.(size|get)/.test(c.key || "") && Number.isFinite(c.value))
+        add(d.key, row.local_interface, c.name || c.key, noMeasure(c.value, c.units), row, c.units === "%" && c.value >= 80 && /pused/.test(c.key) ? 4 : 0, "Snapshot");
+    }
+  }
+  if (filters.category !== "application") for (const row of index.rows) {
+    if (row.relationship_type !== "wireless_association") continue;
+    const c = row.context, limit = wirelessLimits.maximum_retry_pct;
+    if (Number.isFinite(c.retry_pct) && c.retry_pct > 0)
+      add(row.remote_device, c.radio || c.band, `Wireless retries · ${index.label(row.local_device)}`, noMeasure(c.retry_pct, "%"), row,
+        row.freshness === "current" && Number.isFinite(limit) && c.retry_pct >= limit ? 3 : 0, "Snapshot");
+  }
+  findings.sort((a, b) => b.rank - a.rank || noNatural(index.label(a.key), index.label(b.key)) || noNatural(a.port || "", b.port || "") || noNatural(a.metric, b.metric));
+  const table = (rows, label) => noTable(["Device", "Interface", "Metric", "Reading", "Severity", "Evidence", "History"], rows.map((f) => {
+    const { evidence: e } = f, time = e.observed || e.observed_at;
+    const d = devices.get(f.key), port = d && d.ports.get(f.port);
+    const history = (port ? port.metrics : d ? d.metrics : []).some((row) => row.context.item_id && row.context.supported !== false);
+    return [deviceLink(f.key, f.port), f.port ? noEsc(f.port) : "—", noEsc(f.metric), noEsc(f.value),
+      noState(f.rank >= 4 ? "bad" : f.rank >= 2 ? "warn" : "off", f.rank >= 5 ? "Monitor problem" : f.rank >= 4 ? "High" : f.rank >= 2 ? "Review" : "Information"),
+      noEsc([f.basis, time ? new Date(time).toLocaleString() : "time unavailable", noAtlasSource(e.source), noSentence(e.freshness)].filter(Boolean).join(" · ")),
+      history ? "In device details" : noMissing("Unavailable")];
+  }), label);
+  const actionable = findings.filter((f) => f.rank > 0), snapshots = findings.filter((f) => !f.rank);
+  const coverage = [...noCollectorCoverage([...index.states.values()])].filter(([source]) => /^(zabbix_|snmp|unifi_|fortiswitch_)/.test(source));
+  return noPanel("Performance findings", actionable.length ? table(actionable, "Performance findings") : "<p>No actionable conditions in the available readings.</p>",
+    "Snapshot thresholds flag a reading for review. Open monitor problems and sampled history provide separate evidence.") +
+    `<details class="atlas-panel" data-keep="performance-snapshots"><summary>Other readings (${snapshots.length})</summary>${table(snapshots, "Performance readings")}</details>
+    <details class="atlas-panel" data-keep="performance-coverage"><summary>Collector coverage</summary>${coverage.length
+      ? noTable(["Collector and operation", "Last successful read"], coverage.map(([source, result]) => [noEsc(noAtlasCollectionMessage(source, result)),
+        noEsc(result.last_success_at ? new Date(result.last_success_at).toLocaleString() : "Unavailable")]), "Performance collector coverage")
+      : "<p>No collector coverage was reported.</p>"}</details>
+    <button type="button" data-performance-topology aria-expanded="${!!topologyOpen}">${topologyOpen ? "Hide" : "Show"} troubleshooting topology</button>`;
+}
+
 function noIdentityPanel(index) {
   const open = [...index.issue.values()].sort((a, b) => Number(b.classification === "conflicting") - Number(a.classification === "conflicting") || noNatural(index.label(a.local_device), index.label(b.local_device)));
   const conflicts = index.rows.filter((row) => row.classification === "conflicting" && !["identity_match", "monitoring_host"].includes(row.relationship_type));
@@ -2811,12 +2931,20 @@ function noCapturePanel(index) {
   const rows = records.map((record) => {
     const { copies, cables, deliveries, receipts, counters } = record, cable = cables[0];
     const flows = copies.map((row) => `${row.context.observed_direction.from} → ${row.context.observed_direction.to}`);
-    const fresh = deliveries.filter((row) => row.freshness === "current"), last = deliveries.map((row) => row.observed_at).sort().pop();
+    const direction = (row) => `${row.context.observed_direction.from} → ${row.context.observed_direction.to}`;
+    const newest = (rows) => rows.slice().sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at)))[0];
+    const latestDirections = flows.map((flow) => newest(deliveries.filter((row) => direction(row) === flow))).filter(Boolean);
+    const fresh = latestDirections.filter((row) => row.freshness === "current");
     const received = receipts.filter((row) => row.freshness === "current");
     const ingress = counters.filter((row) => row.freshness === "current" && row.context.observation === "observed"
       && ["interface_ingress", "guest_ingress"].includes(row.context.stage));
     const processing = counters.filter((row) => row.context.stage === "application_processing");
-    const describe = (row) => noEsc([row.context.name || row.context.key, noMeasure(row.context.value, row.context.units), noAtlasSource(row.source), noAge(row.observed_at), noSentence(row.freshness)].filter(Boolean).join(" · "));
+    const stamp = (row) => row.observed_at ? new Date(row.observed_at).toLocaleString() : "Time unavailable";
+    const describe = (row) => noEsc([row.context.name || row.context.key, noMeasure(row.context.value, row.context.units), noAtlasSource(row.source), stamp(row), noSentence(row.freshness)].filter(Boolean).join(" · "));
+    const lastEvidence = (rows) => {
+      const row = newest(rows);
+      return row ? `<div>Last verified ${describe(row)}</div>` : "";
+    };
     return [noEsc(`${index.label(record.tap)} · ${record.output}`), flows.length ? flows.map(noEsc).join("<br>") : noMissing("No copy configured"),
       cable ? cables.map((row) => noEsc([index.label(row.remote_device), index.port(row.remote_device, row.remote_interface), noSentence(row.classification)].filter(Boolean).join(" · "))).join("<br>") : noMissing("No cable"),
       record.outputLink === "unknown" ? noMissing("Not reported") : noState(record.outputLink === "up" ? "good" : "warn", noSentence(record.outputLink)),
@@ -2825,14 +2953,16 @@ function noCapturePanel(index) {
         return (state === "up" ? noState("good", "Up") : ["down", "lower_layer_down"].includes(state) ? noState("bad", noSentence(state))
           : noMissing(state === "stale" ? "Stale" : "Not reported")) + (at ? ` ${noEsc(noAge(at))}` : "");
       }).join("<br>"),
-      !copies.length || !cable ? noMissing("Not applicable") : fresh.length ? noState(fresh.length >= flows.length ? "good" : "warn", `${fresh.length} of ${flows.length} directions seen`)
-        : last ? noState("warn", `Last seen ${noRel(last)}`) : noState("warn", "Not verified"),
+      !copies.length || !cable ? noMissing("Not applicable") :
+        noState(fresh.length >= flows.length ? "good" : "warn", latestDirections.length ? `${fresh.length} of ${flows.length} directions seen` : "Not verified") +
+        latestDirections.map((row) => `<div>${noEsc(`Last verified ${direction(row)} · ${stamp(row)} · ${noSentence(row.freshness)}`)}</div>`).join(""),
       ingress.length ? ingress.map((row) => noEsc([`${row.context.stage === "guest_ingress" ? "Guest NIC" : "Interface"} RX observed`,
         index.label(row.local_device), row.local_interface, noAge(row.observed_at)].filter(Boolean).join(" · "))).join("<br>") : noMissing("Unverified"),
-      (processing.some((row) => row.freshness === "current") ? noState("good", "Application telemetry available") : noMissing("Processing unverified")) +
-        (counters.length ? `<details><summary>${counters.length} readings</summary>${counters.map(describe).join("<br>")}</details>` : ""),
-      !copies.length || !cable ? noMissing("Not applicable") : received.length ? received.map(describe).join("<br>")
-        : receipts.length ? noState("warn", "Receipt is old") : noState("warn", "Not verified")];
+      (processing.some((row) => row.freshness === "current") ? noState("good", "Current application telemetry") : noMissing("Current processing unverified")) +
+        lastEvidence(processing) +
+        (counters.length ? `<details data-keep="${noEsc(record.tap)}:${noEsc(record.output)}:readings"><summary>${counters.length} readings</summary>${counters.map(describe).join("<br>")}</details>` : ""),
+      !copies.length || !cable ? noMissing("Not applicable") :
+        (received.length ? received.map(describe).join("<br>") : noState("warn", "Current receipt unverified")) + lastEvidence(receipts)];
   });
   const gaps = index.rows.filter((row) => row.relationship_type === "visibility_gap"), seen = new Set();
   const notes = gaps.map((row) => { const flow = row.context.observed_direction; return `${index.label(row.local_device)}${flow ? `, ${flow.from} → ${flow.to}` : ""}: ${row.context.detail}`; }).filter((text) => !seen.has(text) && seen.add(text));
@@ -3202,15 +3332,16 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
         : `<div class="atlas-arrow"><span>${noEsc([c.protocol || "Protocol unknown", c.direction || "Direction unknown"].join(" · "))}</span><i></i><span class="atlas-none">Observed by the detection source</span></div>${person(c, "destination")}`}</div>
       <dl>${noDetectionFacts(c).slice(4).map(([k, v]) => `<div><dt>${noEsc(k)}</dt><dd>${noEsc(v)}</dd></div>`).join("")}</dl>
       ${row.freshness === "stale" ? `<p>${noState("warn", "Last known. The source did not answer the latest read")}</p>` : ""}
-      ${related.size ? `<details data-keep="${noEsc(id)}:related"><summary>Uncorrelated activity at these endpoints (${related.size})</summary>
+      ${related.size ? `<details data-keep="${noEsc(id)}:related"><summary>Other detections at these endpoints (${related.size})</summary>
       ${noTable(["Peer", "Direction", "Most recent", "Protocol", "Service", "Detections", "Source"], [...related.values()].slice(0, 12).map(({ name, ref, times, reports, providers }) => {
         const last = times.filter(Boolean).sort().pop();
         return [name, ref.direction || "Unknown", last ? new Date(last).toLocaleString() : "Unknown", ref.protocol || "Unknown",
           ref.service || ref.destination_port || "Unknown", reports.size, [...providers].join(", ")].map(noEsc);
-      }), "Related communication")}</details>` : ""}
+      }), "Endpoint context")}</details>` : ""}
       ${admin.length ? noPanel("Administrative context", noTable(["Endpoint", "Field", "Recorded value"], admin, "Administrative context"), "Operator-provided asset context. Process attribution and authorization of this event are unverified.") : ""}
       ${c.report_count > 1 ? `<details data-keep="${noEsc(id)}:reports"><summary>${c.report_count} reports of this detection</summary>${noTable(["Source", "Detection", "Severity", "Time"], c.reports.map((r) => [noEsc({ utmstack: "UTMStack", zabbix: "Zabbix" }[r.provider] || r.provider), noEsc(r.name), noEsc(noSentence(r.severity_label)), noEsc(r.started_at ? new Date(r.started_at).toLocaleString() : "Not reported") + noAtlasLink(r.url, "Open")]), "Reports")}</details>` : ""}
       ${from && to && (c.source_node || c.destination_node) ? `<button type="button" data-trace="${noEsc(id)}" data-from="${noEsc(from)}" data-to="${noEsc(to)}" aria-expanded="${!!traces[id]}">${traces[id] ? "Hide candidate paths" : "Show a possible network path"}</button>` : ""}${noAtlasLink(c.url, "Open in Zabbix")}
+      ${from && to ? "" : '<p class="atlas-meta">Candidate forwarding path unavailable. Endpoint attribution or flow evidence is incomplete.</p>'}
       ${noTraceResult(index, traces[id], id, pathSelection[id])}</details>`;
   };
   let html = active.length ? `<div class="atlas-threats">${active.slice(0, 60).map(card).join("")}</div>`
@@ -3301,9 +3432,17 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
   if (view === "physical") return noIdentityPanel(index);
   if (view === "monitoring") return noCapturePanel(index);
   if (view === "performance") return (filters.category === "application" ? noCorelightPanel(index) : noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index));
+  const collections = noCollectorCoverage(entities);
+  if (view === "logical") {
+    const available = (type) => index.rows.some((row) => row.relationship_type === type && row.context.layer === "logical");
+    const missing = [["Interface and VLAN configuration", "interface_configuration"], ["Zone membership", "zone_membership"],
+      ["Routing", "route"], ["Firewall interface policy", "policy_relationship"]].filter(([, type]) => !available(type)).map(([name]) => name);
+    const incomplete = [...collections].filter(([source, reading]) => /^forti.*(?::|routes)/.test(source) && reading.status !== "success");
+    return noPanel("Logical evidence coverage", `<p>${noEsc(missing.length ? `No records available for ${missing.join(", ")}.` : "Interface, zone, and routing records available.")}</p>
+      <p>Active VPN sessions and remote tunnel peers are unavailable from the configured reads. Reported tunnel interfaces and routes appear when available.</p>
+      ${incomplete.map(([source, reading]) => `<p>${noEsc(noAtlasCollectionMessage(source, reading))}</p>`).join("")}`);
+  }
   if (view !== "security" && view !== "wireless") return "";
-  const collections = new Map();
-  for (const state of entities) for (const [source, result] of Object.entries(state.attributes.topology_collections || {})) collections.set(source, result);
   return view === "wireless" ? noWirelessPanels({ ...index, collections, wirelessLimits: ui.wirelessLimits }, filters)
     : noSecurityPanels(index, filters, ui.traces || {}, collections, ui.pathSelection, ui.openDetections);
 }
@@ -4458,6 +4597,7 @@ class NetOrbitCard extends HTMLElement {
   _render(model, mode) {
     const cfg = this._config;
     const { hubs, devices, root, summary } = model;
+    this._saveAtlasDetails(this.shadowRoot);
     mode = mode || "none";
     if (!root) {
       this.shadowRoot.innerHTML = `<ha-card header="${noEsc(cfg.title)}"><div style="padding:16px">No NetOrbit sensors found. Add the NetOrbit integration under Settings, Devices &amp; services.</div></ha-card>`;
@@ -4655,7 +4795,7 @@ class NetOrbitCard extends HTMLElement {
   .atlas-search-toggle, .atlas button { cursor:pointer; }
   .atlas-search-toggle ha-icon { --mdc-icon-size:16px; }
   .atlas { margin:8px 16px 0; padding:10px; border:1px solid #334155; border-radius:12px; background:#0b1220; }
-  .atlas-map-hidden, .atlas-graph[hidden], .atlas-panels[hidden], .atlas-inspect[hidden] { display:none !important; }
+  .atlas-map-hidden, .atlas-findings[hidden], .atlas-graph[hidden], .atlas-panels[hidden], .atlas-inspect[hidden] { display:none !important; }
   .atlas-drill:not(.supplementary) > summary { display:none; }
   .atlas-drill.supplementary > summary, .atlas-tracer > summary { cursor:pointer; font-size:12px; padding:8px 0; }
   .atlas-graph { min-width:0; }
@@ -4867,6 +5007,7 @@ class NetOrbitCard extends HTMLElement {
       <select class="atlas-scope" aria-label="Performance scope" hidden><option value="infrastructure">Infrastructure</option>
         <option value="segment">Segment</option><option value="device">Device</option><option value="path">Communication path</option></select></div>
     <div class="atlas-status atlas-meta" role="status"></div>
+    <div class="atlas-findings" hidden></div>
     <div class="atlas-graph" hidden></div>
     <div class="atlas-inspect" aria-live="polite" hidden></div>
     <div class="atlas-panels" hidden></div>
@@ -4974,6 +5115,14 @@ class NetOrbitCard extends HTMLElement {
       update();
     });
     const graph = q(".atlas-graph"), inspect = q(".atlas-inspect"), panels = q(".atlas-panels");
+    q(".atlas-findings").addEventListener("click", (event) => {
+      const device = event.target.closest("[data-performance-device]");
+      const toggle = event.target.closest("[data-performance-topology]");
+      if (toggle) this._atlasPerformanceTopology = !this._atlasPerformanceTopology;
+      else if (device) this._atlasPick = { node: device.dataset.performanceDevice, port: device.dataset.performancePort };
+      else return;
+      this._renderAtlas(true);
+    });
     const select = (event) => {
       const group = event.target.closest("[data-group]");
       if (group) {
@@ -5135,7 +5284,11 @@ class NetOrbitCard extends HTMLElement {
         event.preventDefault();
         const card = summary.parentElement, id = card.dataset.detectionCard;
         card.open = !card.open;
-        if (card.open) this._atlasOpenDetections.add(id);
+        if (card.open) {
+          this._atlasOpenDetections.add(id);
+          const trace = card.querySelector("[data-trace]");
+          if (trace && !this._atlasTraces[id]) this._traceAtlas(id, trace.dataset.from, trace.dataset.to);
+        }
         else {
           this._atlasOpenDetections.delete(id);
           if (this._atlasTraces[id]) {
@@ -5294,7 +5447,7 @@ class NetOrbitCard extends HTMLElement {
     const width = Number(svg.getAttribute("width")), height = Number(svg.getAttribute("height"));
     const fit = Math.min(1, (scroll.clientWidth - 2) / width, (Math.min(760, window.innerHeight * 0.70) - 2) / height);
     const choice = (this._atlasScales || {})[this._atlasView];
-    this._atlasFitted = choice === "fit" || choice == null && fit >= 0.72;
+    this._atlasFitted = choice === "fit" || choice == null && fit >= 0.90;
     const scale = this._atlasFitted ? fit : typeof choice === "number" ? choice : 1;
     const previous = Number(svg.dataset.atlasScale) || 1;
     const point = [(scroll.scrollLeft + scroll.clientWidth / 2) / previous, (scroll.scrollTop + scroll.clientHeight / 2) / previous];
@@ -5342,14 +5495,9 @@ class NetOrbitCard extends HTMLElement {
     element.hidden = !html;
     if (element._atlasHtml === html && element._atlasScope === scope) return;
     const active = this.shadowRoot.activeElement;
-    const saved = element._atlasDetails || (element._atlasDetails = new Map());
-    for (const detail of element.querySelectorAll("details[data-keep]")) {
-      const key = JSON.stringify([element._atlasScope, detail.dataset.keep]);
-      saved.delete(key);
-      saved.set(key, detail.open);
-    }
-    while (saved.size > 512) saved.delete(saved.keys().next().value);
-    const attribute = active && element.contains(active) ? ["data-map-host", "data-map-save", "data-history", "data-hours", "data-trace"].find((name) => active.hasAttribute(name)) : null;
+    const saved = this._atlasDetails || (this._atlasDetails = new Map());
+    this._saveAtlasDetails(element);
+    const attribute = active && element.contains(active) ? ["data-map-host", "data-map-save", "data-history", "data-hours", "data-trace", "data-performance-device", "data-performance-topology"].find((name) => active.hasAttribute(name)) : null;
     const value = attribute && active.getAttribute(attribute);
     element.innerHTML = element._atlasHtml = html;
     element._atlasScope = scope;
@@ -5359,6 +5507,18 @@ class NetOrbitCard extends HTMLElement {
     });
     const again = attribute && [...element.querySelectorAll(`[${attribute}]`)].find((e) => e.getAttribute(attribute) === value);
     if (again) again.focus({ preventScroll: true });
+  }
+
+  _saveAtlasDetails(element) {
+    const saved = this._atlasDetails || (this._atlasDetails = new Map());
+    for (const detail of element.querySelectorAll("details[data-keep]")) {
+      const container = detail.closest(".atlas-findings, .atlas-inspect, .atlas-panels");
+      if (!container) continue;
+      const key = JSON.stringify([container._atlasScope, detail.dataset.keep]);
+      saved.delete(key);
+      saved.set(key, detail.open);
+    }
+    while (saved.size > 512) saved.delete(saved.keys().next().value);
   }
 
   _renderAtlas(force = false) {
@@ -5375,7 +5535,8 @@ class NetOrbitCard extends HTMLElement {
     search.hidden = view !== "overview";
     search.setAttribute("aria-expanded", String(!!this._atlasSearch));
     panel.hidden = view === "overview" && !this._atlasSearch;
-    const graphic = NO_ATLAS_GRAPHS.includes(view), covered = graphic || view === "security";
+    const graphic = NO_ATLAS_GRAPHS.includes(view) || view === "performance" && this._atlasPerformanceTopology;
+    const covered = graphic || view === "performance" || view === "security";
     panel.querySelector(".atlas-category").hidden = panel.querySelector(".atlas-scope").hidden = view !== "performance";
     panel.querySelector(".atlas-vlan").hidden = panel.querySelector(".atlas-subnet").hidden = view === "security";
     const graph = panel.querySelector(".atlas-graph"), inspect = panel.querySelector(".atlas-inspect"), panels = panel.querySelector(".atlas-panels");
@@ -5397,18 +5558,19 @@ class NetOrbitCard extends HTMLElement {
     if (status) {
       const summary = (states.find((state) => state.attributes.kind === "summary") || {}).attributes || {};
       const version = summary.backend_version, mismatch = version && version !== NETORBIT_VERSION;
-      const label = mismatch ? "Atlas status · Version mismatch" : "Atlas status";
+      const label = `Backend ${version || "unavailable"} · Card ${NETORBIT_VERSION}${mismatch ? " · Version mismatch" : ""}`;
       if (status.firstElementChild.textContent !== label) status.firstElementChild.textContent = label;
-      const collections = new Map();
-      for (const state of states) for (const [source, result] of Object.entries(state.attributes.topology_collections || {})) {
-        const prior = collections.get(source);
-        if (!prior || prior.status === "success" && result.status !== "success") collections.set(source, result);
-      }
+      const collections = noCollectorCoverage(states);
+      const maintenance = this._config.collector_maintenance || {};
       this._fillAtlas(status.lastElementChild, `<p>Backend ${noEsc(version || "version unavailable")} · Card ${noEsc(NETORBIT_VERSION)}</p>
         ${mismatch ? '<p role="status">The integration and card builds differ. Some Atlas features may be incompatible.</p>' : ""}
         <p>Last successful refresh ${noEsc(summary.last_refresh ? new Date(summary.last_refresh).toLocaleString() : "unavailable")}</p>
-        ${collections.size ? noTable(["Collector", "Last success"], [...collections].map(([source, result]) =>
-          [noEsc(noAtlasCollectionMessage(source, result)), noEsc(result.last_success_at ? new Date(result.last_success_at).toLocaleString() : "No successful read")]), "Collector health and coverage") : ""}`);
+        ${collections.size ? noTable(["Collector and operation", "Last success", "Administrative disposition"], [...collections].map(([source, result]) => {
+          const reason = Object.prototype.hasOwnProperty.call(maintenance, source) && maintenance[source];
+          return [`${noEsc(noAtlasCollectionMessage(source, result))}<br><code>${noEsc(source)}</code>`,
+            noEsc(result.last_success_at ? new Date(result.last_success_at).toLocaleString() : "No successful read"),
+            result.status === "failed" && typeof reason === "string" && reason.trim() ? noState("off", "Maintenance") + " " + noEsc(reason.trim()) : "—"];
+        }), "Collector health and coverage") : ""}`);
     }
     if (panel.hidden) { links.innerHTML = ""; return; }
     const before = this._atlasStates;
@@ -5419,13 +5581,18 @@ class NetOrbitCard extends HTMLElement {
     const index = netorbitAtlasIndex(states, names);
     const { rows, failures } = netorbitAtlasRows(states, view, filters, names);
     this._atlasRows = rows;
-    let picked = null;
+    const findings = panel.querySelector(".atlas-findings");
+    this._fillAtlas(findings, view === "performance" ? noPerformanceFindings(index, filters, this._atlasPerformanceTopology, this._config.wireless_limits) : "", view);
+    const performancePick = view === "performance" && this._atlasPick && this._atlasPick.node;
+    let picked = performancePick ? { ...noGraphNode(index, performancePick), health: noPerformance(index).devices.get(performancePick) } : null;
     if (graphic) {
       const old = graph.querySelector(".atlas-graph-scroll");
       const previous = [old ? old.scrollLeft : 0, old ? old.scrollTop : 0];
       const manual = this._atlasTraces.manual, selectedPath = manual && manual.paths && manual.paths[this._atlasPathSelection.manual || 0];
       const model = view === "virtual" ? netorbitVirtualGraph(states, filters, names, this._atlasCollapsed)
         : view === "performance" ? noPerformanceGraph(states, filters, names, this._atlasCollapsed, selectedPath) : netorbitEvidenceGraph(states, view, filters, names, this._atlasCollapsed);
+      model.viewportWidth = panel.clientWidth;
+      model.viewportHeight = Math.min(760, window.innerHeight * 0.7);
       this._atlasGraphModel = model;
       const html = netorbitEvidenceSvg(model, view);
       if (html !== this._atlasGraphHtml || !old) {
@@ -5437,13 +5604,16 @@ class NetOrbitCard extends HTMLElement {
         this._atlasGraphView = view;
       }
       const pick = this._atlasPick, row = this._atlasSelected, has = (id) => (edge) => edge.observations.some((r) => noAtlasEvidenceKey(r) === id);
-      picked = pick ? pick.node ? model.nodes.find((node) => node.key === pick.node) : pick.edge ? model.edges.find(has(pick.edge)) : model.edges[pick.edgeIndex] : null;
+      picked = pick ? pick.node ? model.nodes.find((node) => node.key === pick.node) || picked
+        : pick.edge ? model.edges.find(has(pick.edge)) : model.edges[pick.edgeIndex] : null;
       if (!picked && row) {
         const item = rows.find((candidate) => candidate.id === row);
         picked = model.edges.find(has(row)) || model.nodes.find((node) => (node.records || []).includes(row))
           || (item && model.nodes.find((node) => node.key === index.canon(item.row ? item.row.local_device : item.node))) || null;
       }
-      this._focusAtlas(graph, picked);
+      const affected = view === "performance" && pick && pick.port && model.edges.find((edge) =>
+        edge.from.key === pick.node && edge.p.key === pick.port || edge.to.key === pick.node && edge.q.key === pick.port);
+      this._focusAtlas(graph, affected || picked);
       const trace = this._atlasTraces[this._atlasActivePath], path = trace && trace.paths && trace.paths[this._atlasPathSelection[this._atlasActivePath] || 0];
       const same = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
       model.edges.forEach((edge, i) => {
@@ -5465,7 +5635,7 @@ class NetOrbitCard extends HTMLElement {
     }
     this._fillAtlas(inspect, picked ? this._atlasInspector(index, picked, view) : "",
       JSON.stringify([view, picked && (picked.key || [picked.from.key, picked.to.key, picked.kind])]));
-    this._fillAtlas(panels, view === "overview" || view === "logical" ? "" : netorbitAtlasPanels(states, view, filters, names,
+    this._fillAtlas(panels, view === "overview" ? "" : netorbitAtlasPanels(states, view, filters, names,
       { form: this._atlasForm, traces: this._atlasTraces, pathSelection: this._atlasPathSelection, openDetections: this._atlasOpenDetections, wirelessLimits: this._config.wireless_limits }), view);
     this._fillAtlas(panel.querySelector(".atlas-trace-out"), noTraceResult(index, this._atlasTraces.manual, "manual", this._atlasPathSelection.manual));
     const datalist = panel.querySelector("datalist"), options = [...new Set([...index.states.keys()].map(index.label))].sort(noNatural).slice(0, 400).map((name) => `<option value="${noEsc(name)}"></option>`).join("");

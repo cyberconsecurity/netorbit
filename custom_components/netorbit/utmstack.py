@@ -169,6 +169,12 @@ def _side(value: Any) -> dict[str, Any]:
     }
 
 
+def _event_identifier(value: Any) -> str | None:
+    if type(value) is int and 0 <= value < 2**64:
+        return str(value)
+    return _text(value, 96)
+
+
 def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     """Keep only the fields the Security view shows. Raw events, users and payloads are dropped."""
     if not isinstance(raw, dict):
@@ -177,9 +183,15 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     when = _stamp(raw.get("@timestamp"))
     if not ident or not name or not when or raw.get("parentId"):
         return None
-    event = raw.get("lastEvent") if isinstance(raw.get("lastEvent"), dict) else {}
-    details = event.get("event") if isinstance(event.get("event"), dict) else {}
     legacy = version in LEGACY_VERSIONS
+    event = raw.get("lastEvent") if isinstance(raw.get("lastEvent"), dict) else {}
+    if not event and legacy and isinstance(raw.get("events"), list):
+        dated = [(stamp, row) for row in raw["events"][:100] if isinstance(row, dict)
+                 and (stamp := _stamp(row.get("@timestamp")))]
+        event = max(dated, key=lambda item: item[0], default=(None, {}))[1]
+    details = event.get("event") if isinstance(event.get("event"), dict) else event.get("log")
+    details = details if isinstance(details, dict) else {}
+    alert_details = details["alert"] if isinstance(details.get("alert"), dict) else {}
     origin = _side(event.get("origin"))
     destination = _side(event.get("target"))
     source_side = _side((raw.get("source") if legacy else None) or raw.get("adversary"))
@@ -188,7 +200,7 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     if flow_reported:
         source_side, target_side = origin, destination
     category = _text(event.get("category") or details.get("category"), 64)
-    event_type = _text(event.get("type") or details.get("type"), 64)
+    event_type = _text(event.get("type") or details.get("type") or details.get("eventType"), 64)
     local_execution = not flow_reported and (category or "").casefold() in {"process", "execution"} and (
         (event_type or "").casefold() in {"start", "creation", "process_start", "execution", "exec"} or bool(event.get("process"))
     )
@@ -201,7 +213,7 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
     if not authentication and ((category or "").casefold() in {"authentication", "auth"}
                                or (action or "").casefold() in {"login", "logon", "authenticate"}):
         authentication = result
-    signature = event.get("signature") or details.get("signature")
+    signature = event.get("signature") or details.get("signature") or alert_details.get("signature")
     if isinstance(signature, dict):
         signature = signature.get("name") or signature.get("title")
     disposition = _text(event.get("trafficDisposition") or details.get("trafficDisposition"), 32)
@@ -226,19 +238,20 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
         "original_severity": original_severity,
         "status": _text(status, 32), "tags": tags, "version": version,
         "started_at": when, "updated_at": _stamp(raw.get("lastUpdate")),
-        "data_type": _text(raw.get("dataType"), 64), "data_source": _text(raw.get("dataSource"), 128),
+        "data_type": _text(event.get("dataType") or raw.get("dataType"), 64),
+        "data_source": _text(event.get("dataSource") or raw.get("dataSource"), 128),
         "adversary": source_side, "target": target_side,
         "flow_basis": "host_local" if local_execution else "last_event" if flow_reported else "alert_endpoints",
         "service": _text(event.get("service") or details.get("service"), 48),
         "authentication_result": authentication,
-        "protocol": _text(event.get("protocol"), 32) or _text(raw.get("protocol"), 32),
+        "protocol": _text(event.get("protocol") or details.get("protocol") or details.get("proto"), 32) or _text(raw.get("protocol"), 32),
         "event_severity": _text(event.get("severity"), 48) or (event["severity"] if type(event.get("severity")) is int else None),
         "rule_title": name, "signature": _text(signature),
-        "event_message": _text(event.get("message") or details.get("message"), 1024),
+        "event_message": _text(event.get("message") or details.get("message") or details.get("msg"), 1024),
         "subject": _text(event.get("subject") or details.get("subject"), 256),
         "event_category": category, "event_type": event_type,
-        "session_id": _text(event.get("sessionId") or details.get("sessionId"), 96),
-        "flow_id": _text(event.get("flowId") or details.get("flowId"), 96),
+        "session_id": _event_identifier(event.get("sessionId") or details.get("sessionId") or details.get("session_id")),
+        "flow_id": _event_identifier(event.get("flowId") or details.get("flowId") or details.get("flow_id")),
         "reported_direction": _text(event.get("direction") or details.get("direction"), 48),
         "sensor": _text(event.get("sensor") or details.get("sensor"), 128),
         # Only explicit translated endpoints paired with this event's complete observed flow.
@@ -246,7 +259,7 @@ def parse_alert(raw: Any, version: str = "12") -> dict[str, Any] | None:
             ("source", event.get("origin")), ("destination", event.get("target")),
         ) if isinstance(values, dict) and isinstance(values.get("original"), dict)} if flow_reported else {},
         "action": action, "action_result": result,
-        "traffic_disposition": disposition, "event_at": _stamp(event.get("@timestamp")),
+        "traffic_disposition": disposition, "event_at": _stamp(event.get("@timestamp")) or _stamp(event.get("deviceTime")),
         "repeats": echoes if type(echoes) is int and 0 < echoes < 10**9 else 0,
     }
 

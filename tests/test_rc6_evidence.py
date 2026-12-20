@@ -611,3 +611,30 @@ def test_public_address_owner_requires_complete_translation_evidence_for_attribu
         assert rows[0].context["source_address_owner"] == "hub:firewall"
     administrative = parse_alert(_alert(lastEvent={**event, "category": "configuration_change"}))
     assert utmstack_detections([administrative])[0]["event_role"] == "administrative_change"
+
+
+@pytest.mark.parametrize("version", ["11.4.8", "11.4.11", "12"])
+def test_suricata_event_structure_does_not_turn_signature_into_a_verdict(version):
+    log = {
+        "alert": {"signature": "ET DROP Example outbound wording", "action": "allowed"},
+        "message": "Synthetic packet observation", "subject": "Synthetic subject",
+        "flowId": 18446744073709551615, "sessionId": "synthetic-session",
+    }
+    event = {"@timestamp": NOW.isoformat(), "protocol": "TCP", "dataSource": "Synthetic passive sensor",
+             "origin": {"ip": "198.51.100.40", "port": "40000"}, "target": {"ip": "192.0.2.8", "port": 443},
+             "log" if version == "11.4.8" else "event": log}
+    fields = {"status": 2, "severity": 3} if version.startswith("11") else {}
+    if version == "11.4.8":
+        fields["lastEvent"] = None
+        fields["events"] = [{**event, "@timestamp": "2025-01-01T00:00:00Z"}, event]
+    else:
+        fields["lastEvent"] = event
+    parsed = parse_alert(_alert(**fields), version)
+    rows, _ = detection_evidence(utmstack_detections([parsed]), {}, {"192.0.2.8": {"fixture-destination"}})
+    record = rows[0].context
+    assert record["signature"] == log["alert"]["signature"]
+    assert record["event_message"] == log["message"] and record["subject"] == log["subject"]
+    assert record["flow_id"] == str(log["flowId"]) and record["session_id"] == log["sessionId"]
+    assert record["reported_by"].endswith("Synthetic passive sensor")
+    assert record["event_at"] == NOW.isoformat() and record["protocol"] == "TCP"
+    assert record["disposition"] is None and record["normalized_disposition"] is None

@@ -2137,7 +2137,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                                 record(
                                     scope, "wan_next_hop", row["interface"], None, row["gateway"],
                                     classification="inferred", local_device=fortigate_key, layer="logical", vdom=row["vdom"], vrf=row["vrf"],
-                                    subnet=row["subnet"], interface_role="wan",
+                                    subnet=row["subnet"], gateway=row["gateway"], interface_role="wan",
                                 )
 
             for record_data in verified_cabling(hub.get("verified_cabling")):
@@ -2575,10 +2575,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     for row in rows:
                         row["classification"] = "conflicting"
 
-        observations = [row for node in nodes.values() for row in node.relationship_evidence or ()
-                        if row["relationship_type"] in ("physical_cabling", "monitor_cabling", "protocol_adjacency")]
-        inline = {id(row) for reports in inline_adjacencies(observations).values() for row in reports}
-        observations = [row for row in observations if id(row) not in inline]
+        evidence = [row for node in nodes.values() for row in node.relationship_evidence or ()]
+        inline = {id(row) for reports in inline_adjacencies(evidence).values() for row in reports}
+        observations = [row for row in evidence if id(row) not in inline
+                        and row["relationship_type"] in ("physical_cabling", "monitor_cabling", "protocol_adjacency")]
         for raw, normalized in zip(observations, classify_conflicts([RelationshipEvidence(**row) for row in observations]), strict=True):
             raw["classification"] = normalized.classification
 

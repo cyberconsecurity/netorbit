@@ -105,10 +105,15 @@ async def alerts(request: web.Request) -> web.Response:
     if request.headers.get("Utm-Api-Key") != "synthetic-key":
         return web.Response(status=401)
     stamp = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+    origin = {"ip": "203.0.113.50", "port": 51000}
+    # The test server also answers the FortiGate fixture. A shared service IP
+    # cannot identify the affected endpoint without the reported interface MAC.
+    target = {"ip": ADDRESS, "port": 8006, "mac": "00:00:5e:00:53:e1"}
     record = {
         "id": "example-alert", "parentId": "", "name": "Example exploit attempt", "category": "Initial access", "severity": "high", "status": "Open", "tags": [],
         "description": "Synthetic detection", "@timestamp": stamp, "lastUpdate": stamp, "dataType": "sensor", "dataSource": "synthetic",
-        "adversary": {"ip": "203.0.113.50", "port": 51000}, "target": {"ip": ADDRESS, "port": 8006}, "lastEvent": {"protocol": "tcp"},
+        "adversary": origin, "target": target,
+        "lastEvent": {"@timestamp": stamp, "protocol": "tcp", "origin": origin, "target": target},
     }
     if request.path == "/api/elasticsearch/search":
         if request.query.get("page") != "1" or request.query.get("indexPattern") != "v11-alert-*":
