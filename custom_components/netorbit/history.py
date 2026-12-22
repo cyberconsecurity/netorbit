@@ -18,6 +18,10 @@ MAX_NODES = 2048
 MAX_EVIDENCE = 4096
 MAX_CHANGES = 512
 MAX_STORAGE_BYTES = 4 * 1024 * 1024
+MAX_BASELINE_BYTES = MAX_STORAGE_BYTES // 4
+# Learned forwarding and neighbor tables age entries out on their own schedule, so
+# an entry that leaves the table is not evidence that the endpoint left.
+_LEARNED_RECORDS = ("ip_reachability", "mac_reachability")
 _MONITORING_RECORDS = ("monitoring_event", "monitoring_problem")
 _PRIVATE = ("credential", "password", "secret", "token", "community", "authorization")
 _OBSERVED_FIELDS = (
@@ -121,10 +125,11 @@ def _related(row: dict) -> dict:
     }
 
 
-def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
+def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], tuple[dict, str | None]]:
+    """Each journaled fact, with the source that reported it."""
     facts = {}
     for key, node in nodes.items():
-        facts["device", key, key] = node["identity"]
+        facts["device", key, key] = node["identity"], None
         for iface in node.get("interfaces") or ():
             ident = iface.get("id")
             if ident:
@@ -133,7 +138,7 @@ def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
                         "name", "alias", "description", "if_index", "admin_status", "oper_status",
                         "speed_mbps", "duplex", "bridge_ports",
                     )
-                }
+                }, iface.get("source")
         for row in node.get("evidence") or ():
             kind = row.get("relationship_type")
             context = row.get("context") or {}
@@ -147,8 +152,36 @@ def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
             category = "wireless" if kind == "wireless_association" else "placement" if kind == "guest_placement" else (
                 "vlan" if context.get("vlan_id") or context.get("vlan_indices") or context.get("native_vlan") else "link"
             )
-            facts[category, key, _row_id(row)] = _related(row)
+            facts[category, key, _row_id(row)] = _related(row), row.get("source")
     return facts
+
+
+def _authority(collections: Any) -> dict[str, dict]:
+    return {
+        source: {"status": state.get("status"), "last_success_at": state.get("last_success_at")}
+        for source, state in (collections or {}).items() if isinstance(source, str) and isinstance(state, dict)
+    }
+
+
+def _interrupted(known: dict[str, dict], current: dict[str, dict] | None, oldest: datetime,
+                 retained: Any) -> set[str]:
+    """Sources that succeeded within retention but are not reporting now.
+
+    A source that is stale, failed or not yet polled after a restart says nothing about
+    whether its observations still hold. A partial page still reports what it returned.
+    """
+    if current is None:
+        return set()
+    out = set()
+    for source, prior in known.items():
+        state = current.get(source)
+        if state and state.get("status") not in ("stale", "failed"):
+            continue
+        if state is None and not retained(source):
+            continue
+        if _valid_stamp(prior.get("last_success_at") or (state or {}).get("last_success_at"), oldest):
+            out.add(source)
+    return out
 
 
 @dataclass
@@ -156,8 +189,15 @@ class AtlasHistory:
     nodes: dict[str, dict] = field(default_factory=dict)
     scopes: dict[str, str] = field(default_factory=dict)
     changes: list[dict] = field(default_factory=list)
-    baseline: bool = False
     redaction_salt: str = field(default_factory=lambda: token_hex(32), repr=False)
+    # The journal compares against the last confirmed facts, kept apart from the bounded
+    # evidence snapshot so storage limits and unreported sources never read as removals.
+    # None means no confirmed baseline yet: the next recorded poll establishes one.
+    facts: dict[tuple[str, str, str], dict] | None = None
+    # Collection results behind each device's confirmed facts.
+    sources: dict[str, dict[str, dict]] = field(default_factory=dict)
+    # Devices whose confirmed facts did not fit in storage. Their next poll re-establishes them.
+    unknown: set[str] = field(default_factory=set)
 
     @classmethod
     def load(cls, payload: Any) -> AtlasHistory:
@@ -179,12 +219,27 @@ class AtlasHistory:
             })
         salt = payload.get("redaction_salt")
         valid_salt = isinstance(salt, str) and len(salt) == 64 and all(char in "0123456789abcdef" for char in salt)
+        facts, sources, unknown = None, {}, set()
+        stored = payload.get("baseline")
+        # A store written before the baseline existed holds only the bounded snapshot,
+        # which may omit evidence that is still present. Start a fresh baseline instead.
+        if isinstance(stored, dict) and isinstance(stored.get("facts"), list):
+            facts = {}
+            for item in stored["facts"]:
+                if (isinstance(item, list) and len(item) == 6 and all(isinstance(part, str) for part in item[:3])
+                        and isinstance(item[4], dict) and (item[3] is None or isinstance(item[3], str))):
+                    facts[tuple(item[:3])] = {"value": _clean(item[4]), "source": item[3], "seen": item[5]}
+            raw_sources = stored.get("sources")
+            sources = {owner: _authority(states) for owner, states in raw_sources.items()
+                       if isinstance(owner, str) and isinstance(states, dict)} if isinstance(raw_sources, dict) else {}
+            raw_unknown = stored.get("unknown")
+            unknown = {owner for owner in raw_unknown[:MAX_NODES] if isinstance(owner, str)} if isinstance(raw_unknown, list) else set()
         return cls(
             nodes,
             _clean(scopes) if isinstance(scopes, dict) else {},
             [_clean(change) for change in changes[-MAX_CHANGES:] if isinstance(change, dict)] if isinstance(changes, list) else [],
-            bool(nodes),
             salt if valid_salt else token_hex(32),
+            facts, sources, unknown,
         )
 
     def reconcile(
@@ -240,23 +295,74 @@ class AtlasHistory:
             }
         saved = self._bounded(reconciled, previous)
         self.changes = [row for row in self.changes if _valid_stamp(row.get("observed_at"), oldest)]
-        if record_changes and self.baseline and saved != previous:
-            after, before = _facts(saved), _facts(previous)
-            for key in sorted(before.keys() | after.keys()):
-                if before.get(key) == after.get(key):
-                    continue
-                category, owner, _ = key
-                self.changes.append({
-                    "category": category, "owner": owner, "observed_at": now.isoformat(),
-                    "action": "changed" if key in before and key in after else "added" if key in after else "removed",
-                    "before": before.get(key), "after": after.get(key),
-                })
+        if record_changes:
+            self._journal({key: reconciled[key] for key in saved}, shared, now, oldest,
+                          lambda source: _family(source) is None or _family(source) in applicable)
         self.changes = self.changes[-MAX_CHANGES:]
         if record_changes:
             self.nodes = saved
             self.scopes = scopes
-            self.baseline = bool(saved)
         return reconciled
+
+    def _journal(self, current: dict[str, dict], shared: str, now: datetime, oldest: datetime, retained: Any) -> None:
+        """Record what changed since the last confirmed facts.
+
+        A fact is confirmed only by a source that reported. While a source that reported
+        before is stale, failed or not yet polled, its facts keep their confirmed value and
+        nothing is recorded for them. Interface names come from inventory sources, so an
+        interrupted inventory holds every fact that names that device's interfaces.
+        """
+        stamp = now.isoformat()
+        facts = {key: (_clean(value), source) for key, (value, source) in _facts(current).items()}
+        statuses = {key: _authority(node.get("collections")) for key, node in current.items()}
+        if self.facts is None:
+            self.facts = {key: {"value": value, "source": source, "seen": stamp} for key, (value, source) in facts.items()}
+            self.sources, self.unknown = statuses, set()
+            return
+        interrupted = {owner: _interrupted(known, statuses.get(owner), oldest, retained)
+                       for owner, known in self.sources.items()}
+        inventory: dict[str, set] = defaultdict(set)
+        for (category, owner, _), entry in self.facts.items():
+            if category == "interface":
+                inventory[owner].add(entry["source"])
+        renamed = {owner for owner, sources in interrupted.items() if sources & inventory[owner]}
+
+        def held(category: str, owner: str, value: dict | None, source: str | None) -> bool:
+            if category == "device" or value is None:
+                return False
+            if source in interrupted.get(owner, ()) or source in interrupted.get(shared, ()):
+                return True
+            return bool(renamed & {owner, value.get("local_device"), value.get("remote_device")})
+
+        confirmed = {}
+        for key in sorted(self.facts.keys() | facts.keys()):
+            entry = self.facts.get(key)
+            value, source = facts.get(key, (None, None))
+            category, owner, _ = key
+            before = entry["value"] if entry else None
+            if held(category, owner, before, entry and entry["source"]) or held(category, owner, value, source):
+                if entry:
+                    confirmed[key] = entry
+                continue
+            if value is None:
+                # Neither an aged-out table entry nor a partial page confirms a removal. The
+                # fact is kept until it is older than retention, then dropped unrecorded.
+                state = statuses.get(owner, {}).get(entry["source"]) or statuses.get(shared, {}).get(entry["source"]) or {}
+                if before.get("relationship_type") in _LEARNED_RECORDS or state.get("status") == "partial":
+                    if _valid_stamp(entry.get("seen"), oldest):
+                        confirmed[key] = entry
+                    continue
+            else:
+                confirmed[key] = {"value": value, "source": source, "seen": stamp}
+            if before != value and owner not in self.unknown:
+                self.changes.append({
+                    "category": category, "owner": owner, "observed_at": stamp,
+                    "action": "changed" if entry and value is not None else "added" if value is not None else "removed",
+                    "before": before, "after": value,
+                })
+        self.facts = confirmed
+        self.sources = {**statuses, **{owner: self.sources[owner] for owner, sources in interrupted.items() if sources}}
+        self.unknown = set()
 
     @staticmethod
     def _bounded(current: dict[str, dict], previous: dict[str, dict]) -> dict[str, dict]:
@@ -301,6 +407,27 @@ class AtlasHistory:
             "version": HISTORY_VERSION, "nodes": nodes, "scopes": self.scopes,
             "changes": list(reversed(changes)), "redaction_salt": self.redaction_salt,
         }
+        if self.facts is not None:
+            owned: dict[str, list] = defaultdict(list)
+            for (category, owner, ident), entry in self.facts.items():
+                owned[owner].append([category, owner, ident, entry["source"], entry["value"], entry["seen"]])
+            stored: dict[str, Any] = {"facts": [], "sources": {}, "unknown": sorted(self.unknown)}
+            budget = MAX_BASELINE_BYTES
+            # Keep each device's facts whole, or mark the device unknown so its next poll
+            # starts again instead of reading the missing facts as removals.
+            for owner in sorted(owned.keys() | self.sources.keys()):
+                if owner in self.unknown:
+                    continue
+                facts, sources = owned.get(owner, []), self.sources.get(owner, {})
+                size = len(json.dumps([facts, sources], ensure_ascii=True))
+                if size > budget:
+                    stored["unknown"].append(owner)
+                    continue
+                budget -= size
+                stored["facts"].extend(facts)
+                if sources:
+                    stored["sources"][owner] = sources
+            payload["baseline"] = stored
         remaining -= len(json.dumps(payload, ensure_ascii=True))
         for key, node in self.nodes.items():
             size = len(json.dumps({key: node}, ensure_ascii=True))

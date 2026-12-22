@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Compare Atlas topology changes against the last confirmed facts instead of the size-limited evidence snapshot. Storage limits, restarts and collectors that are stale, failed or not yet polled no longer record removals and re-additions. ARP and forwarding entries that age out, and rows missing from a partial page, are not recorded as removals. The first poll after upgrading starts a new baseline, so a change made during the upgrade itself is not recorded.
+
 ## 2026.12.0rc15.post2
 
 - Keep Zabbix event and problem pagination out of the Atlas topology change log. Monitoring and Security retain their event evidence, and Atlas continues to record topology and monitoring relationship changes within its existing limits.

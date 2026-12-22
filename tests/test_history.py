@@ -106,6 +106,196 @@ def test_monitoring_pages_cannot_shift_the_topology_snapshot_limit(monkeypatch):
     assert hist.changes == []
 
 
+SITE_SCOPES = {"snmp": "enabled", "fortinet": "fixture", "zabbix": "fixture"}
+GATEWAY, SWITCH, PHONE = "hub:gateway", "hub:switch", "00:00:5e:00:53:20"
+UNIFI = "unifi_ports:fixture"
+ENDPOINTS = [f"00:00:5e:00:53:{30 + i}" for i in range(6)]
+FDB = {mac: 3 + i for i, mac in enumerate(ENDPOINTS[:4])}
+
+
+def _status(state, stamp, last=None):
+    return {"status": state, "last_attempt_at": stamp, "last_success_at": stamp if state == "success" else last}
+
+
+def _ev(source, kind, local, iface, stamp, remote=None, remote_iface=None, **context):
+    return {"source": source, "relationship_type": kind, "local_device": local, "local_interface": iface,
+            "remote_device": remote, "remote_interface": remote_iface, "classification": "inferred",
+            "freshness": "current", "observed_at": stamp, "context": context}
+
+
+def _site(when, *, metrics=40, events=0, arp=ENDPOINTS, fdb=None, lldp="hub:ap", fortinet="success", snmp="success",
+          unifi="success", unifi_ports=range(1, 9), phone_link="switch", last=None):
+    """A synthetic multi-source site shaped like a FortiGate, Zabbix and UniFi deployment.
+
+    ``None`` for a collector means it has not been polled yet, as after a restart. While SNMP
+    is unavailable, the switch's interfaces and port names come from the UniFi controller.
+    """
+    stamp = when.isoformat()
+    fdb = FDB if fdb is None else fdb
+    named = snmp is not None and snmp != "failed"
+    port = (lambda n: f"0/{n}") if named else (lambda n: f"Port {n}")
+    gateway_rows = [
+        *(_ev("zabbix_items", "monitoring_metric", GATEWAY, None, stamp, item_id=str(i)) for i in range(metrics)),
+        *(_ev("zabbix_events", "monitoring_event", GATEWAY, None, stamp, event_id=str(i)) for i in range(events, events + 6)),
+    ]
+    collections = {"zabbix_items": _status("partial", stamp), "zabbix_events": _status("partial", stamp)}
+    if fortinet:
+        collections["fortigate_arp"] = _status(fortinet, stamp, last)
+        if fortinet != "failed":
+            gateway_rows[:0] = [_ev("fortigate_arp", "ip_reachability", GATEWAY, "lan", stamp, mac, ip=f"192.0.2.{mac[-2:]}")
+                                for mac in dict.fromkeys(arp)]
+    if unifi:
+        collections[UNIFI] = _status(unifi, stamp, last)
+    switch_rows = [_ev(UNIFI, "unifi_port", SWITCH, port(n), stamp) for n in unifi_ports] if unifi else []
+    switch_collections = {}
+    if snmp:
+        switch_collections = {source: _status(snmp, stamp, last) for source in ("snmp_interfaces", "snmp_lldp", "snmp_fdb")}
+    if named and snmp:
+        switch_rows += [_ev("snmp_fdb", "mac_reachability", SWITCH, f"0/{n}", stamp, mac, vlan_id=1, fdb_id=1)
+                        for mac, n in fdb.items()]
+        switch_rows.append({**_ev("snmp_lldp", "protocol_adjacency", SWITCH, "0/8", stamp, lldp, "eth0"),
+                            "classification": "confirmed"})
+    interfaces = (None if snmp == "failed" else
+                  [{"id": f"if-name:0/{n}", "name": f"0/{n}", "alias": f"Port {n}", "if_index": n, "oper_status": 1,
+                    "source": "snmp_interfaces"} for n in range(1, 9)] if named else
+                  [{"id": f"unifi-port:{n}", "name": f"Port {n}", "oper_status": 1, "source": UNIFI} for n in range(1, 9)])
+    return {
+        PHONE: {"identity": {"kind": "device", "ip": "192.0.2.20", "link": phone_link, "status": "online"},
+                "interfaces": None, "collections": None,
+                "evidence": [_ev(UNIFI, "protocol_adjacency", PHONE, "eth0", stamp, SWITCH, port(4))] if unifi else None},
+        GATEWAY: {"identity": {"kind": "hub", "ip": "192.0.2.1"}, "interfaces": None,
+                  "collections": collections, "evidence": gateway_rows},
+        "hub:ap": {"identity": {"kind": "hub", "ip": "192.0.2.3"}, "interfaces": None, "collections": None, "evidence": None},
+        SWITCH: {"identity": {"kind": "hub", "ip": "192.0.2.2"}, "interfaces": interfaces,
+                 "collections": switch_collections or None, "evidence": switch_rows or None},
+    }
+
+
+def _populated(hist, when, count=MAX_CHANGES):
+    hist.changes = [{"category": "link", "owner": "hub:earlier", "observed_at": (when + timedelta(minutes=i)).isoformat(),
+                     "action": "added", "before": None, "after": {"remote_device": f"peer-{i}"}} for i in range(count)]
+    return list(hist.changes)
+
+
+def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal(monkeypatch):
+    # Small enough that the monitoring rows ahead of the switch decide how much of it is stored.
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 70)
+    hist = AtlasHistory()
+    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    prior = _populated(hist, NOW - timedelta(days=29))
+    stored_switch = set()
+    tick = NOW
+
+    def poll(**kwargs):
+        nonlocal tick, hist
+        tick += timedelta(minutes=1)
+        hist.reconcile(_site(tick, **kwargs), SITE_SCOPES, tick, 30, GATEWAY)
+        stored_switch.add(len(hist.nodes[SWITCH]["evidence"]))
+        assert hist.changes == prior, kwargs
+
+    for i in range(6):
+        # Monitoring volume and event pages rotate, and learned tables age entries in and out.
+        poll(metrics=40 + 9 * (i % 3), events=100 * i, arp=ENDPOINTS[i % 2::2],
+             fdb={mac: n for mac, n in FDB.items() if mac != ENDPOINTS[i % 4]})
+    # The stored snapshot omitted different switch rows as the volume changed.
+    assert len(stored_switch) > 1
+    # Partial and failed collection does not report absence.
+    poll(unifi="partial", unifi_ports=range(1, 4))
+    poll(snmp="failed", fortinet="failed", last=NOW.isoformat())
+    # A restart loses the largest node to the storage bound, then polls collectors one at a time.
+    saved = hist.payload()
+    saved["nodes"].pop(GATEWAY)
+    hist = AtlasHistory.load(json.loads(json.dumps(saved)))
+    poll(fortinet=None, snmp=None, unifi=None)
+    poll(fortinet=None, snmp=None)
+    poll(snmp=None)
+    poll()
+    assert hist.facts is not None
+
+
+def test_genuine_changes_displace_only_the_oldest_entries_and_retention_still_applies():
+    hist = AtlasHistory()
+    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    prior = _populated(hist, NOW - timedelta(days=29))
+    later = NOW + timedelta(minutes=1)
+    moved = {**FDB, ENDPOINTS[0]: 7}
+    newcomer = "00:00:5e:00:53:40"
+    state = _site(later, lldp="hub:ap2", phone_link="ap", fdb=moved, arp=[*ENDPOINTS, newcomer], unifi_ports=range(1, 8))
+    hist.reconcile(state, SITE_SCOPES, later, 30, GATEWAY)
+    new = hist.changes[len(prior) - 6:]
+    assert hist.changes[:len(prior) - 6] == prior[6:]
+    assert {(c["category"], c["owner"], c["action"], (c["after"] or c["before"]).get("remote_device")
+             or (c["after"] or c["before"]).get("local_interface") or "identity") for c in new} == {
+        ("link", SWITCH, "removed", "hub:ap"), ("link", SWITCH, "added", "hub:ap2"),
+        ("vlan", SWITCH, "added", ENDPOINTS[0]), ("link", GATEWAY, "added", newcomer),
+        ("link", SWITCH, "removed", "0/8"), ("device", PHONE, "changed", "identity"),
+    }
+    # Survives a restart, and recording continues against the confirmed facts.
+    hist = AtlasHistory.load(hist.payload())
+    after = later + timedelta(minutes=1)
+    hist.reconcile(_site(after, lldp="hub:ap2", phone_link="ap", fdb=moved, unifi_ports=range(1, 8)), SITE_SCOPES, after, 30, GATEWAY)
+    assert len(hist.changes) == MAX_CHANGES and hist.changes[-6:] == new
+    # Age, not unrelated churn, removes the remaining entries.
+    aged = NOW + timedelta(days=1, hours=2)
+    hist.reconcile(_site(aged, lldp="hub:ap2", phone_link="ap", fdb=moved, unifi_ports=range(1, 8)), SITE_SCOPES, aged, 30, GATEWAY)
+    oldest = aged - timedelta(days=30)
+    assert hist.changes == [c for c in [*prior[6:], *new] if datetime.fromisoformat(c["observed_at"]) >= oldest]
+    assert len(hist.changes) < MAX_CHANGES - 6
+
+
+def test_unreported_sources_are_held_only_within_retention():
+    hist = AtlasHistory()
+    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    later = NOW + timedelta(days=2)
+    hist.reconcile(_site(later, snmp="failed", last=NOW.isoformat()), SITE_SCOPES, later, 30, GATEWAY)
+    assert hist.changes == []
+    # Once the last success is older than the retention window, the failure is the evidence.
+    expired = NOW + timedelta(days=31)
+    hist.reconcile(_site(expired, snmp="failed", last=NOW.isoformat()), SITE_SCOPES, expired, 30, GATEWAY)
+    removed = {(c["category"], (c["before"] or {}).get("relationship_type")) for c in hist.changes if c["action"] == "removed"}
+    assert ("link", "protocol_adjacency") in removed and ("interface", None) in removed
+    # A table entry that ages out is dropped silently once it is older than retention.
+    assert not any((c["before"] or c["after"]).get("relationship_type") == "mac_reachability" for c in hist.changes)
+
+
+def test_upgrade_from_a_bounded_snapshot_starts_a_baseline_instead_of_recording_it(monkeypatch):
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 47)
+    hist = AtlasHistory()
+    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    legacy = hist.payload()
+    legacy.pop("baseline")
+    prior = _populated(hist, NOW - timedelta(days=1))
+    legacy["changes"] = prior
+    assert not hist.nodes[SWITCH]["evidence"]
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 4096)
+    upgraded = AtlasHistory.load(legacy)
+    later = NOW + timedelta(minutes=1)
+    upgraded.reconcile(_site(later), SITE_SCOPES, later, 30, GATEWAY)
+    assert upgraded.changes == prior
+    after = later + timedelta(minutes=1)
+    upgraded.reconcile(_site(after, lldp="hub:ap2"), SITE_SCOPES, after, 30, GATEWAY)
+    assert {(c["action"], (c["after"] or c["before"])["remote_device"]) for c in upgraded.changes[len(prior) - 2:]} == {
+        ("added", "hub:ap2"), ("removed", "hub:ap"),
+    }
+
+
+def test_baseline_storage_limit_restarts_devices_it_could_not_keep(monkeypatch):
+    hist = AtlasHistory()
+    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    monkeypatch.setattr(history_store, "MAX_BASELINE_BYTES", 4000)
+    saved = hist.payload()
+    assert SWITCH in saved["baseline"]["unknown"] and len(json.dumps(saved["baseline"])) < 8000
+    restored = AtlasHistory.load(saved)
+    later = NOW + timedelta(minutes=1)
+    restored.reconcile(_site(later, lldp="hub:ap2"), SITE_SCOPES, later, 30, GATEWAY)
+    assert restored.changes == []
+    after = later + timedelta(minutes=1)
+    restored.reconcile(_site(after, lldp="hub:ap3"), SITE_SCOPES, after, 30, GATEWAY)
+    assert {(c["action"], (c["after"] or c["before"])["remote_device"]) for c in restored.changes} == {
+        ("added", "hub:ap3"), ("removed", "hub:ap2"),
+    }
+
+
 def test_history_reconciles_partial_failure_and_successful_empty_across_restart():
     history = AtlasHistory()
     scopes = {"snmp": "enabled"}
