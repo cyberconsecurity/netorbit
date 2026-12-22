@@ -136,7 +136,8 @@ def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
         for row in node.get("evidence") or ():
             kind = row.get("relationship_type")
             context = row.get("context") or {}
-            if kind in (None, "unknown", "monitoring_metric", "interface_counters", "identity_match", "security_detection", "controller_client_port"):
+            if kind in (None, "unknown", "monitoring_metric", "interface_counters", "identity_match", "address_observation",
+                        "security_detection", "controller_client_port"):
                 continue
             category = "wireless" if kind == "wireless_association" else "placement" if kind == "guest_placement" else (
                 "vlan" if context.get("vlan_id") or context.get("vlan_indices") or context.get("native_vlan") else "link"

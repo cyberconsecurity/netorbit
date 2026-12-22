@@ -201,7 +201,7 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
                 if any(peer.startswith("tap:") for peer in (local_peers or set()) | (remote_peers or set())):
                     continue
                 row = {**row, "classification": "conflicting"}
-        if context.get("competes_with_verified_cabling"):
+        if context.get("competes_with_verified_cabling") or context.get("address_disputed"):
             continue
         if kind == "virtual_bridge_membership" and local == remote:
             hop = _hop(row, local, "virtual", details={"configured": True, "member_resolution": context.get("member_resolution")})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.0rc15.post1
+
+- Reconcile endpoint addresses by interface MAC. Use timestamped administrator observations and MAC-correlated LAN or controller evidence, retain competing current claims, and follow later DHCP changes.
+- Keep unresolved addresses out of topology ownership, path endpoint matching, and IP-based Security attribution. Preserve device IDs, monitoring bindings, and the configured address fallback.
+
+
 ## 2026.12.0rc15
 
 - Draw recognized consoles and smart-home switches as endpoints while preserving existing Home Assistant entities.

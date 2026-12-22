@@ -185,11 +185,20 @@ def detection_evidence(
     administrative_context: dict[str, dict] | None = None,
     nat_boundaries: set[str] | None = None,
     wan_addresses: dict[str, set[str]] | None = None,
+    address_since: dict[tuple[str, str], float] | None = None,
 ) -> tuple[list[RelationshipEvidence], bool]:
     """Evidence rows for grouped detections. `endpoints` maps current IPs and MACs to map nodes."""
+    def address_owners(address: str | None, observed: str | None) -> set[str]:
+        owners = endpoints.get(address, set())
+        if not address_since:
+            return owners
+        when = _at(observed)
+        return {key for key in owners if (address, key) not in address_since
+                or when is not None and when >= address_since[address, key]}
+
     def locate(record: dict, side: str) -> tuple[str | None, str | None]:
         mac = endpoints.get(record[f"{side}_mac"] or "", set())
-        addresses = endpoints.get(record[f"{side}_ip"] or "", set())
+        addresses = address_owners(record[f"{side}_ip"], record.get("event_at") or record.get("started_at"))
         if mac and addresses and not (mac & addresses):
             return None, "Conflicting address and MAC"
         if len(mac & addresses) == 1:
@@ -201,7 +210,7 @@ def detection_evidence(
 
     def attribution(record: dict, side: str) -> dict:
         address = record.get(f"{side}_ip")
-        owners = endpoints.get(address, set())
+        owners = address_owners(address, record.get("event_at") or record.get("started_at"))
         owner = next(iter(owners)) if len(owners) == 1 else None
         node, basis = locate(record, side)
         gateway_owned_source = side == "source" and record.get("flow_basis") != "host_local"
@@ -220,7 +229,8 @@ def detection_evidence(
             and (original["ip"], original["port"]) != (address, record.get(f"{side}_port"))
         ):
             matched = True
-            original_node, _ = locate({f"{side}_ip": original["ip"], f"{side}_mac": original.get("mac")}, side)
+            original_node, _ = locate({f"{side}_ip": original["ip"], f"{side}_mac": original.get("mac"),
+                                       "event_at": record["event_at"]}, side)
             node, basis = original_node, "Original endpoint reported in the same flow event"
         elif boundaries:
             node, basis = None, "Unresolved attribution at the NAT boundary"

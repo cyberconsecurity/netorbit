@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import ipaddress
 import logging
@@ -23,6 +23,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import manage
+from .addresses import AddressSelection, FRESH_FOR, VERIFIED_FIELD, note_address, select_address
 from .collector_http import bounded_json
 from .collector_tls import CollectorTLS
 from .const import (
@@ -225,9 +226,12 @@ class Node:
     topology_role: str | None = None
     endpoint_type: str | None = None
     connectivity: str | None = None
+    address_selection: AddressSelection | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("address_selection")
+        return data
 
 
 @dataclass
@@ -523,7 +527,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         try:
             if sweep_due:
                 await self._sweep(now)
-            alive = await self._ping_tracked()
+            observations = []
+            self._controller_ips = unifi_network(self.hass, now.timestamp(), address_observations=observations)[1]
+            for mac, ip, source, stamp in observations:
+                key = self._legacy_mac_keys.get(mac, mac)
+                if key in self._seen or key in self.opts[CONF_DEVICES]:
+                    rec = self._seen.setdefault(key, {"mac": mac, "first_seen": now.isoformat()})
+                    note_address(rec, ip, source, datetime.fromtimestamp(stamp, UTC))
+            alive = await self._ping_tracked(now)
         except OSError as err:
             raise UpdateFailed(f"Network error: {err}") from err
 
@@ -534,10 +545,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         for key, ip in alive:
             rec = self._seen.setdefault(key, {"first_seen": now.isoformat()})
             rec["last_seen"] = now.isoformat()
-            if ip:
+            if ip and (key.startswith("hub:") or not rec.get("ip")):
                 rec["ip"] = ip
         self._controller_ap = client_access_points(self.hass)
-        self._controller_ips = unifi_network(self.hass)[1]
         self._refresh_unifi_wireless(dt_util.utcnow())
         if self.opts[CONF_ZABBIX]:
             await self._read_zabbix()
@@ -592,6 +602,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             first_run = not self._initialized
             fresh: list[str] = []
             host_set = self._subnet_set(hosts)
+            verified_lan = defaultdict(list)
+            for ip, mac in arp.items():
+                if ip in host_set and (ip in replied or ip in local):
+                    verified_lan[mac].append(ip)
             # Devices on a subnet Home Assistant reaches only through the router never get an ARP entry here. The
             # UniFi controller knows their MACs, so take them from it (only where ARP has nothing).
             for ip, mac in unifi_client_ips(self.hass).items():
@@ -624,13 +638,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     if key not in ignored and not self._is_hub_address(mac, ip):
                         fresh.append(key)
                 rec["mac"] = mac
+                for observed_ip in verified_lan[mac]:
+                    note_address(rec, observed_ip, "local_arp", now)
                 if ip in local:
                     rec["local"] = True
                 if rec.get("ip") and rec["ip"] != ip:
                     rec["ip_changes"] = rec.get("ip_changes", 0) + 1
                     rec["ip_changed_at"] = now.isoformat()
                 rec["ip"] = ip
-                if ip in replied:
+                if ip in replied and self._device_address(key, now).ip == ip:
                     rec["last_seen"] = now.isoformat()
             if changed:
                 self._commit(opts)
@@ -1132,12 +1148,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """Reverse DNS, then Bonjour, for devices we have no recent hostname for."""
         todo = []
         for key, rec in self._seen.items():
-            ip = rec.get("ip")
+            ip = rec.get("ip") if key.startswith("hub:") else self._device_address(key, now).ip
             checked = rec.get("dns_checked")
             if not ip:
                 continue
             fresh = rec.get("dns_version") == NAME_LOOKUP_VERSION
-            if fresh and checked and now - datetime.fromisoformat(checked) < DNS_REFRESH:
+            if fresh and checked and rec.get("dns_ip", rec.get("ip")) == ip and now - datetime.fromisoformat(checked) < DNS_REFRESH:
                 continue
             todo.append((key, ip))
         sem = asyncio.Semaphore(16)
@@ -1156,10 +1172,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     # Many routers don't publish local names. Ask the device itself over Bonjour.
                     host = mdns_label(await mdns_name(ip))
                 rec = self._seen[key]
+                changed_address = rec.get("dns_ip", rec.get("ip")) != ip
                 rec["dns_checked"] = now.isoformat()
                 rec["dns_version"] = NAME_LOOKUP_VERSION
+                rec["dns_ip"] = ip
                 if host:
                     rec["hostname"] = host
+                elif changed_address:
+                    rec.pop("hostname", None)
                 if fqdn:
                     rec["fqdn"] = fqdn
                 else:
@@ -1512,7 +1532,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         self._seen[key]["auto"] = {"hub": hub_id, "source": PLACE_FORTI, "at": stamp}
         # A FortiGate port with its own subnet and one hub on it (a router or AP of its own, say): devices the
         # FortiGate sees on that port and that nothing else placed go under that hub.
-        for key, hub_id in self._port_hub_placements().items():
+        for key, hub_id in self._port_hub_placements(now).items():
             if key not in self._topology.device_hub:
                 self._topology.device_hub[key] = hub_id
                 self._seen[key]["auto"] = {"hub": hub_id, "source": PLACE_FORTI, "at": stamp}
@@ -1535,25 +1555,26 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
     # ----- ping ------------------------------------------------------------------
 
-    async def _ping_tracked(self) -> list[tuple[str, str | None]]:
+    async def _ping_tracked(self, now: datetime) -> list[tuple[str, str | None]]:
         """Ping hubs and tracked devices. Returns [(key, ip)] that answered."""
         from icmplib import async_multiping  # noqa: PLC0415
 
-        targets: dict[str, str] = {}
+        by_ip: dict[str, list[str]] = defaultdict(list)
         for hub in self.opts[CONF_HUBS]:
             if hub.get("host"):
-                targets[f"hub:{hub['id']}"] = hub["host"]
-        for key, ip in self._tracked_targets().items():
-            if ip:
-                targets[key] = ip
+                by_ip[hub["host"]].append(f"hub:{hub['id']}")
+        device_macs = {}
+        tracked = self._tracked_addresses(now)
+        for key, selection in tracked.items():
+            device_macs[key] = self._device_mac(key)
+            addresses = {selection.ip} if selection.ip else {row.ip for row in selection.observations}
+            for ip in addresses:
+                by_ip[ip].append(key)
         if self.opts[CONF_CHECK_INTERNET]:
             for ip in INTERNET_TARGETS:
-                targets[f"{INTERNET_KEY}:{ip}"] = ip
-        if not targets:
+                by_ip[ip].append(f"{INTERNET_KEY}:{ip}")
+        if not by_ip:
             return []
-        by_ip: dict[str, list[str]] = {}
-        for key, ip in targets.items():
-            by_ip.setdefault(ip, []).append(key)
         results = await async_multiping(
             list(by_ip), count=PING_COUNT, interval=0.3, timeout=PING_TIMEOUT,
             concurrent_tasks=64, privileged=self._privileged,
@@ -1562,23 +1583,31 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         # old address now belongs to someone else stays offline instead of borrowing their reply.
         arp = await self.hass.async_add_executor_job(_read_arp)
         hub_macs = self._hub_macs()
-        macs: dict[str, str] = {}
-        for key, ip in targets.items():
-            mac = normalize_mac(hub_macs.get(key.removeprefix("hub:")) if key.startswith("hub:") else (self._seen.get(key) or {}).get("mac"))
-            if not mac:
-                continue
-            # Only hold a key to its MAC once ARP has shown that MAC at this address. A hub given its
-            # base MAC, or a MAC entered by hand for a device behind a MAC-NAT repeater, never shows
-            # up there, and must not be kept offline for it.
-            if arp.get(ip) == mac:
-                self._seen.setdefault(key, {"first_seen": dt_util.utcnow().isoformat()})["arp_ip"] = ip
-            if (self._seen.get(key) or {}).get("arp_ip") == ip:
-                macs[key] = mac
         alive: list[tuple[str, str | None]] = []
         for host in results:
-            if host.is_alive:
-                for key in keys_answering(by_ip.get(host.address, []), macs, arp.get(host.address)):
-                    alive.append((key, host.address))
+            if not host.is_alive:
+                continue
+            ip, keys = host.address, by_ip[host.address]
+            macs = {}
+            for key in keys:
+                mac = device_macs.get(key) or normalize_mac(hub_macs.get(key.removeprefix("hub:")))
+                if not mac:
+                    continue
+                # A ping alone proves reachability to an address. Local ARP ties its reply to an interface.
+                if arp.get(ip) == mac:
+                    rec = self._seen.setdefault(key, {"first_seen": now.isoformat(), "mac": mac})
+                    rec["arp_ip"] = ip
+                    if key in device_macs:
+                        note_address(rec, ip, "local_arp", now)
+                if (self._seen.get(key) or {}).get("arp_ip") == ip:
+                    macs[key] = mac
+                if key in tracked and tracked[key].observations:
+                    if arp.get(ip) or tracked[key].ip is None:
+                        macs[key] = mac
+            for key in keys_answering(keys, macs, arp.get(ip)):
+                if key in tracked and tracked[key].ip is None and arp.get(ip) != macs.get(key):
+                    continue
+                alive.append((key, ip))
         return alive
 
     def _note_internet(self, now: datetime, answered: list[str]) -> None:
@@ -1598,9 +1627,18 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
     # ----- model ---------------------------------------------------------------
 
-    def _tracked_targets(self) -> dict[str, str | None]:
-        """Keys of devices being tracked and the IP to ping for each."""
-        out: dict[str, str | None] = {}
+    def _device_mac(self, key: str) -> str | None:
+        return normalize_mac(
+            (self._seen.get(key) or {}).get("mac") or self.opts[CONF_DEVICES].get(key, {}).get("mac") or key)
+
+    def _device_address(self, key: str, now: datetime) -> AddressSelection:
+        cfg = self.opts[CONF_DEVICES].get(key, {})
+        verification = manage.stored_text(cfg)["fields"].get(VERIFIED_FIELD, "") if self._device_mac(key) else ""
+        return select_address(self._seen.get(key, {}), cfg.get("host"), verification, now)
+
+    def _tracked_addresses(self, now: datetime) -> dict[str, AddressSelection]:
+        """Resolve each tracked endpoint once using its own MAC and address evidence."""
+        keys = {}
         devices = self.opts[CONF_DEVICES]
         ignored = set(self.opts[CONF_IGNORED])
         if self.opts[CONF_MODE] == MODE_AUTO:
@@ -1608,18 +1646,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if rec.get("discovered") and key not in ignored:
                     if self.opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(rec.get("mac")):
                         continue
-                    out[key] = rec.get("ip")
+                    keys[key] = None
         for key, cfg in devices.items():
             if key in ignored or not cfg.get("tracked", True):
-                out.pop(key, None)
+                keys.pop(key, None)
                 continue
-            out[key] = (self._seen.get(key) or {}).get("ip") or cfg.get("host")
+            keys[key] = None
         # Hubs are drawn as hubs, never as devices too.
-        for key in list(out):
-            rec = self._seen.get(key) or {}
-            if self._is_hub_address(rec.get("mac"), out[key]):
-                out.pop(key)
-        return out
+        return {key: selection for key in keys if not self._is_hub_address(
+            self._device_mac(key), None if (selection := self._device_address(key, now)).observations else selection.ip)}
 
     def _discovered_name(self, key: str, rec: dict[str, Any]) -> str:
         mac = rec.get("mac")
@@ -1710,11 +1745,14 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             sources.add(PLACE_CONTROLLER)
 
         devices = self.opts[CONF_DEVICES]
-        for key, ip in self._tracked_targets().items():
+        for key, selection in self._tracked_addresses(now).items():
             rec = self._seen.get(key, {})
             cfg = devices.get(key, {})
-            name = cfg.get("name") or self._discovered_name(key, rec)
-            product = self._device_evidence(rec, normalize_mac(rec.get("mac") or cfg.get("mac")))
+            identity_record = rec
+            if selection.observations and (selection.ip is None or selection.ip != rec.get("dns_ip", rec.get("ip"))):
+                identity_record = {**rec, "ip": selection.ip, "hostname": None, "fqdn": None, "ssdp": None}
+            name = cfg.get("name") or self._discovered_name(key, identity_record)
+            product = self._device_evidence(identity_record, self._device_mac(key))
             product.label = product.label or name
             endpoint_type = "gaming" if gaming_endpoint(product) else "smart_home_switch" if smart_home_switch(product) else None
             text = manage.stored_text(cfg)
@@ -1728,16 +1766,18 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if hub not in hub_ids:
                     hub, placement = ROOT_HUB_ID, PLACE_NONE
             nodes[key] = Node(
-                key=key, kind="device", name=name, ip=ip, mac=normalize_mac(rec.get("mac") or cfg.get("mac")),
-                icon=cfg.get("icon") or ("mdi:home-assistant" if rec.get("local") else None) or guess_icon_from(f"{name} {rec.get('hostname') or ''}", rec.get("vendor")),
+                key=key, kind="device", name=name, ip=selection.ip, mac=self._device_mac(key),
+                icon=cfg.get("icon") or ("mdi:home-assistant" if rec.get("local") else None) or guess_icon_from(f"{name} {identity_record.get('hostname') or ''}", rec.get("vendor")),
                 link=hub, sleepy=bool(cfg.get("sleepy", False)),
                 status=self._status(key in alive_keys, rec, now, stale_after),
                 last_seen=rec.get("last_seen"), first_seen=rec.get("first_seen"),
-                hostname=rec.get("hostname"), fqdn=rec.get("fqdn"),
+                hostname=identity_record.get("hostname"), fqdn=identity_record.get("fqdn"),
                 source="manual" if key in devices else "discovered",
                 vendor=rec.get("vendor"), placement=placement, ip_changes=rec.get("ip_changes", 0),
-                topology_role=role, endpoint_type=endpoint_type, **text,
+                topology_role=role, endpoint_type=endpoint_type, address_selection=selection, **text,
             )
+
+        self._reconcile_address_owners(nodes, now)
 
         # A hub with no address (an unmanaged switch, an AP in bridge mode) can't be pinged,
         # so it takes its status from what's behind it instead of going stale after the window.
@@ -1747,7 +1787,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._rollup_hubs(nodes, addressless)
 
         self._attach_ports(nodes)
-        self._attach_relationship_evidence(nodes)
+        self._attach_relationship_evidence(nodes, now)
 
         if self.opts[CONF_CHECK_INTERNET]:
             # Above the router. Red (stale) only when the router answers and the internet doesn't;
@@ -1777,7 +1817,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if self._is_hub_address(rec.get("mac"), rec.get("ip")):
                     continue
                 new_devices.append({
-                    "key": key, "mac": rec.get("mac"), "ip": rec.get("ip"),
+                    "key": key, "mac": rec.get("mac"), "ip": self._device_address(key, now).ip,
                     "name": self._discovered_name(key, rec), "first_seen": rec.get("first_seen"),
                     "last_seen": rec.get("last_seen"), "vendor": rec.get("vendor"),
                 })
@@ -1885,7 +1925,31 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     if child is not None:
                         child.port, child.port_name, child.port_speed = entry["port"], entry["name"], entry["speed"]
 
-    def _attach_relationship_evidence(self, nodes: dict[str, Node]) -> None:
+    @staticmethod
+    def _reconcile_address_owners(nodes: dict[str, Node], now: datetime) -> None:
+        """Do not attribute an address solely to one interface when evidence disagrees."""
+        owners = defaultdict(set)
+        proven = defaultdict(set)
+        current = defaultdict(set)
+        for node in nodes.values():
+            if node.ip:
+                owners[node.ip].add(node.key)
+            selection = node.address_selection
+            if selection and selection.observations:
+                for row in selection.observations:
+                    if (node.ip == row.ip or node.ip is None and now - row.last_seen <= FRESH_FOR):
+                        owners[row.ip].add(node.key)
+                        proven[row.ip].add(node.key)
+                        if now - row.last_seen <= FRESH_FOR:
+                            current[row.ip].add(node.key)
+        for ip, claims in proven.items():
+            strong = (current[ip] or claims) | {key for key in owners[ip] if nodes[key].kind == "hub"}
+            if len(owners[ip]) > 1:
+                for key in owners[ip]:
+                    if (len(strong) != 1 or key not in strong) and nodes[key].kind == "device" and nodes[key].ip == ip:
+                        nodes[key].ip = None
+
+    def _attach_relationship_evidence(self, nodes: dict[str, Node], now: datetime) -> None:
         """Expose the observations independently of which neighbors the map draws."""
         mac_counts = Counter(mac for n in nodes.values() if (mac := parse_mac(n.mac)))
         by_mac = {mac: n.key for n in nodes.values() if (mac := parse_mac(n.mac)) and mac_counts[mac] == 1}
@@ -2053,9 +2117,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     runtime_port = next((p["name"] for p in self._fgt_ports.values()
                                          if reported and fortigate_interface_name(p["name"]) == fortigate_interface_name(reported)), None)
                     interface = runtime_port or reported
+                    peer = nodes.get(by_mac.get(mac))
+                    superseded = bool(peer and peer.address_selection and peer.address_selection.observations and peer.ip != ip)
                     record(
                         "fortigate_arp", "ip_reachability", interface, forti_ports.get(interface),
-                        by_mac.get(mac, mac), classification="inferred", local_device=fortigate_key, mac=mac, ip=ip, reported_interface=reported,
+                        by_mac.get(mac, mac), classification="conflicting" if superseded else "inferred",
+                        local_device=fortigate_key, mac=mac, ip=ip, reported_interface=reported,
+                        address_disputed=superseded,
                     )
                 for name, counters in fortigate_interface_metrics(self._forti_reads[INTERFACES_PATH].data).items():
                     physical = any(info["name"] == name for info in self._fgt_ports.values())
@@ -2265,6 +2333,16 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             )
             node.relationship_evidence = [asdict(row) for row in classify_conflicts(rows)] if rows or collections else None
             node.topology_collections = {source: asdict(status) for source, status in collections.items()} or None
+        for node in nodes.values():
+            selection = node.address_selection
+            if not selection or not selection.observations or (node.ip and not selection.effective_since):
+                continue
+            node.relationship_evidence = [asdict(RelationshipEvidence(
+                node.key, None, None, "address_observation", row.source, row.last_seen.isoformat(),
+                "current" if now - row.last_seen <= FRESH_FOR else "stale",
+                "confirmed" if row.ip == node.ip else "conflicting" if node.ip is None else "inferred",
+                context={"ip": row.ip, "mac": node.mac, "selected": row.ip == node.ip},
+            )) for row in selection.observations]
         self._attach_unifi_wireless(nodes)
         self._attach_unifi_ports(nodes)
         if self._proxmox:
@@ -2300,6 +2378,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if not records:
             return
         endpoints: dict[str, set[str]] = {}
+        address_since = {}
         entries, redirects = self._physical_entries(nodes, root)
         redirects.update(canonical_aliases(root.relationship_evidence or ()))
         admin_context: dict[str, dict] = {}
@@ -2309,6 +2388,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if value:
                     endpoints.setdefault(value, set()).add(canonical)
             if node := nodes.get(key):
+                if node.ip and node.address_selection and (since := node.address_selection.effective_since):
+                    address_since[(node.ip, canonical)] = since.timestamp()
                 for field in ("Device role", "Authorized applications", "Expected protocols", "Administrator-defined scope"):
                     value = node.fields.get(field, "").strip()[:160]
                     if value:
@@ -2328,7 +2409,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             key: {field: " / ".join(sorted(values))[:160] for field, values in fields.items()}
             for key, fields in admin_context.items()
         }, {redirects.get(key, key) for key, node in nodes.items() if node.topology_role == "firewall"}
-            | ({self._fortigate_node_key(nodes)} if self._forti_reads else set()), wan_addresses)
+            | ({self._fortigate_node_key(nodes)} if self._forti_reads else set()), wan_addresses, address_since=address_since)
         root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
         if limited:
             stamp = dt_util.utcnow().isoformat()
@@ -2664,13 +2745,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 continue
             # A hub and its raw discovery record can describe the same management MAC.
             owners = mac_claims.get(mac, set()) | interface_claims[mac]
-            aliases = (mac, record.get("ip"), record.get("hostname"), record.get("fqdn"),
+            aliases = (mac, record.get("hostname"), record.get("fqdn"),
                        (record.get("snmp") or {}).get("name"))
             if len(owners) == 1:
                 entry = entries[next(iter(owners))]
                 entry["aliases"] = (*entry["aliases"], *aliases)
             elif not owners:
-                entries[key] = {"aliases": aliases, "interfaces": []}
+                entries[key] = {"aliases": (*aliases, record.get("ip")), "interfaces": []}
         if self._forti_reads:
             key = self._fortigate_node_key(nodes)
             entry = entries.setdefault(key, {"aliases": (), "interfaces": []})
@@ -3056,15 +3137,17 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 )
                 owner.relationship_evidence.append(asdict(evidence))
 
-    def _fgt_port_of(self, ip: str | None) -> str | None:
+    def _fgt_port_of(self, ip: str | None, mac: str | None = None) -> str | None:
         """The FortiGate physical port an address sits behind, when it is on a port with a subnet of its own."""
         if not ip or ip not in self._fgt_arp or not self._fortigate_is_gateway():
             return None
-        intf = self._fgt_arp[ip][1]
+        observed_mac, intf = self._fgt_arp[ip]
+        if mac and observed_mac != mac:
+            return None
         names = {p["name"] for p in self._fgt_ports.values()}
         return intf if intf in names else None
 
-    def _port_hub_placements(self) -> dict[str, str]:
+    def _port_hub_placements(self, now: datetime) -> dict[str, str]:
         """{device key: hub id} for devices on a routed FortiGate port that has exactly one hub on it."""
         if not self._fgt_arp or not self._fgt_ports or not self._fortigate_is_gateway():
             return {}
@@ -3078,9 +3161,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         out: dict[str, str] = {}
         hub_hosts = {h.get("host") for h in self.opts[CONF_HUBS]}
         for key, rec in self._seen.items():
-            if key.startswith(("hub:", f"{INTERNET_KEY}:")) or rec.get("ip") in hub_hosts:
+            if key.startswith(("hub:", f"{INTERNET_KEY}:")):
                 continue
-            port = self._fgt_port_of(rec.get("ip"))
+            ip = self._device_address(key, now).ip
+            if ip in hub_hosts:
+                continue
+            port = self._fgt_port_of(ip, normalize_mac(rec.get("mac")))
             if port and len(hubs_on.get(port, [])) == 1:
                 out[key] = hubs_on[port][0]
         return out
@@ -3105,7 +3191,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         for node in nodes.values():
             if node.link != ROOT_HUB_ID or node.key == root_key or node.kind not in ("hub", "device"):
                 continue
-            port = self._fgt_port_of(node.ip)
+            port = self._fgt_port_of(node.ip, node.mac)
             if port and node.key not in on_port.get(number[port], []):
                 on_port.setdefault(number[port], []).append(node.key)
         ports = []
@@ -3215,9 +3301,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             if len(matches) == 1:
                 return matches[0]
         if ip:
-            for key, rec in self._seen.items():
-                if rec.get("ip") == ip and not key.startswith("hub:"):
-                    return key
+            if self.data:
+                matches = [key for key, node in self.data.nodes.items() if node.kind == "device" and node.ip == ip]
+                if matches:
+                    return matches[0] if len(matches) == 1 else None
+            now = dt_util.utcnow()
+            matches = [key for key in self._seen if not key.startswith("hub:")
+                       and (not self.data or key not in self.data.nodes) and self._device_address(key, now).ip == ip]
+            if len(matches) == 1:
+                return matches[0]
         return mac
 
     def resolve_device(self, ref: str) -> str | None:

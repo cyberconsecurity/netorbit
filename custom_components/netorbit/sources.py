@@ -496,13 +496,16 @@ def _unifi_label(value: Any) -> str | None:
     return value.strip()[:128] if isinstance(value, str) and value.isprintable() and value.strip() else None
 
 
-def unifi_network(hass: HomeAssistant, now: float | None = None) -> tuple[dict[str, str], dict[str, str]]:
+def unifi_network(
+    hass: HomeAssistant, now: float | None = None, *,
+    address_observations: list[tuple[str, str, str, float]] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
     """({wireless client mac: AP mac}, {network device mac: IP}) read straight from the UniFi Network integration.
 
     Read only, from what the integration already holds in memory; nothing is sent to the controller. Any change in
     the integration's internals just leaves both maps empty, so NetOrbit falls back to the switch tables.
     """
-    aps, ips, _, _ = _unifi_read(hass, now)
+    aps, ips, _, _ = _unifi_read(hass, now, address_observations)
     return aps, ips
 
 
@@ -519,7 +522,7 @@ def unifi_client_ips(hass: HomeAssistant, now: float | None = None) -> dict[str,
 
 
 def _unifi_read(
-    hass: HomeAssistant, now: float | None
+    hass: HomeAssistant, now: float | None, address_observations: list[tuple[str, str, str, float]] | None = None,
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], set[str]]:
     aps: dict[str, str] = {}
     ips: dict[str, str] = {}
@@ -549,6 +552,9 @@ def _unifi_read(
                 ip = raw.get("ip")
                 if isinstance(ip, str) and ip:
                     client_ips.setdefault(ip, mac)
+                    if (address_observations is not None and type(seen) in (int, float)
+                            and now - UNIFI_CLIENT_FRESH <= seen <= now):
+                        address_observations.append((mac, ip, f"unifi:{entry.entry_id}", seen))
                 if raw.get("is_wired"):
                     continue
                 ap = normalize_mac(raw.get("ap_mac"))
