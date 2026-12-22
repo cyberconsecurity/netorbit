@@ -1856,7 +1856,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             }
             for key, node in nodes.items()
         }
-        record = not self.defer_sweep or self._last_sweep is not None
+        # Registry names, discovery and hub placement are incomplete until the first sweep finishes.
+        record = self._last_sweep is not None
         result = self._atlas.reconcile(
             current, scopes, now, self.opts[CONF_ATLAS_RETENTION], f"hub:{ROOT_HUB_ID}",
             record_changes=record,

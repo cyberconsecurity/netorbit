@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2026.12.0rc15.post3
 
-- Compare Atlas topology changes against the last confirmed facts instead of the size-limited evidence snapshot. Storage limits, restarts and collectors that are stale, failed or not yet polled no longer record removals and re-additions. ARP and forwarding entries that age out, and rows missing from a partial page, are not recorded as removals. The first poll after upgrading starts a new baseline, so a change made during the upgrade itself is not recorded.
+- Compare Atlas topology changes against the last confirmed facts. Restart, storage limits, and incomplete collector pages no longer turn missing observations into topology changes. A successful complete poll can confirm removals. Learned reachability and expired observations age out without recording disconnects.
+- Keep presence transitions and case-only device label changes out of topology history. Confirmed identity and topology changes still appear. The first complete discovery after upgrading establishes a new baseline.
 
 ## 2026.12.0rc15.post2
 

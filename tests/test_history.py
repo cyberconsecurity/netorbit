@@ -181,7 +181,19 @@ def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal
     # Small enough that the monitoring rows ahead of the switch decide how much of it is stored.
     monkeypatch.setattr(history_store, "MAX_EVIDENCE", 70)
     hist = AtlasHistory()
-    hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
+    def network(when, *, cold=False, **kwargs):
+        nodes = _site(when, **kwargs)
+        # Use the same fields as the coordinator. Cold renderings may lack a registry
+        # label, and successful polls can return different capitalization or presence.
+        for i in range(107):
+            key = f"endpoint-{i}"
+            name = f"Fallback {i}" if cold else f"Fixture {i}" if when == NOW else f"fIXTURE {i}"
+            nodes[key] = {"identity": {"kind": "device", "name": name, "mac": f"00:00:5e:00:53:{i:02x}",
+                                       "ip": f"192.0.2.{i + 100}", "status": "online" if when == NOW else "recent"},
+                          "interfaces": None, "collections": None, "evidence": None}
+        return nodes
+
+    hist.reconcile(network(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
     prior = _populated(hist, NOW - timedelta(days=29))
     stored_switch = set()
     tick = NOW
@@ -189,7 +201,7 @@ def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal
     def poll(**kwargs):
         nonlocal tick, hist
         tick += timedelta(minutes=1)
-        hist.reconcile(_site(tick, **kwargs), SITE_SCOPES, tick, 30, GATEWAY)
+        hist.reconcile(network(tick, **kwargs), SITE_SCOPES, tick, 30, GATEWAY)
         stored_switch.add(len(hist.nodes[SWITCH]["evidence"]))
         assert hist.changes == prior, kwargs
 
@@ -206,11 +218,21 @@ def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal
     saved = hist.payload()
     saved["nodes"].pop(GATEWAY)
     hist = AtlasHistory.load(json.loads(json.dumps(saved)))
+    hist.reconcile(network(tick, cold=True, fortinet=None, snmp=None, unifi=None), SITE_SCOPES,
+                   tick, 30, GATEWAY, record_changes=False)
+    assert hist.changes == prior
     poll(fortinet=None, snmp=None, unifi=None)
     poll(fortinet=None, snmp=None)
     poll(snmp=None)
     poll()
     assert hist.facts is not None
+    tick += timedelta(minutes=1)
+    changed = network(tick)
+    changed["endpoint-0"]["identity"].update(name="Renamed endpoint", ip="192.0.2.241")
+    hist.reconcile(changed, SITE_SCOPES, tick, 30, GATEWAY)
+    assert hist.changes[:-1] == prior[1:]
+    assert hist.changes[-1]["after"]["name"] == "Renamed endpoint"
+    assert hist.changes[-1]["after"]["ip"] == "192.0.2.241"
 
 
 def test_genuine_changes_displace_only_the_oldest_entries_and_retention_still_applies():
@@ -249,13 +271,11 @@ def test_unreported_sources_are_held_only_within_retention():
     later = NOW + timedelta(days=2)
     hist.reconcile(_site(later, snmp="failed", last=NOW.isoformat()), SITE_SCOPES, later, 30, GATEWAY)
     assert hist.changes == []
-    # Once the last success is older than the retention window, the failure is the evidence.
+    # An expired fact is retired without calling a failed poll a removal.
     expired = NOW + timedelta(days=31)
     hist.reconcile(_site(expired, snmp="failed", last=NOW.isoformat()), SITE_SCOPES, expired, 30, GATEWAY)
-    removed = {(c["category"], (c["before"] or {}).get("relationship_type")) for c in hist.changes if c["action"] == "removed"}
-    assert ("link", "protocol_adjacency") in removed and ("interface", None) in removed
-    # A table entry that ages out is dropped silently once it is older than retention.
-    assert not any((c["before"] or c["after"]).get("relationship_type") == "mac_reachability" for c in hist.changes)
+    assert hist.changes == []
+    assert not any(entry["source"] in ("snmp_fdb", "snmp_interfaces", "snmp_lldp") for entry in hist.facts.values())
 
 
 def test_upgrade_from_a_bounded_snapshot_starts_a_baseline_instead_of_recording_it(monkeypatch):
@@ -284,16 +304,50 @@ def test_baseline_storage_limit_restarts_devices_it_could_not_keep(monkeypatch):
     hist.reconcile(_site(NOW), SITE_SCOPES, NOW, 30, GATEWAY)
     monkeypatch.setattr(history_store, "MAX_BASELINE_BYTES", 4000)
     saved = hist.payload()
-    assert SWITCH in saved["baseline"]["unknown"] and len(json.dumps(saved["baseline"])) < 8000
+    assert SWITCH in saved["baseline"]["unknown"] and len(json.dumps(saved["baseline"])) <= 4000
     restored = AtlasHistory.load(saved)
     later = NOW + timedelta(minutes=1)
-    restored.reconcile(_site(later, lldp="hub:ap2"), SITE_SCOPES, later, 30, GATEWAY)
+    restored.reconcile(_site(later, snmp=None, unifi="partial", unifi_ports=range(1, 3)),
+                       SITE_SCOPES, later, 30, GATEWAY)
     assert restored.changes == []
+    assert SWITCH in restored.unknown
+    restored = AtlasHistory.load(restored.payload())
     after = later + timedelta(minutes=1)
+    restored.reconcile(_site(after, lldp="hub:ap2"), SITE_SCOPES, after, 30, GATEWAY)
+    assert restored.changes == []
+    after += timedelta(minutes=1)
     restored.reconcile(_site(after, lldp="hub:ap3"), SITE_SCOPES, after, 30, GATEWAY)
     assert {(c["action"], (c["after"] or c["before"])["remote_device"]) for c in restored.changes} == {
         ("added", "hub:ap3"), ("removed", "hub:ap2"),
     }
+    monkeypatch.setattr(history_store, "MAX_BASELINE_BYTES", 32)
+    saved = restored.payload()
+    assert "baseline" not in saved and saved["changes"] == restored.changes
+
+
+def test_stale_rows_and_partial_reads_preserve_source_specific_authority():
+    hist = AtlasHistory()
+    scope = {"snmp": "enabled"}
+    other = "unifi_ports:fixture"
+
+    def state(stamp, snmp_status, unifi_status, rows):
+        result = _state(snmp_status, rows, stamp)
+        result[HUB]["collections"][other] = _status(unifi_status, stamp.isoformat(), stamp.isoformat())
+        return result
+
+    report = {**_row("hub:peer"), "source": other}
+    hist.reconcile(state(NOW, "success", "success", [_row("first"), report]), scope, NOW, 30, HUB)
+    later = NOW + timedelta(minutes=1)
+    stale = {**_row("invented-peer", later), "freshness": "stale"}
+    hist.reconcile(state(later, "failed", "partial", [stale]), scope, later, 30, HUB)
+    assert hist.changes == []
+    assert hist.sources[HUB][other]["last_success_at"] == later.isoformat()
+    assert hist.sources[HUB][other]["complete"]
+    hist = AtlasHistory.load(hist.payload())
+    after = later + timedelta(minutes=1)
+    hist.reconcile(state(after, "failed", "success", [stale]), scope, after, 30, HUB)
+    assert {(row["action"], row["before"]["remote_device"]) for row in hist.changes} == {("removed", "hub:peer")}
+    assert any(entry["value"].get("remote_device") == "first" for entry in hist.facts.values())
 
 
 def test_history_reconciles_partial_failure_and_successful_empty_across_restart():
