@@ -11,6 +11,13 @@ _NUMBERED_PORT = re.compile(r"port\s*(\d+)", re.IGNORECASE)
 _LOCAL_SLOT = re.compile(r"0/(\d+)")
 
 
+def fixed_port_number(value: str | None) -> int | None:
+    """Number of an explicitly named local fixed-slot port."""
+    name = str(value or "").strip().casefold()
+    match = _NUMBERED_PORT.fullmatch(name) or _LOCAL_SLOT.fullmatch(name)
+    return int(match[1]) if match else None
+
+
 def interface_alias(value: str | int) -> str:
     """Normalize explicit port syntax without equating a bare number with an ifIndex."""
     ref = str(value).strip().casefold()
@@ -70,14 +77,16 @@ def controller_interface(inventory: list[dict], report: dict) -> dict | None:
         if _interface_conflict([row, report]):
             continue
         known, reported = _names(row), _names(report)
-        if supplied_index is not None and supplied_index == index:
+        slot = any(fixed_port_number(name) == report["port"] for name in known)
+        port_name = f"port {report['port']}" in reported or f"0/{report['port']}" in reported
+        compatible_name = bool(known & reported) or slot and port_name
+        same_mac = _mac(report) is not None and _mac(report) == _mac(row)
+        if supplied_index is not None and supplied_index == index and (
+                compatible_name or same_mac or controller_port is not None or not known or not reported):
             candidates.append((0, row))
-        elif controller_port is not None or (_mac(report) is not None and _mac(report) == _mac(row)):
+        elif controller_port is not None or same_mac:
             candidates.append((1, row))
-        elif (known & reported or any(
-            (match := _LOCAL_SLOT.fullmatch(name)) and int(match[1]) == report["port"]
-            for name in known
-        ) and f"port {report['port']}" in reported) and row.get("if_type") in (None, 6, 26, 62, 69, 117):
+        elif compatible_name and row.get("if_type") in (None, 6, 26, 62, 69, 117):
             candidates.append((2, row))
     if not candidates:
         return None
@@ -130,6 +139,8 @@ class PhysicalEndpoints:
                           row.get("description"), *(row.get("altnames") or ()), row.get("mac")]
             if row.get("if_index") is not None:
                 candidates.append(f"if-index:{row['if_index']}")
+                if source := row.get("if_index_source") or row.get("source"):
+                    candidates.append(f"{source}:if-index:{row['if_index']}")
             for port in row.get("bridge_ports") or ():
                 candidates.extend((str(port), f"bridge-port:{port}"))
             for port in row.get("legacy_ports") or ():
@@ -142,7 +153,8 @@ class PhysicalEndpoints:
                     candidates.append(f"0/{row['controller_port']}")
             # This spelling describes a local fixed-slot port in the current switch
             # inventory. Keep it separate from bare indices and numbered chassis slots.
-            if row.get("freshness") != "stale" and row.get("physical") is True:
+            if row.get("freshness") != "stale" and (row.get("physical") is True
+                    or row.get("physical") is None and row.get("if_type") in (6, 62, 69, 117)):
                 name = interface_alias(row["name"]) if row.get("name") is not None else ""
                 if slot := _LOCAL_SLOT.fullmatch(name):
                     candidates.append(f"Port {slot[1]}")
@@ -150,6 +162,8 @@ class PhysicalEndpoints:
                     candidates.append(f"0/{number[1]}")
             if row.get("name"):
                 candidates.append(f"if-name:{row['name']}")
+                if row.get("vdom"):
+                    candidates.append(f"{row['vdom']}/if-name:{row['name']}")
             if ref in {interface_alias(item) for item in candidates if item is not None}:
                 matches.append(row)
         if normalize := self.entries.get(key, {}).get("normalize_interface"):

@@ -82,7 +82,7 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
     _lab(fake_net)
     stamp = int(datetime.now(UTC).timestamp())
     sizes = {CORE: 28, EDGE: 10}
-    switches, hosts, items = [], [], []
+    switches, hosts, items, hubs = [], [], [], []
     metrics = (
         ("in", "ifHCInOctets", "bps", 120_000_000), ("out", "ifHCOutOctets", "bps", 30_000_000),
         ("speed", "ifHighSpeed", "bps", 1_000_000_000), ("status", "ifOperStatus", "", 1),
@@ -106,11 +106,18 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
             switches[-1]["ports"] = [*ports, {"interface": "internal", "rx_jabbers": 9001, "tx_oversize": 30}]
         hosts.append({"hostid": str(hostid), "interfaces": [{"interfaceid": str(hostid * 10),
                       "ip": base["connecting_from"], "useip": "1"}]})
+        address = base["connecting_from"]
+        hubs.append({"id": f"fixture-forti-{hostid}", "name": f"Fixture switch {hostid}", "host": address,
+                     "type": "switch", "source": "fortigate", "forti_serial": base["serial"]})
+        fake_net.snmp[address] = fake_net.snmp["192.0.2.2"]
+        fake_net.interfaces[address] = InterfaceInventory({
+            1000 + port: InterfaceInfo(name=f"0/{port}", if_type=6, oper_status=1)
+            for port in range(1, len(ports) + 1)
+        })
         for n, port in enumerate(ports, 101):
             for metric, oid, units, value in metrics:
-                name = port["interface"]
                 items.append({"itemid": str(1000 + len(items)), "hostid": str(hostid), "key_": f"net.if.{metric}[{oid}.{n}]",
-                              "name": f"Interface {name}(Synthetic alias): {metric}", "units": units, "lastclock": str(stamp),
+                              "name": f"Interface 0/{n - 100}(Synthetic alias): {metric}", "units": units, "lastclock": str(stamp),
                               "lastvalue": str(value), "value_type": "3", "state": "0", "delay": "60s"})
 
     async def fortinet(_coord, path):
@@ -132,7 +139,7 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
             return [{"clock": str(stamp - delta), "value": "1000000"} for delta in (0, 60, 120)]
         return hosts if method == "host.get" else []
 
-    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token="example-forti-token",
+    entry = _entry("auto", hubs=hubs, fortigate_host="192.0.2.1", fortigate_token="example-forti-token",
                    zabbix={"url": "https://192.0.2.201/zabbix", "token": "example-zabbix-token", "interval": 60})
 
     def published():
@@ -156,6 +163,7 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
             a = states[serial]
             names = {port["name"] for port in a["interfaces"] if port["physical"] and port["source"] == "fortiswitch_status"}
             assert len(names) == sizes[serial]
+            assert not any(port["name"].startswith("0/") for port in a["interfaces"])
             assert len(port_metrics(a)) == sizes[serial] * 13
             assert {metric["local_interface"] for metric in port_metrics(a)} == names
             assert {(row["context"]["interface_basis"], row["freshness"], row["context"]["sampling_interval_s"])

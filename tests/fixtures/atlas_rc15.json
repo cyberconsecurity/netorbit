@@ -1,0 +1,20 @@
+{
+  "classification": {
+    "console": {"hostname": "Nintendo-Switch", "registry_domain": "unifi", "registry_name": "Switch", "vendor": "Murata Manufacturing"},
+    "light": {"hostname": "smart-wifi-light-switch", "registry_domain": "tplink", "registry_model": "Wi-Fi Smart Light Switch", "vendor": "TP-Link"},
+    "network": {"hostname": "switch-uplink", "registry_domain": "unifi", "registry_model": "US-24-250W", "snmp_bridge": true}
+  },
+  "managed_switch_status": {"results": [
+    {"serial": "FICTIONAL-CORE", "switch-id": "Example core", "status": "Connected", "vdom": "example",
+      "ports": [
+        {"interface": "port27", "status": "up", "fortilink_port": "1", "fgt_peer_port_name": "fabric"},
+        {"interface": "port28", "status": "up", "fortilink_port": "0", "isl_peer_device_name": "Example edge", "isl_peer_port_name": "port10"}
+      ]},
+    {"serial": "FICTIONAL-EDGE", "switch-id": "Example edge", "status": "Connected", "vdom": "example",
+      "ports": [{"interface": "port10", "status": "up", "fortilink_port": "false", "isl_peer_device_name": "Example core", "isl_peer_port_name": "port28"}]}
+  ]},
+  "zabbix_host": {"hostid": "2300", "host": "edge-monitor.example", "name": "Example monitoring target", "status": "0",
+    "interfaces": [{"interfaceid": "53", "type": "2", "main": "1", "ip": "192.0.2.45", "dns": ""}], "tags": []},
+  "zabbix_item": {"itemid": "9001", "hostid": "2300", "name": "Interface 0/3(Example alias): Bits received",
+    "key_": "net.if.in[ifHCInOctets.303]", "value_type": "3", "state": "0", "units": "bps", "lastclock": "1797900000", "lastvalue": "100", "delay": "60s"}
+}

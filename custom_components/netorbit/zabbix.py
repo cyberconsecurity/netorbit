@@ -202,9 +202,11 @@ def _host(raw: dict) -> dict[str, Any] | None:
     for interface in reported[:64] if isinstance(reported, list) else ():
         if not isinstance(interface, dict) or not (ident := zabbix_id(interface.get("interfaceid"))):
             continue
+        address, dns = _ip(interface.get("ip")), _text(interface.get("dns"))
+        use_ip = str(interface.get("useip")) == "1" if "useip" in interface else bool(address and not dns)
         interfaces.append({
-            "id": ident, "ip": _ip(interface.get("ip")), "dns": _text(interface.get("dns")),
-            "use_ip": str(interface.get("useip")) == "1", "type": str(interface.get("type")),
+            "id": ident, "ip": address, "dns": dns,
+            "use_ip": use_ip, "type": str(interface.get("type")),
             "availability": {"0": "unknown", "1": "available", "2": "unavailable"}.get(str(interface.get("available")), "unknown"),
         })
     return {
@@ -1001,14 +1003,16 @@ def zabbix_evidence(
         interface = basis = None
         interface_state = "unresolved" if metric["interface"] else None
         if device:
-            mapped = (devices[device].get("interface_map") or {}).get((metric["interface"] or "").casefold())
             labels = _interface_names(metric)
-            references = [(mapped, "manual")] if mapped else [
+            mapping = devices[device].get("interface_map") or {}
+            mapped = {mapping[label.casefold()] for label in (metric["interface"], *labels)
+                      if label and label.casefold() in mapping}
+            references = [(value, "manual") for value in sorted(mapped)] if mapped else [
                 (f"if-index:{metric['if_index']}" if metric["if_index"] is not None else None, "if_index"),
                 *((label, "name") for label in labels or (metric["interface"],)),
             ]
             claims = {}
-            ambiguous = False
+            ambiguous = len(mapped) > 1
             for reference, method in references:
                 reported, state = inventory.interface(device, reference)
                 if state == "resolved":

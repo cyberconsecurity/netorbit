@@ -625,7 +625,7 @@ async def check_overlays(page, card, engine: str, out: pathlib.Path, detections:
         await graph.locator('svg[data-view="logical"]').wait_for()
         await graph.get_by_role("button", name="Expand lab", exact=True).click()
         await graph.get_by_role("button", name="Expand Routes", exact=True).click()
-        await graph.get_by_role("button", name="Expand Interfaces", exact=True).click()
+        await graph.get_by_role("button", name="Expand Interfaces", exact=True).and_(graph.locator('[data-group*="vdom"]')).click()
         assert await graph.locator('[data-kind="logical_route"]').count()
         await selector.select_option("security")
         assert await trace.is_visible() and not await panels.get_by_text("Looking for a path.").count()

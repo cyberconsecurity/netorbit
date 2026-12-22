@@ -34,8 +34,9 @@ _CONSOLE_RE = re.compile(r"\b(?:nintendo|playstation|xbox)\b|\b(?:ps[345]|switch
 _NINTENDO_MODEL_RE = re.compile(r"\b(?:HAC|HEG|HDH|BEE)-\d{3}\b", re.I)
 _SMART_SWITCH_RE = re.compile(
     r"\b(?:smart[- ]+(?:wi-fi[- ]+|wifi[- ]+)?(?:light[- ]+|wall[- ]+)?switch|"
-    r"light switch|wall switch|dimmer|smart plug|(?:hs|ks|es)2\d{2}[a-z]?)\b"
+    r"light[- ]switch|wall[- ]switch|dimmer|smart[- ]plug|(?:hs|ks|es)2\d{2}[a-z]?|tapo[- ]+s5\d{2}[a-z]?)\b"
 )
+_CONSOLE_NAME_RE = re.compile(r"\b(?:nintendo[-_ ]+switch|switch[-_ ]+(?:oled|lite))\b", re.I)
 _AMPLIFI_RE = re.compile(r"\bamplifi\b|\bafi-(?:r|p|hd|lr|ins|aln|g)[a-z0-9-]*\b", re.I)
 
 AUTO_SCORE = 3
@@ -102,7 +103,10 @@ def gaming_endpoint(ev: Evidence) -> bool:
     product = " ".join(value for value in (
         ev.vendor, ev.registry_manufacturer, ev.registry_model, ev.registry_name, ev.snmp_descr,
     ) if value)
-    return bool(_CONSOLE_RE.search(product.casefold()) or _NINTENDO_MODEL_RE.search(ev.registry_model or ""))
+    return bool(_CONSOLE_RE.search(product.casefold()) or _NINTENDO_MODEL_RE.search(ev.registry_model or "") or (
+        not any(vendor in (ev.vendor or "").casefold() for vendor in NETWORK_VENDORS)
+        and any(_CONSOLE_NAME_RE.search(name) for name in (ev.hostname, ev.label) if name)
+    ))
 
 
 def smart_home_switch(ev: Evidence) -> bool:
@@ -110,8 +114,9 @@ def smart_home_switch(ev: Evidence) -> bool:
     if ev.snmp_bridge or any("wlanaccesspoint" in item.lower() for item in ev.ssdp_types):
         return False
     model = (ev.registry_model or "").casefold()
-    return bool(_SMART_SWITCH_RE.search(model) or ev.registry_domain == "tplink" and (
-        "switch" in model or "plug" in model or _SMART_SWITCH_RE.search((ev.hostname or "").casefold())
+    return bool(_SMART_SWITCH_RE.search(model) or ev.registry_domain in {"tplink", "tapo", "shelly", "esphome"} and (
+        "switch" in model or "plug" in model
+        or any(_SMART_SWITCH_RE.search(name.casefold()) for name in (ev.hostname, ev.label, ev.registry_name) if name)
     ))
 
 

@@ -1475,3 +1475,40 @@ test("Logical topology opens bounded groups and can find a route past the former
   assert.ok(graph.nodes.some((node) => node.label === query));
   assert.match(NO.netorbitEvidenceSvg(graph, "logical"), /Logical topology/);
 });
+
+test("Overview projects a legacy consumer hub as an endpoint with its existing entity", () => {
+  const card = Object.create(globalThis.NetOrbitCard.prototype);
+  card._hass = { entities: {} };
+  card._config = {};
+  card._offlineColors = () => false;
+  card._entities = () => [
+    atlasState("hub:gateway", "Fixture gateway", { topology_role: "gateway", link: null }),
+    atlasState("hub:console", "Fixture console", { topology_role: "endpoint", endpoint_type: "gaming", link: "hub:gateway" }),
+  ];
+  const model = card._model();
+  assert.deepEqual(Object.keys(model.hubs), ["hub:gateway"]);
+  assert.equal(model.devices[0].key, "hub:console");
+  assert.equal(model.devices[0].kind, "hub");
+  assert.equal(model.devices[0].entity, card._entities()[1].entity_id);
+  assert.equal(model.devices[0].icon, "mdi:gamepad-variant");
+});
+
+test("Logical connects the intersite VPN and Monitoring separates SPAN provenance", () => {
+  const a = "hub:gateway", b = "hub:branch", stamp = "2026-12-18T12:00:00+00:00";
+  const states = [
+    atlasState(a, "Fixture gateway", { relationship_evidence: [
+      atlasRow("vpn_tunnel", a, "example-vpn", b, null, {
+        layer: "logical", configured: true, operational_state: "down", operational_observed_at: stamp,
+      }, { source: "manual_site" }),
+    ] }),
+    atlasState(b, "Fixture branch", { topology_role: "remote_gateway", relationship_evidence: [
+      atlasRow("span_observation", b, "lan1", b, "monitor0", { layer: "monitoring", direction: "rx" },
+        { source: "manual_span", observed_at: stamp }),
+    ] }),
+  ];
+  const logical = NO.netorbitEvidenceGraph(states, "logical");
+  assert.equal(logical.edges.filter((edge) => edge.kind === "logical_vpn").length, 2);
+  assert.ok(logical.nodes.find((node) => node.label === "example-vpn").lines.some((line) => line.includes("Operator observed down")));
+  const monitoring = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(monitoring, /Administrator-confirmed SPAN.*lan1.*monitor0.*FortiGate reads supply no SPAN evidence/s);
+});

@@ -2,7 +2,7 @@
  * Draws a live radial map from the NetOrbit integration's sensors.
  * https://github.com/the-scott-davis/netorbit  (MIT)
  */
-const NETORBIT_VERSION = "2026.12.0rc14";
+const NETORBIT_VERSION = "2026.12.0rc15";
 
 const NO_STATUS = {
   online: { color: "#34d399", label: "Online" },
@@ -793,6 +793,7 @@ const NO_TOPOLOGY_SOURCE = {
   fortigate_arp: "FortiGate ARP", fortiswitch_status: "FortiSwitch status",
   fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
   atlas_identity: "Identity matching", utmstack_alerts: "UTMStack alerts", security_detections: "Security detections",
+  manual_site: "Administrator site record", site_adjacency: "Current topology evidence", manual_span: "Administrator SPAN record",
 };
 
 const NO_ATLAS_VIEWS = {
@@ -805,7 +806,8 @@ const NO_ATLAS_LABELS = {
   mac_reachability: "MAC reachability", ip_reachability: "IP reachability", unknown: "Connectivity unknown",
   aggregate_membership: "Aggregate membership", interface_configuration: "Configured interface",
   zone_membership: "Zone membership", policy_relationship: "Firewall policy configuration", route: "Route", wan_next_hop: "Candidate WAN next hop",
-  hardware_switch_membership: "Hardware-switch membership", site_membership: "Verified site membership", vpn_tunnel: "VPN configuration",
+  hardware_switch_membership: "Hardware-switch membership", site_membership: "Site membership", vpn_tunnel: "VPN configuration",
+  span_observation: "Administrator-confirmed SPAN",
   virtual_host: "Proxmox host", guest_placement: "Guest placement", virtual_host_interface: "Host interface",
   virtual_interface: "Configured guest interface", wireless_association: "Wireless association",
   tap_port: "TAP port", tap_forwarding: "Inline forwarding", monitor_copy: "Monitor copy",
@@ -1027,19 +1029,19 @@ function netorbitAtlasIndex(entities, names = () => null) {
   });
   const port = (key, value) => {
     if (value == null) return null;
-    const text = String(value), index = /^if-index:(\d+)$/.exec(text);
+    const text = String(value), index = /^(?:(.+):)?if-index:(\d+)$/.exec(text);
     const verified = portClaims.get(JSON.stringify([key, text.trim().toLowerCase()]));
     if (verified) return verified.size === 1 ? String([...verified][0]) : text;
     const fold = (value) => {
       const name = String(value).trim().toLowerCase(), number = /^port\s*(\d+)$/.exec(name);
-      const mac = name.replace(/[:.\-]/g, "");
+      const mac = name.replace(/^0x|[:.\- ]/g, "");
       return number ? `port ${Number(number[1])}` : /^[0-9a-f]{12}$/.test(mac) ? mac : name;
     };
     const folded = fold(text), records = inventory(key);
     const exact = records.find((i) => i.name && String(i.name).toLowerCase() === text.toLowerCase());
     if (exact) return String(exact.name);
     const candidates = records.filter((i) => {
-      if (index) return String(i.if_index) === index[1];
+      if (index) return String(i.if_index) === index[2] && (!index[1] || (i.if_index_source || i.source) === index[1]);
       const own = fold(i.name || ""), slot = /^0\/(\d+)$/.exec(own), numbered = /^port (\d+)$/.exec(own);
       const equivalent = i.freshness !== "stale" && (i.physical === true || i.if_type === 6)
         ? slot ? `Port ${slot[1]}` : numbered ? `0/${numbered[1]}` : null : null;
@@ -1047,7 +1049,7 @@ function netorbitAtlasIndex(entities, names = () => null) {
         i.controller_port != null ? `Port ${i.controller_port}` : null, ...(i.altnames || [])].some((name) => name != null && fold(name) === folded);
     });
     const matches = new Set(candidates.map((i) => i.name).filter(Boolean));
-    return matches.size === 1 ? String([...matches][0]) : index ? `ifIndex ${index[1]}` : text;
+    return matches.size === 1 ? String([...matches][0]) : index && !index[1] ? `ifIndex ${index[2]}` : text;
   };
   const endpoint = (row, side) => {
     const c = row.context || {}, canonical = c.canonical_endpoints || {};
@@ -1077,7 +1079,7 @@ function netorbitAtlasIndex(entities, names = () => null) {
   const site = (key) => {
     const memberships = siteRows.get(canon(key)) || [];
     const ids = new Set(memberships.map((row) => row.remote_device));
-    return ids.size === 1 && memberships.every((row) => row.classification === "confirmed") ? noSiteName([...ids][0]) : "";
+    return ids.size === 1 && memberships.every((row) => ["confirmed", "inferred"].includes(row.classification)) ? noSiteName([...ids][0]) : "";
   };
   const crossesSites = (a, b) => !!(site(a) && site(b) && site(a) !== site(b));
   const attachmentUnresolved = (key) => {
@@ -1447,7 +1449,8 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
   const same = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
   const cabled = new Map();
   const links = index.rows.filter((row) => row.relationship_type in NO_LINK_RANK && row.local_device
-    && ((row.context || {}).layer || "physical") === "physical" && !passive(row))
+    && ((row.context || {}).layer || "physical") === "physical" && !passive(row)
+    && (row.relationship_type === "physical_cabling" || !index.crossesSites(row.local_device, row.remote_device)))
     .sort((a, b) => NO_LINK_RANK[a.relationship_type] - NO_LINK_RANK[b.relationship_type]
       || Number(b.classification === "confirmed") - Number(a.classification === "confirmed")
       || Number(b.local_interface != null && b.remote_interface != null) - Number(a.local_interface != null && a.remote_interface != null));
@@ -1469,7 +1472,7 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
       label: "Unidentified neighbor", role: "", ports: new Map(), details: ["The port reports a neighbor without an identity"], lines: [], unresolved: true })), port: null };
     if (from.node === unknown.node) continue;
     const ends = [from, unknown];
-    if (kind !== "physical_cabling") {
+    if (kind !== "physical_cabling" && row.classification !== "conflicting") {
       // A passive TAP passes LLDP and learned addresses. They belong to the cable on that port.
       const through = ends.map((side) => side.port != null && cabled.get(JSON.stringify([side.node.key, side.port.toLowerCase()]))).filter(Boolean)
         .filter((edge) => (edge.from.chassis || edge.to.chassis) && !(ends.some((e) => e.node === edge.from) && ends.some((e) => e.node === edge.to)));
@@ -1523,7 +1526,7 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
   for (const [key, state] of index.states) {
     const a = state.attributes;
     if (key === "hub:gateway" || index.attachmentUnresolved(key) || a.topology_role !== "endpoint" &&
-      (a.kind === "hub" || a.hub_type || ["switch", "router", "firewall", "access_point"].includes(a.topology_role))) device(key);
+      (a.kind === "hub" || a.hub_type || ["switch", "router", "firewall", "access_point", "remote_gateway"].includes(a.topology_role))) device(key);
   }
   for (const row of index.rows) if (["unifi_device", "interface_inventory"].includes(row.relationship_type) && row.local_device) device(row.local_device);
   for (const row of index.rows) {
@@ -1585,7 +1588,8 @@ function noWirelessGraph(index, filters, expanded) {
         index.endpoint(row, "remote")[1], index.endpoint(row, "local")[1]);
       continue;
     }
-    if (["controller_uplink", "protocol_adjacency", "physical_cabling"].includes(row.relationship_type)) {
+    if (["controller_uplink", "protocol_adjacency", "physical_cabling"].includes(row.relationship_type)
+        && (row.context.layer || "physical") === "physical") {
       const from = index.canon(row.local_device), to = index.canon(row.remote_device);
       if (from === to || ![from, to].some((key) => index.role(key) === "Access point")) continue;
       const reverse = index.role(from) === "Access point" && row.relationship_type === "controller_uplink"
@@ -1694,7 +1698,12 @@ function noLogicalGraph(entities, filters, names, expanded) {
   const logical = index.rows.filter((row) => (row.context || {}).layer === "logical" &&
     ["interface_configuration", "zone_membership", "route", "wan_next_hop", "policy_relationship", "hardware_switch_membership", "vpn_tunnel"].includes(row.relationship_type));
   const search = noFiltered(filters);
-  const deviceNode = (device) => add(device, index.label(device), index.role(device) || "Network device");
+  const deviceNode = (device) => {
+    const node = add(device, index.label(device), index.role(device) || "Network device");
+    const site = index.site(device);
+    if (site && !node.lines.length) node.lines.push(`Site ${site}`);
+    return node;
+  };
   const domainNode = (device, domain) => domain
     ? add(JSON.stringify(["vdom", device, domain]), domain, "Virtual domain", deviceNode(device)) : deviceNode(device);
   const inherited = (device, c, row) => {
@@ -1737,14 +1746,22 @@ function noLogicalGraph(entities, filters, names, expanded) {
     const role = c.vlan_id != null ? `VLAN ${c.vlan_id}` : /^(tunnel|ipsec|ssl-vpn|vpn)$/i.test(c.interface_type || "")
       ? "VPN or tunnel interface" : noSentence(c.interface_type || c.type || "Interface");
     if (kind === "vpn_tunnel") {
+      const intersite = row.source === "manual_site" && row.classification === "confirmed" && row.remote_device;
       const tunnel = add(JSON.stringify(["vpn", ...scope, row.local_interface, c.peer_gateway, row.remote_device, c.remote_reference]),
-        row.local_interface || c.name || "Site-to-site VPN", "VPN configuration", group(scopeNode, "VPN tunnels"));
+        row.local_interface || c.name || "Site-to-site VPN", "VPN configuration", intersite ? null : group(scopeNode, "VPN tunnels"));
       const peer = row.remote_device ? index.label(row.remote_device) : c.peer_gateway || c.peer_hostname || c.remote_reference;
       tunnel.records.push(noAtlasEvidenceKey(row));
-      for (const line of [peer && `Peer ${peer}`, c.configured && "Configured", `Operational state ${noWords(c.operational_state || "unknown")}`].filter(Boolean)) {
+      const operational = c.operational_observed_at
+        ? `Operator observed ${noWords(c.operational_state)} · ${new Date(c.operational_observed_at).toLocaleString()}`
+        : `Operational state ${noWords(c.operational_state || "unknown")}`;
+      for (const line of [peer && `Peer ${peer}`, c.configured && "Configured", operational].filter(Boolean)) {
         if (!tunnel.lines.includes(line)) tunnel.lines.push(line);
       }
       const bound = c.bound_interface || (row.source === "manual_site" ? row.local_interface : null);
+      if (intersite) {
+        link(deviceNode(device), tunnel, "logical_vpn", row);
+        link(tunnel, deviceNode(index.canon(row.remote_device)), "logical_vpn", row);
+      }
       if (bound) link(iface(bound), tunnel, "logical_interface", row);
       continue;
     }
@@ -2275,6 +2292,7 @@ const NO_GRAPH_EDGE = {
   logical_segment: ["cable", "Segment membership"],
   logical_policy: ["uplink", "Reported policy relationship"],
   logical_dependency: ["uplink", "Reported FortiLink dependency"],
+  logical_vpn: ["uplink", "Configured intersite VPN"],
   logical_group: ["bridge-edge", "Topology group"],
   wireless_uplink: ["uplink", "Wireless mesh uplink"],
   endpoint_reachability: ["adjacency", "Learned endpoint reachability"],
@@ -2673,7 +2691,7 @@ function netorbitEvidenceSvg(graph, view) {
   }).join("");
   const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "tap_forwarding"], performance: [], wireless: ["wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
     monitoring: ["physical_cabling", "monitor_copy", "monitor_cabling", "capture_path"],
-    logical: ["logical_interface", "logical_hardware_switch", "logical_zone", "logical_route", "logical_segment", "logical_policy", "logical_dependency"], security: ["security_detection"] }[view] || [];
+    logical: ["logical_interface", "logical_hardware_switch", "logical_zone", "logical_route", "logical_segment", "logical_policy", "logical_dependency", "logical_vpn"], security: ["security_detection"] }[view] || [];
   const present = new Set(graph.edges.map((edge) => edge.kind));
   const legend = kinds.filter((kind) => present.has(kind)).map((kind) => `<span><i class="${NO_GRAPH_EDGE[kind][0]}"></i>${NO_GRAPH_EDGE[kind][1]}</span>`)
     .concat(view === "virtual" ? ['<span><i class="frame"></i>Frame: runs on this host</span>'] : [])
@@ -2908,7 +2926,7 @@ function noPerformanceGraph(entities, filters, names, expanded = new Set(), path
   const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
   for (const d of extra) {
     if (scope === "path" || scope === "segment" || scope === "device" && !terms.length
-      || scope === "infrastructure" && !terms.length && !["Router", "Switch", "Firewall", "Access point", "Proxmox host", "ISP"].includes(index.role(d.key))) continue;
+      || scope === "infrastructure" && !terms.length && !["Router", "Remote gateway", "Switch", "Firewall", "Access point", "Proxmox host", "ISP"].includes(index.role(d.key))) continue;
     const node = noGraphNode(index, d.key, {}), text = [node.label, node.address, d.key, ...d.metrics.map((r) => r.context.name), ...d.problems.map((r) => r.context.name)].join(" ").toLowerCase();
     if (!terms.every((term) => text.includes(term)) || filters.vlan || filters.subnet) continue;
     node.lines = [node.address || "No address reported"];
@@ -3054,7 +3072,14 @@ function noSitePanel(index) {
 
 function noCapturePanel(index) {
   const records = noCaptureStates(index);
-  const span = noPanel("FortiGate SPAN", "<p>SPAN source interfaces, copy directions and destination are unverified. The configured FortiGate reads supply no SPAN evidence.</p>");
+  const operator = index.rows.filter((row) => row.relationship_type === "span_observation" && row.source === "manual_span");
+  const span = noPanel("FortiGate SPAN", (operator.length ? noTable(
+    ["Device", "Source", "Destination", "Direction", "Administrator verification"], operator.map((row) => [
+      noEsc(index.label(row.local_device)), noEsc(index.endpoint(row, "local")[1]),
+      noEsc(index.endpoint(row, "remote")[1]), noEsc(noWords(row.context.direction)),
+      noEsc(`${new Date(row.observed_at).toLocaleString()} · ${noWords(row.freshness)}`),
+    ]), "Administrator-confirmed SPAN") : "<p>Administrator-confirmed SPAN details are unavailable.</p>") +
+    "<p>The configured FortiGate reads supply no SPAN evidence.</p>");
   if (!records.length) return span;
   const rows = records.map((record) => {
     const { copies, cables, deliveries, receipts, counters } = record, cable = cables[0];
@@ -4678,7 +4703,9 @@ class NetOrbitCard extends HTMLElement {
         return;
       }
       const reg = (hass.entities || {})[s.entity_id] || {};
-      const icon = reg.icon || a.icon || "mdi:lan-connect";
+      const endpoint = a.kind === "hub" && a.topology_role === "endpoint" && a.node_key !== "hub:gateway";
+      const icon = reg.icon || (endpoint && a.endpoint_type === "gaming" ? "mdi:gamepad-variant"
+        : endpoint && a.endpoint_type === "smart_home_switch" ? "mdi:light-switch" : a.icon) || "mdi:lan-connect";
       const n = {
         // A name set in Home Assistant's entity settings wins over NetOrbit's own name.
         key: a.node_key, entity: s.entity_id, label: reg.name || a.label || a.friendly_name, reg_name: reg.name || "", ip: a.ip, mac: a.mac, ip_changes: a.ip_changes || 0,
@@ -4701,7 +4728,7 @@ class NetOrbitCard extends HTMLElement {
       // Port link state, speed and map associations affect the rendered map.
       const portSig = n.ports ? n.ports.map((q) => [q.port, q.up, q.speed, q.uplink ? 1 : 0, (q.nodes || []).join(",")].join(":")).join(";") : "";
       sig.push([n.key, n.status, n.link, n.label, n.mac, n.hub_type, n.topology_role, icon, n.sleepy ? 1 : 0, n.placement, n.pending ? 1 : 0, n.fqdn || "", n.managed_by || "", JSON.stringify(n.fields), n.port || "", n.port_speed || "", portSig].join("~"));
-      if (a.kind === "hub") {
+      if (a.kind === "hub" && !endpoint) {
         hubs[n.key] = n;
         if (!n.link && !root) root = n.key;
       } else if (!(cfg.hide_sleepy_offline && n.sleepy && n.status !== "online")) {
@@ -4812,7 +4839,7 @@ class NetOrbitCard extends HTMLElement {
     const takeover = mode === "takeover";
     const scan = netorbitScanText(summary && summary.attributes);
     const share = cfg.show_share !== false && !takeover;
-    const realDevices = devices.filter((d) => d.kind === "device" || d.kind === "more")
+    const realDevices = devices.filter((d) => d.kind === "device" || d.kind === "more" || d.topology_role === "endpoint")
       .reduce((n, d) => n + (d.kind === "more" ? d.members.length : 1), 0);
     const scanChip = takeover
       ? `<span class="scanchip">${NO_RADAR_ICON}<span class="pct">Scanning ${scan.pct}%</span></span>`

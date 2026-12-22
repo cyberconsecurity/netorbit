@@ -315,9 +315,13 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
         for port in _results(sw.get("ports")):
             local = _text(port.get("interface"))
             n = port_number(local)
+            gateway_port = _text(port.get("fortilink_port"))
+            fgt = ((gateway_port or "").casefold() in {"true", "1", "yes", "enable", "enabled"}
+                   or port.get("fortilink_port") is True or _text(port.get("fgt_peer_device_name"))
+                   or _text(port.get("fgt_peer_port_name")))
             for prefix, reported in (
                 ("isl", port.get("isl_peer_device_name") or port.get("isl_peer_port_name")),
-                ("fgt", port.get("fortilink_port") or port.get("fgt_peer_device_name") or port.get("fgt_peer_port_name")),
+                ("fgt", fgt),
             ):
                 if reported:
                     fs.adjacencies.append({
@@ -346,7 +350,7 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             fs.ports[n] = {"name": local, "speed": speed, "up": bool(up and fs.connected)}
             if counters:
                 fs.ports[n]["counters"] = counters
-            if port.get("fortilink_port") or port.get("fgt_peer_port_name") or port.get("fgt_peer_device_name"):
+            if fgt:
                 fortilink.setdefault(serial, n)
             peer = str(port.get("isl_peer_device_name") or "").strip()
             if peer:

@@ -128,11 +128,12 @@ def inline_adjacencies(rows: list[dict], inline: dict | None = None) -> dict:
               if row.get("relationship_type") == "physical_cabling" and row.get("classification") == "confirmed"
               and row.get("freshness") == "current"}
     def compatible(device, reported, cabled):
-        return reported in (None, cabled) or cabled in aggregates.get((device, reported), ())
+        return (reported is None or cabled is None or interface_alias(reported) == interface_alias(cabled)
+                or cabled in aggregates.get((device, reported), ()))
 
     for row in rows:
         kind = row.get("relationship_type")
-        if kind not in ("protocol_adjacency", "controller_uplink") or (row.get("context") or {}).get("layer") in {"wireless", "monitoring"}:
+        if kind not in ("protocol_adjacency", "controller_uplink") or (row.get("context") or {}).get("layer") in {"wireless", "monitoring", "unknown"}:
             continue
         local, remote = row.get("local_device"), row.get("remote_device")
         local_port, remote_port = row.get("local_interface"), row.get("remote_interface")
@@ -142,9 +143,12 @@ def inline_adjacencies(rows: list[dict], inline: dict | None = None) -> dict:
                    if compatible(local, local_port, port) and compatible(remote, remote_port, peer_port)}
         # Controller summaries can report the managed relationship without physical port identities.
         # Keep a separately verified direct cable eligible and require a unique inline chain.
-        if (not matches and (kind == "controller_uplink" or (row.get("context") or {}).get("protocol") == "fortilink")
+        context = row.get("context") or {}
+        if (not matches and (kind == "controller_uplink" or context.get("protocol") == "fortilink")
                 and frozenset((local, remote)) not in direct):
-            matches = {pair for _port, _peer_port, pair in candidates}
+            matches = {pair for port, peer_port, pair in candidates if
+                       (compatible(local, local_port, port) or context.get("local_interface_resolution") != "resolved")
+                       and (compatible(remote, remote_port, peer_port) or context.get("remote_interface_resolution") != "resolved")}
         if len(matches) == 1:
             tap, first, second = next(iter(matches))
             supporting[tap, first, second].append(row)
@@ -179,7 +183,7 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
     for row in rows:
         kind, local, remote = row.get("relationship_type"), row.get("local_device"), row.get("remote_device")
         context = row.get("context") or {}
-        if not local or id(row) in covered or context.get("layer") == "monitoring":
+        if not local or id(row) in covered or context.get("layer") in ("monitoring", "unknown"):
             continue
         wireless = context.get("layer") == "wireless" or kind == "wireless_association"
         if not wireless and kind in ("protocol_adjacency", "controller_uplink") and (
@@ -386,14 +390,19 @@ def downstream(devices: dict[str, dict], start: str, limit: int = 100, *, eviden
 
 def connectivity(devices: dict[str, dict], evidence: list[dict]) -> dict[str, str]:
     """Combine observed presence with current attachment evidence independently."""
-    attached, link_down = set(), set()
+    attached, link_down, monitored = set(), set(), set()
     for row in evidence:
         if row.get("freshness") != "current" or row.get("classification") not in ("confirmed", "inferred"):
             continue
         context = row.get("context") or {}
+        local, remote = row.get("local_device"), row.get("remote_device")
+        if (row.get("relationship_type") == "monitoring_metric" and context.get("metric") == "icmpping"
+                and context.get("value") == 1 and context.get("supported") is True
+                or row.get("relationship_type") == "monitoring_host" and context.get("monitoring_enabled") is True
+                and any(item.get("availability") == "available" for item in context.get("interfaces", ()))):
+            monitored.add(local)
         if context.get("layer") == "monitoring" or context.get("competes_with_verified_cabling"):
             continue
-        local, remote = row.get("local_device"), row.get("remote_device")
         if remote and row.get("relationship_type") in (
             "physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_association",
         ) and context.get("remote_device_resolution") not in ("ambiguous", "unresolved"):
@@ -402,7 +411,7 @@ def connectivity(devices: dict[str, dict], evidence: list[dict]) -> dict[str, st
             link_down.add(local)
     result = {}
     for key, device in devices.items():
-        if device.get("status") == "online":
+        if device.get("status") == "online" or key in monitored:
             result[key] = "reachable" if key in attached or device.get("role") == "gateway" else "reachable_attachment_unresolved"
         elif key in link_down and key not in attached:
             result[key] = "reported_disconnected"
@@ -444,7 +453,10 @@ def trace_path(
         for iface in node.get("interfaces") or ():
             reported = iface.get("name") or iface.get("if_index")
             if reported is not None:
-                for value in (iface.get("name"), iface.get("if_index"), iface.get("id"), *(iface.get("altnames") or ())):
+                index = iface.get("if_index")
+                origin = iface.get("if_index_source") or iface.get("source")
+                qualified = f"{origin}:if-index:{index}" if index is not None and origin else None
+                for value in (iface.get("name"), index, qualified, iface.get("id"), *(iface.get("altnames") or ())):
                     if value is not None:
                         canonical_port, state = endpoints.interface(canonical, value)
                         if state == "resolved":

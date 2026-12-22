@@ -118,6 +118,20 @@ def reconcile_identities(
     for key, target in redirects.items():
         record(key, target, "confirmed", basis="unique MAC address", label=nodes.get(key, {}).get("label"))
 
+    # A legacy auto-promoted hub can coexist with the operator's inventory record.
+    # Prefer the one explicit owner only when the current hardware evidence agrees.
+    for key, node in nodes.items():
+        mac = hardware(node.get("mac"))
+        owners = {peer for peer in by_mac.get(mac, set()) - {key} if nodes[peer].get("managed")}
+        if key in preferred or not mac or not node.get("managed") or node.get("operator_managed") or len(owners) != 1:
+            continue
+        target = next(iter(owners))
+        explicit = nodes[target]
+        serials = {s.casefold() for s in (node.get("serial"), explicit.get("serial")) if s}
+        if explicit.get("operator_managed") and len(serials) <= 1 and key not in preferred.values():
+            preferred[key] = target
+            record(key, target, "confirmed", basis="operator inventory with matching hardware address", mac=mac, label=node.get("label"))
+
     # A discovered endpoint can be a managed device observed through another interface.
     # Each MAC must point to the same inventory owner across all of the endpoint's evidence.
     for key, node in nodes.items():

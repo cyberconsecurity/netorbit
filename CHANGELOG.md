@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.0rc15
+
+- Draw recognized consoles and smart-home switches as endpoints while preserving existing Home Assistant entities.
+- Reconcile FortiSwitch status, fixed-slot port aliases and monitoring inventory without counting a physical socket twice. Preserve source-qualified indices and genuine identity conflicts.
+- Keep verified TAP forwarding paths, LLDP observations and controller evidence distinct. Display confirmed intersite VPN relationships and show timestamped administrator VPN and SPAN observations with their own provenance.
+- Correlate monitored infrastructure through available identity evidence. Keep reachable devices with missing attachment evidence visible without drawing a link.
+
 ## 2026.12.0rc14
 
 - Preserve existing Home Assistant entity identities while improving device classification, canonical interface aliases, verified site and ISP handoff records, and wired and mesh attachment evidence.
