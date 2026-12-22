@@ -1909,31 +1909,44 @@ function noFilterGraph(entities, view, filters, names, graph) {
 
 /** One record per TAP output: what is configured, cabled, carried and received. */
 function noCaptureStates(index) {
-  const outputs = new Map();
+  const outputs = new Map(), zeek = new Map();
   for (const row of index.rows) {
     const c = row.context || {};
     if (row.relationship_type === "tap_port" && c.port_role === "monitor_output") {
-      outputs.set(JSON.stringify([row.local_device, row.local_interface]), { tap: row.local_device, output: row.local_interface, port: row, copies: [], cables: [], deliveries: [], receipts: [], counters: [], gaps: [] });
+      outputs.set(JSON.stringify([row.local_device, row.local_interface]), { tap: row.local_device, output: row.local_interface, port: row, copies: [], cables: [], deliveries: [], receipts: [], counters: [], paths: [] });
+    } else if (row.relationship_type === "monitoring_metric" && c.key === "corelight.zeek_processed_packets") {
+      noMap(zeek, index.canon(row.local_device), () => []).push(row);
     }
   }
   const at = (tap, output) => outputs.get(JSON.stringify([tap, output]));
+  const fields = { monitor_copy: "copies", monitor_cabling: "cables", capture_delivery: "deliveries",
+    application_ingestion: "receipts", capture_telemetry: "counters", capture_path: "paths" };
   for (const row of index.rows) {
     const c = row.context || {}, kind = row.relationship_type;
     const record = kind === "monitor_copy" ? at(row.local_device, row.remote_interface) : ["monitor_cabling", "capture_delivery"].includes(kind) ? at(row.local_device, row.local_interface)
-      : ["application_ingestion", "capture_telemetry"].includes(kind) ? at(c.tap_id, c.output) : null;
-    if (record) record[{ monitor_copy: "copies", monitor_cabling: "cables", capture_delivery: "deliveries", application_ingestion: "receipts", capture_telemetry: "counters" }[kind]].push(row);
+      : fields[kind] ? at(c.tap_id, c.output) : null;
+    if (record) record[fields[kind]].push(row);
   }
   for (const record of outputs.values()) {
+    const verified = (row) => row.freshness === "current" && row.classification === "confirmed";
+    const processors = new Set([...record.cables.filter((row) => verified(row) && row.context.remote_device_resolution === "resolved"),
+      ...record.paths.filter(verified)].map((row) => index.canon(row.remote_device)));
+    record.processing = [...processors].flatMap((key) => zeek.get(key) || []);
     const same = (row, cable) => index.canon(row.local_device) === index.canon(cable.remote_device)
       && index.port(row.local_device, row.local_interface) === index.port(cable.remote_device, cable.remote_interface);
     record.receiving = new Map(record.cables.map((cable) => {
       const c = cable.context, reported = c.capture_interface || {};
-      const sample = record.counters.filter((row) => same(row, cable) && row.freshness === "current"
-        && row.context.stage === "operational_link" && ["up", "down", "lower_layer_down"].includes(row.context.observation))
-        .sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at)))[0];
-      return [cable, !sample || reported.observed_at && reported.observed_at > sample.observed_at && ["up", "down"].includes(c.capture_link)
-        ? { state: c.capture_link || "unknown", at: reported.observed_at }
-        : { state: sample.context.observation, at: sample.observed_at }];
+      const readings = record.counters.filter((row) => same(row, cable) && verified(row) && row.context.stage === "operational_link"
+        && row.context.observation && row.context.observation !== "unknown" && row.observed_at)
+        .map((row) => ({ state: row.context.observation, at: row.observed_at, source: row.source }));
+      if (["up", "down"].includes(c.capture_link) && reported.observed_at) {
+        readings.push({ state: c.capture_link, at: reported.observed_at, source: reported.source });
+      }
+      readings.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+      const latest = readings[0], simultaneous = latest && readings.filter((row) => Date.parse(row.at) === Date.parse(latest.at));
+      const states = new Set((simultaneous || []).map((row) => row.state === "lower_layer_down" ? "down" : row.state));
+      return [cable, states.size > 1 ? { ...latest, state: "conflicting" }
+        : latest || { state: c.capture_link || "unknown", at: reported.observed_at, source: reported.source }];
     }));
     const configured = record.port.context.reported_interfaces || [];
     const values = new Set(configured.filter((row) => row.freshness === "current").map((row) =>
@@ -1999,9 +2012,9 @@ function noCaptureGraph(entities, filters, names) {
         details: [index.address(row.remote_device) || "", c.remote_device_resolution ? `Device ${c.remote_device_resolution}` : ""].filter(Boolean),
         jump: virtual ? { view: "virtual", query: index.label(host) } : null });
       const speed = (c.capture_interface || {}).speed_mbps, status = record.receiving.get(row);
-      const down = ["down", "lower_layer_down"].includes(status.state);
+      const down = ["down", "lower_layer_down", "not_present"].includes(status.state);
       target.lines = [status.state === "up" ? `Link up${speed ? " · " + noSpeedText(speed) : ""}`
-        : down ? "Link down" : status.state === "stale" ? "Link state stale" : "Link state not reported"];
+        : down ? "Link down" : ["stale", "conflicting"].includes(status.state) ? `Link state ${status.state}` : "Link state not reported"];
       link(node, target, noGraphPort(node, "Cable", { side: "right" }), noGraphPort(target, port == null ? "Port not reported" : port), "monitor_cabling", row, { down });
     }
   }
@@ -3070,67 +3083,104 @@ function noSitePanel(index) {
   ]), "Site membership")) : "";
 }
 
-function noCapturePanel(index) {
+const noEvidenceTime = (at) => at && Number.isFinite(Date.parse(at))
+  ? `${new Date(at).toLocaleString()} · ${noAge(at)}` : "Time unavailable";
+const noEpochTime = (seconds) => Number.isFinite(seconds) && seconds > 0 && seconds < 253402300800
+  ? new Date(seconds * 1000).toISOString() : null;
+
+function noCapturePanel(index, collections) {
   const records = noCaptureStates(index);
+  const observed = (row) => row.classification === "confirmed" && row.freshness === "current";
+  const direction = ({ context: { observed_direction: flow } }) => `${flow.from} → ${flow.to}`;
+  const details = (title, rows) => `<div><dt>${noEsc(title)}</dt><dd>${rows.length ? rows.join("<br>") : noMissing("Unverified")}</dd></div>`;
+  const sourceTime = (row) => [noAtlasSource(row.source), noEvidenceTime(row.observed_at), noSentence(row.freshness)];
+  const describe = (row, observation, at) => {
+    const c = row.context;
+    return noEsc([index.label(row.local_device), row.local_interface, c.name || c.key,
+      observation, row.relationship_type !== "application_ingestion" && noMeasure(c.value, c.units),
+      at && `Event ${noEvidenceTime(at)}`,
+      ...sourceTime(row), noSampleState(c.sample_state)].filter(Boolean).join(" · "));
+  };
+  const cabled = new Set();
+  for (const row of index.rows) {
+    if (row.relationship_type !== "physical_cabling" || !observed(row) || row.context.layer === "monitoring") continue;
+    for (const [side, opposite] of [["local", "remote"], ["remote", "local"]]) {
+      if (row[`${side}_interface`] == null || row[`${opposite}_interface`] == null || !index.known(row[`${opposite}_device`])) continue;
+      cabled.add(JSON.stringify(index.endpoint(row, side)));
+    }
+  }
   const operator = index.rows.filter((row) => row.relationship_type === "span_observation" && row.source === "manual_span");
-  const span = noPanel("FortiGate SPAN", (operator.length ? noTable(
-    ["Device", "Source", "Destination", "Direction", "Administrator verification"], operator.map((row) => [
-      noEsc(index.label(row.local_device)), noEsc(index.endpoint(row, "local")[1]),
-      noEsc(index.endpoint(row, "remote")[1]), noEsc(noWords(row.context.direction)),
-      noEsc(`${new Date(row.observed_at).toLocaleString()} · ${noWords(row.freshness)}`),
-    ]), "Administrator-confirmed SPAN") : "<p>Administrator-confirmed SPAN details are unavailable.</p>") +
+  const span = noPanel("FortiGate SPAN", (operator.length ? operator.map((row) => {
+    const from = index.endpoint(row, "local"), to = index.endpoint(row, "remote");
+    const site = index.site(row.local_device), device = index.label(row.local_device);
+    const forwarding = cabled.has(JSON.stringify(from));
+    return `<details class="atlas-evidence-group" data-keep="${noEsc(JSON.stringify(["span", ...from, ...to]))}">
+      <summary><b>${noEsc([site, device].filter(Boolean).join(" · "))}</b> ${noEsc(`${from[1]} → ${to[1]} · ${noSentence(row.context.direction)}`)}
+      ${!forwarding ? noState("warn", "Forwarding attachment unverified") : ""}</summary>
+      <dl>${details("Administrator-confirmed SPAN", [noEsc(sourceTime(row).join(" · "))])}
+      ${details("Forwarding coverage", [noEsc(forwarding ? `Verified cable at ${from[1]}. Forwarding beyond that attachment is unverified.`
+        : `Forwarding attachment at ${from[1]} is unverified.`)])}
+      ${details("Capture coverage", [noEsc(cabled.has(JSON.stringify(to)) ? `Verified cable at ${to[1]}. Packet delivery is unverified.`
+        : `Receiving cable and packet delivery from ${to[1]} are unverified.`)])}</dl></details>`;
+  }).join("") : "<p>Administrator-confirmed SPAN details are unavailable.</p>") +
     "<p>The configured FortiGate reads supply no SPAN evidence.</p>");
-  if (!records.length) return span;
-  const rows = records.map((record) => {
-    const { copies, cables, deliveries, receipts, counters } = record, cable = cables[0];
-    const flows = copies.map((row) => `${row.context.observed_direction.from} → ${row.context.observed_direction.to}`);
-    const direction = (row) => `${row.context.observed_direction.from} → ${row.context.observed_direction.to}`;
-    const newest = (rows) => rows.slice().sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at)))[0];
+  const outputs = records.map((record) => {
+    const { copies, cables, deliveries, receipts, counters, processing } = record;
+    const flows = [...new Set(copies.map(direction))];
+    const hasCable = cables.some(observed);
+    const newest = (rows) => rows.slice().sort((a, b) => (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0))[0];
     const latestDirections = flows.map((flow) => newest(deliveries.filter((row) => direction(row) === flow))).filter(Boolean);
-    const fresh = latestDirections.filter((row) => row.freshness === "current");
-    const received = receipts.filter((row) => row.freshness === "current" && row.context.verification_status === "receiver_confirmation");
+    const currentDirections = hasCable ? latestDirections.filter(observed).length : 0;
+    const processingStages = counters.filter((row) => row.context.stage === "application_processing");
     const ingress = counters.filter((row) => ["interface_ingress", "guest_ingress"].includes(row.context.stage));
-    const processing = counters.filter((row) => row.context.stage === "application_processing");
-    const stamp = (row) => {
-      const at = row.context.measurement_at || row.observed_at;
-      return at ? new Date(at).toLocaleString() : "Time unavailable";
-    };
-    const describe = (row) => noEsc([index.label(row.local_device), row.context.name || row.context.key,
-      row.context.observation ? noSentence(row.context.observation) : noMeasure(row.context.value, row.context.units),
-      noAtlasSource(row.source), stamp(row), noSentence(row.freshness)].filter(Boolean).join(" · "));
-    const lastEvidence = (rows) => {
-      const row = newest(rows);
-      return row ? `<div>Latest report ${describe(row)}</div>` : "";
-    };
-    const stage = (type) => counters.filter((row) => row.context.stage === type).map(describe).join("<br>") || noMissing("Unverified");
-    return [noEsc(`${index.label(record.tap)} · ${record.output}`), flows.length ? flows.map(noEsc).join("<br>") : noMissing("No copy configured"),
-      cable ? cables.map((row) => noEsc([index.label(row.remote_device), index.port(row.remote_device, row.remote_interface), noSentence(row.classification)].filter(Boolean).join(" · "))).join("<br>") : noMissing("No cable"),
-      record.outputLink === "unknown" ? noMissing("Not reported") : noState(record.outputLink === "up" ? "good" : "warn", noSentence(record.outputLink)),
-      !cable ? noMissing("Not applicable") : cables.map((row) => {
-        const { state, at } = record.receiving.get(row);
-        return (state === "up" ? noState("good", "Up") : ["down", "lower_layer_down"].includes(state) ? noState("bad", noSentence(state))
-          : noMissing(state === "stale" ? "Stale" : "Not reported")) + (at ? ` ${noEsc(noAge(at))}` : "");
-      }).join("<br>"),
-      !copies.length || !cable ? noMissing("Not applicable") :
-        noState(fresh.length >= flows.length ? "good" : "warn", latestDirections.length ? `${fresh.length} of ${flows.length} directions seen` : "Not verified") +
-        latestDirections.map((row) => `<div>${noEsc(`Last verified ${direction(row)} · ${stamp(row)} · ${noSentence(row.freshness)}`)}</div>`).join(""),
-      ingress.length ? ingress.map((row) => noEsc([
-        row.freshness !== "current" ? "Earlier RX sample" : row.context.observation === "observed"
-          ? `${row.context.stage === "guest_ingress" ? "Guest NIC" : "Interface"} RX observed`
-          : row.context.observation === "no_ingress_in_sample" ? "No RX in sample" : "RX unverified",
-        index.label(row.local_device), row.local_interface, stamp(row), noSentence(row.freshness)].filter(Boolean).join(" · "))).join("<br>") : noMissing("Unverified"),
-      (processing.some((row) => row.freshness === "current") ? noState("good", "Current application telemetry") : noMissing("Current processing unverified")) +
-        lastEvidence(processing) +
-        (counters.length ? `<details data-keep="${noEsc(record.tap)}:${noEsc(record.output)}:readings"><summary>${counters.length} readings</summary>${counters.map(describe).join("<br>")}</details>` : ""),
-      stage("archive_publication"), stage("inspection_completeness"),
-      !cable ? noMissing("Not applicable") :
-        (received.length ? received.map(describe).join("<br>") : noState("warn", "Current receipt unverified") + lastEvidence(receipts))];
+    const hasReceipt = (row) => observed(row) && row.context.verification_status === "receiver_confirmation" && !!noEpochTime(row.context.value);
+    const confirmedReceipt = receipts.some(hasReceipt);
+    const stage = (type) => counters.filter((row) => row.context.stage === type).map((row) =>
+      describe(row, noSentence(row.context.observation), row.context.measurement_at));
+    const outputState = !flows.length ? cables.length ? "Cabled, no copy configured" : record.outputLink === "up" ? "Link up, configuration unknown" : "Unused output"
+      : !hasCable ? cables.length ? "Copy configured, cabling unresolved" : "Copy configured, no cable" : `${currentDirections} of ${flows.length} directions seen`;
+    return `<details class="atlas-evidence-group" data-keep="${noEsc(JSON.stringify(["capture", record.tap, record.output]))}">
+      <summary><b>${noEsc(`${index.label(record.tap)} · ${record.output}`)}</b> ${noState(hasCable && currentDirections > 0 && currentDirections === flows.length ? "good" : "off", outputState)}
+      ${confirmedReceipt ? noState("good", "Receiver receipt reported") : ""}</summary>
+      <dl>
+      ${details("Configured replication", copies.length ? copies.map((row) => noEsc([direction(row), ...sourceTime(row), row.context.reference].filter(Boolean).join(" · "))) : [noMissing("No copy configured")])}
+      ${details("Cable verification", cables.length ? cables.map((row) => noEsc([...index.endpoint(row, "remote").map((item, i) => i ? item : index.label(item)),
+        noSentence(row.classification), ...sourceTime(row), row.context.reference].filter(Boolean).join(" · "))) : [noMissing("No cable recorded")])}
+      ${details("TAP output link", (record.port.context.reported_interfaces || []).map((row) => noEsc([
+        row.oper_status === 1 || row.up === true ? "Up" : row.oper_status === 2 || row.oper_status === 7 || row.up === false ? "Down" : "State not reported",
+        noAtlasSource(row.source), noEvidenceTime(row.observed_at), noSentence(row.freshness)].filter(Boolean).join(" · "))))}
+      ${details("Receiving interface link", cables.map((row) => {
+        const { state, at, source } = record.receiving.get(row);
+        return noEsc([index.label(row.remote_device), index.port(row.remote_device, row.remote_interface), state === "unknown" ? "Not reported" : noSentence(state),
+          source && noAtlasSource(source), at && noEvidenceTime(at)].filter(Boolean).join(" · "));
+      }))}
+      ${details("Configured virtual path", record.paths.map((row) => noEsc([index.label(row.local_device), row.local_interface, "→", index.label(row.remote_device),
+        row.remote_interface, noSentence(row.classification), ...sourceTime(row)].filter(Boolean).join(" · "))))}
+      ${details("Copied direction verified", latestDirections.length ? latestDirections.map((row) =>
+        noEsc([direction(row), row.context.verification_reference, ...sourceTime(row)].filter(Boolean).join(" · "))) : [noMissing("Not verified")])}
+      ${details("Observed ingress", ingress.map((row) => describe(row, row.context.value == null ? "RX unverified" :
+        row.freshness === "stale" ? "Earlier RX sample" : row.context.observation === "observed" ? "RX observed" :
+          row.context.observation === "no_ingress_in_sample" ? "No RX in this sample" : "RX unverified")))}
+      ${details("Application processing", processing.map((row) => describe(row, observed(row) && row.context.value != null
+        ? row.context.value > 0 ? "Zeek processed packets in the sample" : "No Zeek packets processed in this sample" : "Current processing unverified", row.context.measurement_at))
+        .concat(processingStages.map((row) => describe(row, String(row.context.key).startsWith("corelight.suricata_packets") ? "Suricata kernel capture sample" : "Application counter", row.context.measurement_at))))}
+      ${details("Archive publication", stage("archive_publication"))}
+      ${details("Source inspection", stage("inspection_completeness"))}
+      ${details("Receiver ingestion", receipts.length ? receipts.map((row) => describe(row,
+        hasReceipt(row) ? "Receipt reported" :
+          ["Current receipt unverified", noSampleState(row.context.receiver_probe_state)].filter(Boolean).join(" · "), noEpochTime(row.context.value)))
+        : [noMissing("Current receipt unverified")])}
+      </dl></details>`;
   });
-  const gaps = index.rows.filter((row) => row.relationship_type === "visibility_gap"), seen = new Set();
-  const notes = gaps.map((row) => { const flow = row.context.observed_direction; return `${index.label(row.local_device)}${flow ? `, ${flow.from} → ${flow.to}` : ""}: ${row.context.detail}`; }).filter((text) => !seen.has(text) && seen.add(text));
-  return noPanel("Capture status", noTable(["Garland output", "Configured replication", "Cable to", "TAP output link", "Receiving interface link", "Copied direction verified", "Observed ingress", "Application processing",
-    "Archive publication", "Source inspection", "Receiver ingestion"], rows, "Capture status")) + span +
-    (notes.length ? noPanel("Coverage gaps", `<ul>${notes.slice(0, 30).map((text) => `<li>${noEsc(text)}</li>`).join("")}</ul>`) : "");
+  const coverage = [...collections].filter(([source]) => /^(zabbix_(items|history)$|proxmox:|snmp_interfaces|tap:capture_paths$)/.test(source));
+  const collectors = coverage.length ? `<details class="atlas-panel" data-keep="capture-collectors"><summary>Collector availability</summary><ul>${coverage.map(([source, report]) =>
+    `<li>${noEsc([noAtlasCollectionMessage(source, report), report.last_attempt_at && `Last attempt ${noEvidenceTime(report.last_attempt_at)}`,
+      report.last_success_at && `Last successful read ${noEvidenceTime(report.last_success_at)}`].filter(Boolean).join(" · "))}</li>`).join("")}</ul></details>` : "";
+  const gaps = index.rows.filter((row) => row.relationship_type === "visibility_gap");
+  const notes = new Set(gaps.map((row) => `${index.label(row.local_device)} · ${row.context.observed_direction ? direction(row) + " · " : ""}${row.context.detail}`));
+  return (outputs.length ? noPanel("Capture status", outputs.join(""), "Measurements apply to the named interface, sensor or receiver. A copied direction requires its own packet observation.") : "") +
+    span + collectors + (notes.size ? `<details class="atlas-panel" data-keep="capture-gaps"><summary>Coverage gaps (${notes.size})</summary>
+    <ul>${[...notes].slice(0, 30).map((line) => `<li>${noEsc(line)}</li>`).join("")}</ul></details>` : "");
 }
 
 function noWirelessPanels(index, filters) {
@@ -3240,7 +3290,7 @@ function noUnmappedPanel(index, form) {
 const NO_CORELIGHT_STATE = { 0: ["bad", "Missing"], 1: ["good", "Fresh"], 2: ["warn", "Delayed"], 3: ["bad", "Conflicting"], 4: ["warn", "Inspection incomplete"] };
 
 /** Corelight items in plain groups, so old or missing evidence is not read as a healthy zero. */
-function noCorelightPanel(index) {
+function noCorelightPanel(index, compact = false) {
   const hosts = new Map();
   const sensor = (row) => noMap(hosts, row.context.host_id || index.canon(row.local_device), () =>
     ({ key: index.canon(row.local_device), items: new Map(), capabilities: [], name: "" }));
@@ -3254,7 +3304,7 @@ function noCorelightPanel(index) {
       sensor(row).items.set(c.key, row);
     }
   }
-  return [...hosts.values()].map(({ key, items, capabilities, name: sensorName }) => {
+  return [...hosts].map(([id, { key, items, capabilities, name: sensorName }]) => {
     const get = (name) => items.get(name), value = (name) => { const row = get(name); return row ? row.context.value : null; };
     const boot = value("corelight.boot.uptime_s"), warming = boot != null && boot < 900;
     const cell = (name) => {
@@ -3264,7 +3314,12 @@ function noCorelightPanel(index) {
       const text = c.exact_value != null ? c.exact_value : c.value != null ? noMeasure(c.value, c.units) : noSentence(c.status_value);
       if (c.value == null && text && !["fresh", "enabled", "listening"].includes(c.status_value) && row.freshness === "current") return noState("warn", noSampleState(c.status_value) || text);
       if (!text) return noState("warn", noSampleState(state) || "No value reported");
-      return noEsc(text) + (row.freshness === "current" ? "" : ` ${noState("warn", state === "pre_reboot" ? "Before the last restart" : "Stale")}`);
+      return noEsc(text) + (row.freshness === "current" && c.supported !== false ? "" :
+        ` ${noState("warn", state === "pre_reboot" ? "Before the last restart" : c.supported === false ? "Last known · unsupported" : "Stale")}`);
+    };
+    const timeCell = (name) => {
+      const row = get(name), at = noEpochTime(value(name));
+      return at ? noEsc(`${noEvidenceTime(at)}${row.freshness === "current" && row.context.supported !== false ? "" : " · last known report"}`) : noMissing("Time unavailable");
     };
     const sources = [["zeek", "Zeek workers", "corelight.zeek_drop_percent"], ["loss", "Capture loss", "corelight.loss_percent"], ["peer_loss", "Highest worker capture loss", "corelight.peer_loss_percent"],
       ["suricata", "Suricata", "corelight.suricata_drop_percent"], ["bridge", "Suricata to Zeek bridge", "corelight.bridge_unmatched_percent"], ["reporter", "Reporter", null]]
@@ -3273,23 +3328,24 @@ function noCorelightPanel(index) {
         const row = get(`corelight.source.${name}.state`);
         const [kind, text] = row && row.freshness === "current" ? NO_CORELIGHT_STATE[row.context.value] || ["warn", "No value reported"]
           : ["warn", row ? "Last known" : "No value reported"];
-        const early = text !== "Fresh" && warming, at = value(`corelight.source.${name}.event_at`);
+        const early = text !== "Fresh" && warming;
         const epoch = (get(`corelight.source.${name}.boot_epoch`) || { context: {} }).context.status_value;
         const publication = get(`corelight.publication.${name}.state`), publish = publication && publication.context.status_value;
-        const archivedAt = value(`corelight.publication.${name}.last_at`), inspected = get(`corelight.source.${name}.inspection`);
+        const inspected = get(`corelight.source.${name}.inspection`);
         return [noEsc(label), noState(early ? "warn" : kind, early ? `${text}, sensor restarted recently` : text) +
           (epoch === "previous" ? ` ${noState("warn", "Previous boot")}` : ""),
-          metric ? cell(metric) : noMissing("No loss figure"), at > 0 ? noEsc(noRel(new Date(at * 1000).toISOString())) : noMissing("No event reported"),
+          metric ? cell(metric) : noMissing("No loss figure"), timeCell(`corelight.source.${name}.event_at`),
           publish ? noState(publication.freshness !== "current" ? "warn" : publish === "on_schedule" ? "good" : publish === "missed" ? "bad" : "off",
             `${noSentence(publish)}${publication.freshness === "current" ? "" : " · last known"}`) : noMissing("Not collected"),
-          archivedAt > 0 ? noEsc(noAge(new Date(archivedAt * 1000).toISOString())) : noMissing(),
-          inspected ? cell(`corelight.source.${name}.inspection`) : noMissing("Not collected")];
+          timeCell(`corelight.publication.${name}.last_at`),
+          inspected ? cell(`corelight.source.${name}.inspection`) : noMissing("Not collected"),
+          cell(`corelight.source.${name}.publication_delay_s`)];
       });
     const processes = ["supervisor", "manager", "logger", "proxy", "worker", "zeek_other", "suricata"].filter((name) => get(`corelight.process.${name}.processes`)).map((name) =>
       [noEsc(noSentence(name.replace("zeek_other", "other Zeek"))), cell(`corelight.process.${name}.processes`), cell(`corelight.process.${name}.cpu_pct`), cell(`corelight.process.${name}.rss_b`)]);
     const receivers = ["utmstack", "humio"].filter((name) => get(`corelight.export.probe_state[${name}]`) || get(`corelight.export.last_received[${name}]`)).map((name) => {
       const state = get(`corelight.export.probe_state[${name}]`);
-      return [noEsc({ utmstack: "UTMStack", humio: "LogScale (Humio)" }[name]), state ? cell(`corelight.export.probe_state[${name}]`) : noMissing("Receipt check not configured"), cell(`corelight.export.last_received[${name}]`), cell(`corelight.export.latency_s[${name}]`)];
+      return [noEsc({ utmstack: "UTMStack", humio: "LogScale (Humio)" }[name]), state ? cell(`corelight.export.probe_state[${name}]`) : noMissing("Receipt check not configured"), timeCell(`corelight.export.last_received[${name}]`), cell(`corelight.export.latency_s[${name}]`)];
     });
     const transport = ["utmstack", "humio"].filter((name) => get(`corelight.tcp.established[${name}]`)).map((name) => [noEsc(name),
       cell(`corelight.tcp.established[${name}]`), cell(`corelight.tcp.close_wait[${name}]`), cell(`corelight.tcp.close_wait_with_queue[${name}]`)]);
@@ -3302,14 +3358,24 @@ function noCorelightPanel(index) {
     const storage = [...items].filter(([name]) => /storage|filesystem|disk/.test(name) && name !== "corelight.system.disk_state").slice(0, 8).map(([name, row]) =>
       [noEsc(row.context.name || name), name === "corelight.storage.history_ready" ? row.context.value === 1 ? noState("good", "Ready") : noState("warn", "Collecting the first hour of samples")
         : name === "corelight.storage.growth" && value("corelight.storage.history_ready") === 0 ? noState("warn", "Waiting for an hour of history") : cell(name)]);
-    return noPanel(`Corelight sensor: ${sensorName || index.label(key)}`,
+    const labels = ["Measurement status", "Latest figure", "Measurement time", "Archive cadence", "Last published", "Inspection", "Publication delay estimate"];
+    const runtime = get("corelight.collector.execution_ms");
+    const reporting = runtime && runtime.freshness === "current" && runtime.context.value != null && runtime.context.supported !== false;
+    const collector = reporting ? "Collector reporting" : runtime && runtime.context.value != null ? "Last known collector report" : "Collector availability unverified";
+    const title = `Corelight sensor: ${sensorName || index.label(key)}`;
+    const body =
       (capabilities.length ? `<p class="atlas-meta">Reported capabilities · ${noEsc(capabilities.map(noSentence).join(", "))}</p>` : "") +
       (warming ? `<p class="atlas-meta">The sensor restarted ${noEsc(noDuration(boot))} ago. Loss, process and storage figures need several samples after a restart.</p>` : "") +
-      (sources.length ? noTable(["Source", "Measurement freshness", "Latest figure", "Newest event", "Archive publication", "Last published", "Inspection"], sources, "Corelight sources") : "") +
+      (compact && runtime ? `<p>${noEsc(`Collector report · ${noAtlasSource(runtime.source)} · ${noEvidenceTime(runtime.observed_at)}`)}</p>` : "") +
+      (sources.length ? compact ? sources.map(([label, ...cells]) => `<details class="atlas-evidence-group" data-keep="${noEsc(JSON.stringify(["sensor-source", id, label]))}">
+        <summary><b>${label}</b> ${cells[0]}</summary><dl>${labels.map((field, i) => `<div><dt>${field}</dt><dd>${cells[i]}</dd></div>`).join("")}</dl></details>`).join("")
+        : noTable(["Source", "Measurement freshness", "Latest figure", "Newest event", "Archive publication", "Last published", "Inspection"], sources.map((row) => row.slice(0, -1)), "Corelight sources") : "") +
       (processes.length ? noTable(["Process", "Running", "CPU", "Memory"], processes, "Corelight processes") : '<p class="atlas-meta">Process details are unavailable for this sensor.</p>') +
       (transport.length ? noTable(["Destination", "Established", "CLOSE-WAIT", "CLOSE-WAIT with queued bytes"], transport, "Exporter transport") : "") +
       (receivers.length ? noTable(["Receiver", "Receipt check", "Last received", "Delay"], receivers, "Corelight receivers") : '<p class="atlas-meta">Receiver ingestion is unverified.</p>') +
-      noTable(["System", "State"], system.concat(storage), "Corelight system"));
+      noTable(["System", "State"], system.concat(storage), "Corelight system");
+    return compact ? `<details class="atlas-panel" data-keep="${noEsc(JSON.stringify(["sensor", id]))}">
+      <summary><b>${noEsc(title)}</b> ${noState(reporting ? "good" : "off", collector)}</summary>${body}</details>` : noPanel(title, body);
   }).join("");
 }
 
@@ -3640,7 +3706,7 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
   const index = netorbitAtlasIndex(entities, names);
   if (view === "overview") return noSitePanel(index);
   if (view === "physical") return noIdentityPanel(index);
-  if (view === "monitoring") return noCapturePanel(index) + noCorelightPanel(index);
+  if (view === "monitoring") return noCapturePanel(index, noCollectorCoverage(entities)) + noCorelightPanel(index, true);
   if (view === "performance") return (filters.category === "application" ? noCorelightPanel(index) : noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index));
   const collections = noCollectorCoverage(entities);
   if (view === "logical") {
@@ -5101,6 +5167,12 @@ class NetOrbitCard extends HTMLElement {
   .atlas p { margin:4px 0 8px; }
   .atlas-panel ul, .atlas-paths ol { margin:4px 0; padding-left:20px; }
   .atlas-panel summary, .atlas-inspect summary { cursor:pointer; padding:4px 0; }
+  .atlas-evidence-group { border-top:1px solid rgba(148,163,184,.18); padding:4px 0; }
+  .atlas-evidence-group dl { margin:4px 0 8px; }
+  .atlas-evidence-group dl > div { display:grid; grid-template-columns:minmax(0,10em) minmax(0,1fr); gap:4px 10px; padding:4px 0; }
+  .atlas-evidence-group dt { color:#9fb0c7; font-weight:650; }
+  .atlas-evidence-group dd { margin:0; }
+  @media (max-width:480px) { .atlas-evidence-group dl > div { grid-template-columns:minmax(0,1fr); } }
   .atlas-table + .atlas-table { margin-top:14px; }
   .atlas-table { overflow-x:auto; max-width:100%; }
   .atlas-table table { width:100%; border-collapse:collapse; font-size:12px; }

@@ -323,3 +323,11 @@ Production accepted post3 on HA 2026.12.3 after three complete scheduled discove
 WLAN reconciliation, the existing monitoring binding and all 163 NetOrbit entities plus the summary sensor passed continuity checks. Settings, the saved dashboard, sampled recorder history, and the affected topology, path tracing and Security views passed. The full forwarding path for the corrected endpoint remains unconfirmed, and a previously unavailable controller remains offline.
 
 The verified ZIP, uncompressed TAR, checksums and sanitized development validation are in the permanent private release directory. The verified full backup, preceding backups, previous integration rollback archive and exact pre-deployment Atlas journal remain in the private recovery records.
+
+## Phase 111 · Capture Monitoring and Telemetry Assurance
+
+RC15-012 through RC15-014 build on production acceptance checkpoint `3552552`. TAP/Monitoring groups each Garland output into expandable evidence for replication, cables, receiving interfaces, configured Proxmox paths, directional delivery, NIC ingress, application processing and receiver receipt. Corelight shows measurement time, archive cadence, inspection completeness and collector availability separately. A missing measurement stays unknown. A measured zero applies only to its sampled interval.
+
+Capture paths recognize the distinct Linux Agent 2 and SNMP operational-state values. Zeek processing and Suricata kernel capture are identified separately. The branch SPAN view reports unverified forwarding attachments, receiving cables and delivery. A verified SPAN destination with a resolved interface is excluded from forwarding traces.
+
+Focused validation passed 128 Python tests, 3 subtests, 81 frontend tests and the 420-pixel Chromium Atlas preview. The saved production evidence verifies configuration and some capture links. Directional delivery, complete branch forwarding and current receiver receipt still require their own observations. The previous manual receiver acceptance remains historical.

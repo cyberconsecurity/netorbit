@@ -161,6 +161,11 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
     capture = {(row.get("remote_device"), str(row.get("remote_interface")).casefold()) for row in rows
                if row.get("relationship_type") == "monitor_cabling" and row.get("remote_interface") is not None}
     for row in rows:
+        if (row.get("relationship_type") == "span_observation" and row.get("source") == "manual_span"
+                and row.get("classification") == "confirmed" and row.get("freshness") == "current"
+                and row.get("remote_interface") is not None
+                and (row.get("context") or {}).get("remote_interface_resolution") == "resolved"):
+            capture.add((row.get("remote_device"), str(row["remote_interface"]).casefold()))
         if row.get("relationship_type") == "capture_path":
             if row.get("local_interface") is not None:
                 capture.add((row.get("local_device"), str(row["local_interface"]).casefold()))

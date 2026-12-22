@@ -17,6 +17,12 @@ MAX_TAPS = 16
 MAX_PORTS = 64
 MAX_ROWS = 128
 
+_CAPTURE_OPER_STATE = {
+    "net.if.status": {1: "up", 2: "down", 7: "lower_layer_down"},
+    # Linux by Zabbix agent encodes sysfs operstate separately from SNMP ifOperStatus.
+    "net.if.get.operstate": {1: "not_present", 2: "down", 3: "lower_layer_down", 6: "up"},
+}
+
 
 @dataclass(frozen=True)
 class Tap:
@@ -355,21 +361,23 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                            and c.get("supported") is not False and (c.get("value") is not None or c.get("status_value")))
                 label = c.get("metric") or c["key"].split("[", 1)[0]
                 stage, observation = "interface_counters", None
-                if label == "net.if.status" and type(c.get("value")) in (int, float):
+                if label in _CAPTURE_OPER_STATE:
                     stage = "operational_link"
-                    observation = {1: "up", 2: "down", 7: "lower_layer_down"}.get(c["value"], "unknown")
+                    if current:
+                        observation = _CAPTURE_OPER_STATE[label].get(c.get("value"), "unknown")
                 elif label in ("net.if.in", "net.if.get.in"):
                     stage = "guest_ingress" if ":guest:" in endpoint[0] else "interface_ingress"
-                    value, units = c["value"], (c.get("units") or "").casefold()
+                    value, units = c.get("value"), (c.get("units") or "").casefold().lstrip("!")
                     # Rate samples are direct. A counter total needs a positive delta
                     # between recent samples, with resets left unresolved.
                     history = c.get("history") or ()
-                    if current and units in {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}:
+                    if current and value is not None and value >= 0 and units in {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}:
                         observation = "observed" if value > 0 else "no_ingress_in_sample"
-                    elif current and len(history) >= 2:
+                    elif current and c.get("measurement_kind") == "cumulative_counter" and len(history) >= 2:
                         (before, old), (after, new) = history[-2:]
                         window = c.get("freshness_limit_s") or 300
-                        if 0 < after - before <= window and -30 <= now.timestamp() - after <= window and new > old:
+                        sample_at = datetime.fromisoformat(metric["observed_at"]).timestamp()
+                        if after == sample_at and new == value and 0 < after - before <= window and new > old:
                             observation = "observed"
                 elif receipt:
                     stage = "receiver_ingestion"
@@ -382,7 +390,10 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                 elif inspection:
                     stage, observation = "inspection_completeness", c.get("status_value")
                 if receipt and current:
-                    current = -30 <= now.timestamp() - c["value"] <= (c.get("receipt_freshness_limit_s") or 900)
+                    value = c.get("value")
+                    current = (value is not None and value > 0
+                               and -30 <= now.timestamp() - value <= (c.get("receipt_freshness_limit_s") or 900)
+                               and c.get("receiver_probe_state") in (None, "fresh"))
                 paths.append(RelationshipEvidence(
                     endpoint[0], endpoint[1], None, "application_ingestion" if receipt else "capture_telemetry",
                     metric["source"], metric["observed_at"],
@@ -392,6 +403,7 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                                  "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
                                  "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),
                                  "measurement_at": c.get("measurement_at"),
+                                 "receiver_probe_state": c.get("receiver_probe_state"),
                                  "stage": stage, "observation": observation,
                                  "verification_status": ("receiver_confirmation" if current else "receiver_unverified") if receipt
                                  else "application_counters" if processing else "reported_state" if health or publication or inspection

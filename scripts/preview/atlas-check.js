@@ -3,6 +3,7 @@
 const { chromium, webkit } = require("playwright");
 const assert = require("node:assert");
 const fs = require("node:fs");
+const { version } = require("../../custom_components/netorbit/manifest.json");
 const ENGINE = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
 const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/\/+$/, "");
 (async () => {
@@ -135,10 +136,13 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   for (const text of ["Copy configured, no cable", "Unused output", "Corelight sensor, direct"]) assert.ok((await graph.innerText()).includes(text), text);
   assert.match(await panels.innerText(), /1 of 3 directions seen/);
   assert.match(await device("node-a · enp1s0").getAttribute("aria-label"), /Link up/);
-  const captureCells = await panels.getByRole("row").filter({ hasText: "lab-tap · M1" }).locator("td").allTextContents();
-  assert.match(captureCells[3], /Not reported/);
-  assert.match(captureCells[4], /Up/);
-  assert.match(captureCells[6], /RX observed/);
+  const capture = panels.locator("details").filter({ has: page.locator("summary", { hasText: "lab-tap · M1" }) });
+  assert.strictEqual(await capture.locator("dl").isVisible(), false);
+  await capture.locator("summary").click();
+  const captureText = await capture.innerText();
+  assert.match(captureText, /TAP output link\s+Unverified[\s\S]*Receiving interface link[\s\S]*Up/);
+  assert.match(captureText, /Configured virtual path[\s\S]*vmbr8[\s\S]*Observed ingress[\s\S]*RX observed/);
+  assert.ok(await capture.locator("dl").evaluate((node) => node.scrollWidth <= node.clientWidth + 1), "evidence fits the viewport");
   await device("Packet sensor").click();
   assert.ok(await graph.locator('.in-focus[data-kind="monitor_copy"]').count() === 2, "the capture path is highlighted back to both pairs");
 
@@ -263,9 +267,9 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
     element._config.collector_maintenance = { "unifi_ports:spare": "Scheduled controller maintenance" };
     element._renderAtlas(true);
   });
-  assert.match(await card.locator(".atlas-build summary").innerText(), /Backend 2026\.12\.0rc13 · Card 2026\.12\.0rc13/);
+  assert.equal(await card.locator(".atlas-build summary").innerText(), `Backend ${version} · Card ${version}`);
   await card.locator(".atlas-build summary").click();
-  assert.match(await card.locator(".atlas-build").innerText(), /Backend 2026\.12\.0rc13 · Card 2026\.12\.0rc13[\s\S]*Last successful refresh[\s\S]*Collector/);
+  assert.match(await card.locator(".atlas-build").innerText(), /Last successful refresh[\s\S]*Collector/);
   const status = card.locator(".atlas-build");
   assert.strictEqual(await status.getByRole("row").filter({ hasText: "zabbix_hosts" }).count(), 1);
   assert.match(await status.getByRole("row").filter({ hasText: "unifi_ports:spare" }).innerText(), /failed[\s\S]*Maintenance Scheduled controller maintenance/);
@@ -352,9 +356,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
       assert.deepStrictEqual(peer, [["unifi:remote-switch", "controller_uplink", "Port 6"]]);
     }
     if (name === "monitoring") {
-      const status = panels.getByRole("table", { name: "Capture status" });
-      assert.match(await status.innerText(), /Archive publication[\s\S]*Source inspection[\s\S]*Receiver ingestion/);
-      assert.match(await status.getByRole("row").filter({ hasText: "M4" }).innerText(), /On schedule[\s\S]*Incomplete/);
+      const output = panels.locator("details").filter({ has: page.locator("summary", { hasText: "lab-tap · M4" }) });
+      await output.locator("summary").click();
+      assert.match(await output.innerText(), /Archive publication[\s\S]*On schedule[\s\S]*Source inspection[\s\S]*Incomplete[\s\S]*Receiver ingestion[\s\S]*Receipt reported/);
+      await panels.locator("summary", { hasText: "Corelight sensor: Second sensor" }).click();
       assert.match(await panels.innerText(), /FortiGate SPAN[\s\S]*Second sensor[\s\S]*Receiver probe[\s\S]*Receiver ingestion is unverified/);
     }
   }

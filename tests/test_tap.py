@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import asdict
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -14,7 +16,8 @@ from custom_components.netorbit.diagnostics import async_get_config_entry_diagno
 from custom_components.netorbit.paths import trace_path
 from custom_components.netorbit.physical import PhysicalEndpoints
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
-from custom_components.netorbit.tap import parse_taps, tap_evidence
+from custom_components.netorbit.tap import capture_paths, parse_taps, tap_evidence
+from custom_components.netorbit.zabbix import ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_evidence
 
 from .test_auto_and_tools import _network
 from .test_fortinet import TOKEN, _fortigate, _lab, _run
@@ -223,10 +226,6 @@ async def test_tap_reconciles_management_and_virtual_endpoints_independently(has
 
 
 def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> None:
-    from datetime import datetime
-
-    from custom_components.netorbit.tap import capture_paths
-
     def row(local, interface, remote, port, kind, **context):
         return {
             "local_device": local, "local_interface": interface, "remote_device": remote,
@@ -273,3 +272,54 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
     assert ingress.context["observation"] is None and ingress.freshness == "stale"
     health = next(path for path in paths if path.context.get("stage") == "sensor_health")
     assert health.freshness == "current" and health.context["observation"] == "fresh"
+
+
+async def test_capture_assurance_uses_native_zabbix_item_shapes() -> None:
+    now = datetime.fromisoformat(STAMP)
+    epoch = str(int(now.timestamp()))
+    raw = [
+        ("net.if.get.operstate[eno1]", "6", "3", "", epoch),
+        ("net.if.status[eno1]", "1", "3", "", epoch),
+        ("net.if.get.operstate[eno2]", "1", "3", "", epoch),
+        ("net.if.get.in[eno1]", "0", "3", "!bps", "0"),
+        ("net.if.in[eno1]", "0", "3", "bps", epoch),
+        ("corelight.suricata_packets_s", "200", "0", "!pps", epoch),
+        ("corelight.publication.suricata.state", "on_schedule", "1", "", epoch),
+        ("corelight.source.suricata.inspection", "incomplete", "1", "", epoch),
+        ("corelight.source.suricata.state", "4", "3", "", epoch),
+        ("corelight.export.last_received[utmstack]", epoch, "3", "unixtime", epoch),
+        ("corelight.export.probe_state[utmstack]", "api_failure", "1", "", epoch),
+    ]
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "1", "host": "synthetic-capture"}]
+        if method == "item.get" and params.get("output") == ["itemid", "delay"]:
+            return [{"itemid": "40", "delay": "1m"}]
+        if method == "item.get":
+            return [{"hostid": "1", "itemid": str(i), "key_": key, "lastvalue": value, "value_type": value_type,
+                     "units": units, "lastclock": clock, "state": "0", "delay": "0", "master_itemid": "40"}
+                    for i, (key, value, value_type, units, clock) in enumerate(raw, 1)
+                    if int(value_type) in params["filter"]["value_type"]]
+        return []
+
+    devices = {"sensor": {"zabbix_host_id": "1", "interfaces": [{"name": "eno1"}, {"name": "eno2"}]}}
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), STAMP)
+    metrics, _ = zabbix_evidence(zabbix_connection("https://zabbix.example", TOKEN, 60), snapshot, devices, now)
+    config = deepcopy(TAP)
+    config["cables"][1].update(remote_device="sensor", remote_interface="eno1")
+    config["cables"].append({**config["cables"][1], "local_interface": "M2", "remote_interface": "eno2"})
+    rows = tap_evidence(parse_taps([config])[0], devices.keys(), {}, endpoints=PhysicalEndpoints(devices), now=now)
+    paths, _ = capture_paths([asdict(row) for row in [*rows, *metrics["sensor"]]], now)
+    evidence = {(r.context.get("output"), r.context.get("key")): r for r in paths}
+    assert evidence["M1", "net.if.get.operstate[eno1]"].context["observation"] == "up"
+    assert evidence["M1", "net.if.status[eno1]"].context["observation"] == "up"
+    assert evidence["M2", "net.if.get.operstate[eno2]"].context["observation"] == "not_present"
+    missing = evidence["M1", "net.if.get.in[eno1]"]
+    assert (missing.freshness, missing.context["value"], missing.context["observation"]) == ("unknown", None, None)
+    assert evidence["M1", "net.if.in[eno1]"].context["observation"] == "no_ingress_in_sample"
+    assert evidence["M1", "corelight.suricata_packets_s"].freshness == "stale"
+    assert evidence["M1", "corelight.publication.suricata.state"].context["observation"] == "on_schedule"
+    assert evidence["M1", "corelight.source.suricata.inspection"].context["observation"] == "incomplete"
+    assert evidence["M1", "corelight.export.last_received[utmstack]"].context["verification_status"] == "receiver_unverified"
+    assert not any(row.relationship_type == "capture_delivery" for row in paths)

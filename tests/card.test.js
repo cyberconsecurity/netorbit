@@ -1511,4 +1511,29 @@ test("Logical connects the intersite VPN and Monitoring separates SPAN provenanc
   assert.ok(logical.nodes.find((node) => node.label === "example-vpn").lines.some((line) => line.includes("Operator observed down")));
   const monitoring = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
   assert.match(monitoring, /Administrator-confirmed SPAN.*lan1.*monitor0.*FortiGate reads supply no SPAN evidence/s);
+  assert.match(monitoring, /Forwarding attachment at lan1 is unverified/);
+  assert.match(monitoring, /Receiving cable and packet delivery from monitor0 are unverified/);
+});
+
+test("Capture details separate missing ingress, application processing and receiver receipt", () => {
+  const tap = "tap:fixture", sensor = "hub:fixture-sensor", unrelated = "hub:other-sensor";
+  const stage = { layer: "monitoring", tap_id: tap, output: "M1" };
+  const states = [atlasState(tap, "Lab TAP", { relationship_evidence: [
+    atlasRow("tap_port", tap, "M1", null, null, { layer: "monitoring", port_role: "monitor_output" }),
+    atlasRow("monitor_copy", tap, "A", tap, "M1", { layer: "monitoring", observed_direction: { from: "A", to: "B" } }),
+    atlasRow("monitor_cabling", tap, "M1", sensor, "eno1", { layer: "monitoring", remote_device_resolution: "resolved" }),
+    atlasRow("capture_telemetry", sensor, "eno1", null, null, { ...stage, stage: "interface_ingress", value: null }, { freshness: "unknown" }),
+    atlasRow("application_ingestion", sensor, null, null, null,
+      { ...stage, verification_status: "receiver_confirmation", value: null }),
+    atlasRow("monitoring_metric", sensor, null, null, null,
+      { ...stage, key: "corelight.zeek_processed_packets", value: 0, units: "packets" }),
+    atlasRow("monitoring_metric", unrelated, null, null, null,
+      { ...stage, key: "corelight.zeek_processed_packets", name: "Unrelated positive processing", value: 110, units: "packets" }),
+  ], topology_collections: { zabbix_items: { status: "failed", reasons: ["request_timeout"] } } }),
+  atlasState(sensor, "Lab Sensor"), atlasState(unrelated, "Other Sensor")];
+  const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(html, /0 of 1 directions seen/);
+  assert.match(html, /RX unverified[\s\S]*No Zeek packets processed in this sample[\s\S]*Current receipt unverified/);
+  assert.match(html, /Collector availability[\s\S]*Zabbix items failed[\s\S]*Collection timed out/);
+  assert.doesNotMatch(html, /No RX in this sample|Receiver receipt reported|Unrelated positive processing|Packet loss/);
 });

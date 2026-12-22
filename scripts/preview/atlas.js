@@ -79,14 +79,14 @@
     const sensor = dev(60, "Packet sensor", "core", "mdi:shield-search", { label: "Packet sensor" });
     capture("M1", host("a"), "enp1s0", "netmon", false); capture("M2", host("a"), "enp2s0", "netmon", true); capture("M4", sensor, "eth0", "corelight", true);
     put("capture_telemetry", "zabbix_items", host("a"), "enp1s0", null, null,
-      { layer: "monitoring", tap_id: TAP, output: "M1", key: "net.if.status[enp1s0]", value: 1, stage: "operational_link", observation: "up" });
+      { layer: "monitoring", tap_id: TAP, output: "M1", key: "net.if.get.operstate[enp1s0]", value: 6, stage: "operational_link", observation: "up" });
     put("capture_telemetry", "zabbix_items", host("a"), "enp1s0", null, null,
       { layer: "monitoring", tap_id: TAP, output: "M1", key: "net.if.in[enp1s0]", value: 24000, units: "bps", stage: "interface_ingress", observation: "observed" });
     const along = (out, a, ai, b, bi, vlan) => put("capture_path", `${PVE}:hosts`, a, ai, b, bi, { layer: "monitoring", tap_id: TAP, output: out, verification_status: "configured_path", vlan_id: vlan == null ? null : vlan });
     along("M1", host("a"), "enp1s0", host("a"), "vmbr8"); along("M1", host("a"), "vmbr8", guest(100), "net2");
     along("M2", host("a"), "enp2s0", host("a"), "vmbr9"); along("M2", host("a"), "vmbr9", guest(100), "net3");
     for (const [from, to, out] of [["1A", "1B", "M1"], ["1B", "1A", "M1"], ["2A", "2B", "M4"]]) put("capture_delivery", "manual_tap", TAP, out, TAP, from, { layer: "monitoring", tap_id: TAP, output: out, observed_direction: { from, to }, verification_status: "observed_at_capture" });
-    put("application_ingestion", "zabbix_items", sensor, "eth0", null, null, { layer: "monitoring", tap_id: TAP, output: "M4", name: "Last event indexed", key: "corelight.export.last_received[utmstack]", verification_status: "receiver_confirmation" });
+    put("application_ingestion", "zabbix_items", sensor, "eth0", null, null, { layer: "monitoring", tap_id: TAP, output: "M4", name: "Last event indexed", key: "corelight.export.last_received[utmstack]", value: Math.floor(Date.now() / 1000) - 40, verification_status: "receiver_confirmation" });
     put("visibility_gap", "manual_tap", TAP, "2B", null, null, { layer: "monitoring", observed_direction: { from: "2B", to: "2A" }, detail: "Verify this copied direction at the capture interface with an authorized packet observation." }, { classification: "unknown" });
 
     // Three hosts: a busy one, one with a bond and VLANs, and one that is stopped.

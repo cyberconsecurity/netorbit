@@ -45,6 +45,21 @@ def test_forwarding_path_respects_tap_port_direction_and_excludes_monitor_copies
     assert trace_path(devices, rows, "Router", "capture")["status"] == "unknown_endpoint"
 
 
+def test_verified_span_destination_cannot_supply_a_forwarding_path():
+    gateway, downstream, sensor = "hub:branch", "hub:branch-switch", "hub:capture"
+    devices = {key: {"name": name, "kind": "hub"}
+               for key, name in [(gateway, "Branch"), (downstream, "Switch"), (sensor, "Capture")]}
+    forwarding = _row("physical_cabling", gateway, downstream, "lan1", "port1")
+    capture = _row("protocol_adjacency", gateway, sensor, "monitor0", "eth0")
+    span = {**_row("span_observation", gateway, gateway, "lan1", "monitor0", layer="monitoring",
+                   direction="both", remote_interface_resolution="resolved"), "source": "manual_span"}
+    assert trace_path(devices, [forwarding, capture], gateway, sensor)["status"] == "candidate"
+    assert trace_path(devices, [forwarding, capture, span], gateway, sensor)["status"] == "unknown_path"
+    assert trace_path(devices, [forwarding, capture, span], gateway, downstream)["status"] == "candidate"
+    assert trace_path(devices, [forwarding, capture, {**span, "freshness": "stale"}],
+                      gateway, sensor)["status"] == "candidate"
+
+
 def test_controller_summary_uses_verified_inline_path_with_separate_port_namespaces():
     firewall, switch, tap = "hub:firewall", "hub:switch", "tap:inline"
     devices = {
