@@ -307,3 +307,15 @@ Focused tests passed 53 cases. Full regression passed 518 Python tests, with 7 s
 The verified production backup retains the earlier Atlas journal for offline review or an isolated restore. The existing configuration import handles settings. A supported live merge of historical entries is unavailable. No production restore or deployment was performed for this release.
 
 The verified ZIP, uncompressed USTAR, checksums and acceptance records are staged under `/tmp/netorbit-phase109.gSfEQL/release/`. The host handoff verifies permanent placement and synchronizes the canonical checkout. Production acceptance of post2 remains open.
+
+## Network Atlas 2026.12.0rc15.post3
+
+Archive source `0c579df3c3e47ca3fc82890f6dd494fba70ebb80` includes Claude's review checkpoint `d9e7efcfd825b4404cfcd6d652a506181fe51410` on published post2 `faa05903802bd25725eeb14650f081564f61aa2a`. The post2 production rollout corrected the WLAN address and eliminated Zabbix event churn from the journal. It rolled back after restart-time evidence turnover displaced earlier topology entries.
+
+Post3 journals source-qualified confirmed observations independently of the display snapshot. Case-only device label differences and presence transitions stay outside the topology journal. Unreported, stale and partial evidence cannot confirm a removal. If an owner's baseline exceeds the storage budget, it is re-established as its sources report, including relationships that reference that owner. The journal still accepts genuine identity changes and complete-source removals. Storage keeps at most 512 changes, a 1 MiB baseline and a 4 MiB payload. Older versions ignore the optional baseline, so the next upgrade can seed it again.
+
+The existing 512-entry replay now covers 107 case and presence differences, a cold discovery render, collector outages, partial pages and oversized baselines. A comparison against post2 reproduced evidence turnover. Claude's checkpoint displaced 107 entries in the identity replay. Post3 retained all 512 and recorded genuine changes. Focused tests passed 75 cases. Full regression passed 524 Python tests, with 7 skips and 3 passing subtests, plus all 80 frontend tests.
+
+Isolated HA 2026.12.3 passed the RC15 → post3 → RC15 → post3 cycle. The candidate retained 11 entity IDs, options, manual placements, the dashboard, certificate trust, monitoring and recorder evidence, and the corrected WLAN address. The live journal retained earlier records and recorded a real rename while ignoring a case-only update.
+
+The verified ZIP, uncompressed TAR and checksums are staged under `/tmp/netorbit-phase110.hN2dEm/release/` with a tested host handoff for the read-only permanent destination and canonical Git metadata. Production remains on its rollback checkpoint.
