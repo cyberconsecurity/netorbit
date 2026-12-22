@@ -331,3 +331,11 @@ RC15-012 through RC15-014 build on production acceptance checkpoint `3552552`. T
 Capture paths recognize the distinct Linux Agent 2 and SNMP operational-state values. Zeek processing and Suricata kernel capture are identified separately. The branch SPAN view reports unverified forwarding attachments, receiving cables and delivery. A verified SPAN destination with a resolved interface is excluded from forwarding traces.
 
 Focused validation passed 128 Python tests, 3 subtests, 81 frontend tests and the 420-pixel Chromium Atlas preview. The saved production evidence verifies configuration and some capture links. Directional delivery, complete branch forwarding and current receiver receipt still require their own observations. The previous manual receiver acceptance remains historical.
+
+## Network Atlas 2026.12.0rc16
+
+Application source `2da069dcbba7dbfbab9b69cb4f466f7af6b90363` follows `34f83f6`. Forwarding candidates exclude verified SPAN destinations in routed and physical traces. Corelight receiver receipt appears once per sensor and receiver, and current measurement and publication indicators require supported, confirmed samples.
+
+Full regression passed 527 Python tests, 3 subtests and 83 frontend tests, with 7 Python skips. The isolated HA 2026.12.3 upgrade, rollback and reinstall retained 16 entity IDs, 49 journal records, 76 confirmed facts, the verified WLAN address, monitoring bindings, options, placements, dashboard and certificate trust. Recorder continuity and all eight dashboards passed, including monitoring expansion and collapse at 420 px. The HA log check found zero NetOrbit problems.
+
+The verified ZIP, uncompressed USTAR, checksums and acceptance records are staged for owner-only permanent placement under `local/releases/2026.12.0rc16/`. The host handoff verifies the files and synchronizes the canonical development branch. Live forwarding coverage, directional TAP delivery and current receiver receipt still require independent observations.
