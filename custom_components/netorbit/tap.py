@@ -288,6 +288,8 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
             c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop",
                                          "corelight.suricata_packets", "corelight.zeek_pkts", "corelight.export.last_received",
                                          "corelight.processes.state", "corelight.system.state", "corelight.boot.state"))
+            or c.get("key", "").startswith("corelight.publication.") and c["key"].endswith(".state")
+            or c.get("key", "").startswith("corelight.source.") and c["key"].endswith(".inspection")
         ):
             telemetry[source].append(row)
     paths = []
@@ -347,14 +349,16 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                 receipt = c["key"].startswith("corelight.export.last_received")
                 processing = c["key"].startswith(("corelight.suricata_packets", "corelight.zeek_pkts"))
                 health = c["key"] in ("corelight.processes.state", "corelight.system.state", "corelight.boot.state")
+                publication = c["key"].startswith("corelight.publication.")
+                inspection = c["key"].startswith("corelight.source.") and c["key"].endswith(".inspection")
                 current = (metric["freshness"] == "current" and metric["classification"] == "confirmed"
-                           and c.get("supported") is not False and (c.get("value") is not None or health and c.get("status_value")))
+                           and c.get("supported") is not False and (c.get("value") is not None or c.get("status_value")))
                 label = c.get("metric") or c["key"].split("[", 1)[0]
                 stage, observation = "interface_counters", None
                 if label == "net.if.status" and type(c.get("value")) in (int, float):
                     stage = "operational_link"
                     observation = {1: "up", 2: "down", 7: "lower_layer_down"}.get(c["value"], "unknown")
-                elif label == "net.if.in":
+                elif label in ("net.if.in", "net.if.get.in"):
                     stage = "guest_ingress" if ":guest:" in endpoint[0] else "interface_ingress"
                     value, units = c["value"], (c.get("units") or "").casefold()
                     # Rate samples are direct. A counter total needs a positive delta
@@ -373,16 +377,24 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                     stage = "application_processing"
                 elif health:
                     stage, observation = "sensor_health", c.get("status_value")
+                elif publication:
+                    stage, observation = "archive_publication", c.get("status_value")
+                elif inspection:
+                    stage, observation = "inspection_completeness", c.get("status_value")
                 if receipt and current:
                     current = -30 <= now.timestamp() - c["value"] <= (c.get("receipt_freshness_limit_s") or 900)
                 paths.append(RelationshipEvidence(
                     endpoint[0], endpoint[1], None, "application_ingestion" if receipt else "capture_telemetry",
                     metric["source"], metric["observed_at"],
                     "current" if current else "stale" if metric["observed_at"] else "unknown", metric["classification"],
-                    None, None, {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
+                    metric.get("remote_device"), None,
+                    {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
                                  "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
                                  "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),
+                                 "measurement_at": c.get("measurement_at"),
                                  "stage": stage, "observation": observation,
-                                 "verification_status": "receiver_confirmation" if receipt else "application_counters" if processing else "counters_only"},
+                                 "verification_status": ("receiver_confirmation" if current else "receiver_unverified") if receipt
+                                 else "application_counters" if processing else "reported_state" if health or publication or inspection
+                                 else "counters_only"},
                 ))
     return paths, False

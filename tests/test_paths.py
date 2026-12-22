@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from homeassistant.core import HomeAssistant
 
+from custom_components.netorbit.const import HUB_MESH
 from custom_components.netorbit.detect import Evidence, classify, gaming_endpoint
 from custom_components.netorbit.identity import reconcile_identities
 from custom_components.netorbit.paths import connectivity, downstream, trace_path
@@ -216,6 +217,23 @@ def test_consumer_console_needs_independent_infrastructure_evidence():
     assert gaming_endpoint(Evidence(hostname="unlabelled", vendor="Nintendo Co., Ltd."))
     assert not gaming_endpoint(Evidence(hostname="Nintendo Switch", vendor="Fortinet"))
     assert classify(Evidence(hostname="Nintendo Switch", vendor="Fortinet")).auto
+
+
+def test_smart_switch_products_and_amplifi_use_product_evidence():
+    assert not classify(Evidence(hostname="switch-4", registry_model="KS200", registry_domain="tplink")).hub_type
+    assert not classify(Evidence(hostname="poe-switch", registry_model="Smart Wi-Fi Light Switch")).hub_type
+    assert classify(Evidence(hostname="switch-4", snmp_bridge=True, registry_model="KS200")).auto
+    assert classify(Evidence(hostname="edge-appliance", registry_model="AFi-R")).hub_type == HUB_MESH
+
+
+def test_hardware_switch_membership_keeps_its_forwarding_namespace():
+    router = "hub:router"
+    devices = {router: {"kind": "hub", "role": "firewall", "interfaces": [{"name": "port1"}, {"name": "lan"}]}}
+    membership = _row("hardware_switch_membership", router, router, "port1", "lan", vdom="tenant", vrf=2)
+    assert trace_path(devices, [membership], f"{router}/port1", f"{router}/lan", vdom="tenant")["status"] == "candidate"
+    assert trace_path(devices, [membership], f"{router}/port1", f"{router}/lan", vdom="root")["status"] == "unknown_path"
+    unscoped = _row("hardware_switch_membership", router, router, "port1", "lan")
+    assert trace_path(devices, [unscoped], f"{router}/port1", f"{router}/lan")["status"] == "unknown_path"
 
 
 def test_interface_names_resolve_with_corroborated_index_and_address():

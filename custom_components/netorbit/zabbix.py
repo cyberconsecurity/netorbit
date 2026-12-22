@@ -30,6 +30,15 @@ MAX_PROBLEMS = 256
 MAX_ITEMS = 2048
 _API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get", "history.get", "event.get", "map.get"})
 _METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "vfs.fs.size", "corelight.")
+_PRIORITY_ITEM_PREFIXES = ("corelight.", "net.if.", "icmpping")
+_RATE_UNITS = {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}
+_INTERFACE_MEASUREMENTS = {
+    "net.if.adminstatus": "administrative_state",
+    "net.if.status": "operational_state",
+    "net.if.get.operstate": "operational_state",
+    "net.if.speed": "link_speed",
+    "net.if.get.speed": "link_speed",
+}
 _INTERFACE_INDEX = re.compile(r"^(?:if[A-Za-z]+\.|ifIndex[=:])([0-9]{1,10})$", re.I)
 _CORELIGHT_STATUS = {
     "corelight.export.probe_state[humio]": {"fresh", "missing_credentials", "authentication_failure", "api_failure",
@@ -58,6 +67,12 @@ _CORELIGHT_STATUS["corelight.export.probe_state[utmstack]"] = _CORELIGHT_STATUS[
 
 _CORELIGHT_LIVE_METRIC = re.compile(r"^corelight\.(peer_loss|zeek|loss|suricata|bridge)_")
 _CORELIGHT_SOURCE_STATE = {0: "unavailable", 1: "fresh", 2: "delayed_publication", 3: "conflicting", 4: "inspection_incomplete"}
+_CORELIGHT_CAPABILITY_PREFIXES = {
+    "archive_publication": "corelight.publication.",
+    "source_inspection": "corelight.source.",
+    "receiver_probe": "corelight.export.probe_state[",
+    "receiver_timestamps": "corelight.export.last_received[",
+}
 
 
 @dataclass(frozen=True)
@@ -359,6 +374,19 @@ def _interface_names(metric: dict) -> tuple[str, ...]:
     return tuple(value.strip() for value in match.groups() if value and value.strip()) if match else ()
 
 
+def _interface_measurement(metric: dict) -> dict:
+    name = metric["metric"]
+    if kind := _INTERFACE_MEASUREMENTS.get(name):
+        return {"measurement_kind": kind}
+    parts = name.removeprefix("net.if.").removeprefix("get.").split(".")
+    if not name.startswith("net.if.") or parts[0] not in ("in", "out"):
+        return {}
+    units = (metric["units"] or "").casefold()
+    kind = ("rate" if units in _RATE_UNITS else "cumulative_counter" if parts[-1] == "total"
+            or units in {"packets", "octets", "bytes"} else "reported_counter")
+    return {"measurement_kind": kind, "direction": "rx" if parts[0] == "in" else "tx"}
+
+
 def _read_rows(raw: Any, limit: int, parser: Callable) -> tuple[list[dict] | None, bool]:
     if not isinstance(raw, list):
         return None, False
@@ -420,15 +448,25 @@ async def collect_zabbix(
                 return _status(old, None, now, [error]), None
             rows, malformed = _read_rows(raw, limit, parser)
             if raw is not None and len(raw) <= limit:
-                return _status(old, rows, now, ["invalid_rows"] if malformed or rows is None else []), None
+                invalid = malformed or rows is None
+                return _status(old, rows, now, ["invalid_rows"] if invalid else [], complete=not invalid), None
             detail_error = error
             id_limit = limit * 8
             index_params = {name: value for name, value in params.items() if not name.startswith("select") and name != "limitSelects"}
-            ids, error = await read(method, {**index_params, "output": [key], "limit": id_limit + 1, "sortfield": key})
+            is_items = scope == "items"
+            ids, error = await read(method, {**index_params, "output": [key, "key_"] if is_items else [key],
+                                             "limit": id_limit + 1, "sortfield": ["key_", key] if is_items else key})
             if ids is None:
                 return _status(old, rows, now, ["detail_limit", error], complete=False), None
-            keys = list(dict.fromkeys(id_ for row in ids[:id_limit]
-                                      if isinstance(row, dict) and (id_ := zabbix_id(row.get(key)))))
+            indexed = {id_: row for row in ids[:id_limit] if isinstance(row, dict) and (id_ := zabbix_id(row.get(key)))}
+            keys = list(indexed)
+            if is_items:
+                def priority(ident):
+                    item_key = indexed[ident].get("key_")
+                    return next((rank for rank, prefix in enumerate(_PRIORITY_ITEM_PREFIXES)
+                                 if isinstance(item_key, str) and item_key.startswith(prefix)), len(_PRIORITY_ITEM_PREFIXES)), int(ident)
+
+                keys.sort(key=priority)
             reasons = {"inventory_id_limit"} if len(ids) > id_limit else set()
             if detail_error:
                 reasons.add("detail_response_too_large_or_timed_out")
@@ -465,7 +503,8 @@ async def collect_zabbix(
                     current.reasons.add("inventory_changed_or_inaccessible")
         current.position += len(page)
         done = current.position >= len(current.keys)
-        rows, malformed = _read_rows(list(current.rows.values()), len(current.keys), parser)
+        collected = [current.rows[ident] for ident in current.keys[:current.position] if ident in current.rows]
+        rows, malformed = _read_rows(collected, len(collected), parser)
         if malformed or rows is None:
             current.reasons.add("invalid_rows")
         if scope == "hosts" and any(len(row.get("interfaces") or []) > 64 for row in current.rows.values()):
@@ -559,6 +598,8 @@ async def collect_zabbix(
                 reasons.append(error)
             elif partial:
                 reasons.append("corelight_status_limit")
+            elif states is None:
+                reasons.append("invalid_corelight_status_rows")
             if hosts.status.status != "success":
                 reasons.append("host_inventory_partial")
             numeric = [row for row in snapshot.data if row["key"] not in _CORELIGHT_STATUS]
@@ -834,16 +875,27 @@ def zabbix_evidence(
         info = collections[source]
         monitored = f"zabbix:host:{hostid}" if hostid else None
         related = f"zabbix:host:{related_host_id}" if related_host_id else monitored
+        missing_measurement = kind == "monitoring_metric" and timestamp is None
+        freshness = ("unknown" if missing_measurement else "stale" if stale or info["status"] == "failed"
+                     else "unknown" if info["status"] == "partial" and timestamp is None else "current")
         rows.setdefault(device, []).append(RelationshipEvidence(
-            device or monitored or "zabbix", interface, None, kind, source, timestamp or info["last_success_at"],
-            "stale" if stale or info["status"] == "failed" else "unknown" if info["status"] == "partial" and timestamp is None else "current", classification, related, None,
+            device or monitored or "zabbix", interface, None, kind, source,
+            timestamp if missing_measurement else timestamp or info["last_success_at"],
+            freshness, classification, related, None,
             {"layer": "monitoring", **context},
         ))
 
     matching = {}
     known_hosts = {host["host_id"] for host in snapshot.hosts.data or ()}
+    corelight_capabilities: dict[str, set[str]] = {}
+    for metric in snapshot.items.data or ():
+        if metric["key"].startswith("corelight."):
+            declared = corelight_capabilities.setdefault(metric["host_id"], set())
+            declared.update(capability for capability, prefix in _CORELIGHT_CAPABILITY_PREFIXES.items()
+                            if metric["key"].startswith(prefix))
     interface_metrics = {metric["host_id"] for metric in snapshot.items.data or ()
-                         if metric["supported"] and metric["metric"] in {"net.if.in", "net.if.out", "net.if.speed"}
+                         if metric["supported"] and metric["metric"] in {"net.if.in", "net.if.out", "net.if.speed",
+                                                                        "net.if.get.in", "net.if.get.out", "net.if.get.speed"}
                          and (metric["if_index"] is not None or metric["interface"])}
     for host in snapshot.hosts.data or ():
         ident = host["host_id"]
@@ -895,6 +947,8 @@ def zabbix_evidence(
             mapping_reason=None if device else "several_devices_match" if candidates else reason,
             reconciliation=disposition, monitored_object_kind=kind,
             device_sites=sorted(devices[device].get("sites", ())) if device else [],
+            **({"corelight_reported_capabilities": sorted(corelight_capabilities[ident])}
+               if ident in corelight_capabilities else {}),
             url=f"{config.url}/zabbix.php?" + urlencode({"action": "problem.view", "hostids[0]": ident}), **host,
         )
         for dependency in host.get("depends_on", ()):
@@ -977,7 +1031,7 @@ def zabbix_evidence(
                 cadence = observed_cadence
         threshold = max(300, config.interval * 3, (cadence or 0) * 2 + config.interval)
         stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > threshold)
-        stream_state = publication_state = inspection_state = None
+        stream_state = publication_state = inspection_state = measurement_at = None
         stream_match = _CORELIGHT_LIVE_METRIC.match(metric["key"])
         stream = stream_match[1] if stream_match else None
         if metric["key"] == "corelight.export_error_at":
@@ -989,6 +1043,7 @@ def zabbix_evidence(
             state = stream_evidence.get((ident, f"corelight.source.{stream}.state"), {})
             publication = stream_evidence.get((ident, f"corelight.publication.{stream}.state"), {})
             inspection = stream_evidence.get((ident, f"corelight.source.{stream}.inspection"), {})
+            event = stream_evidence.get((ident, f"corelight.source.{stream}.event_at"), {})
             if state.get("sample_at", "") >= stamp:
                 stream_state = _CORELIGHT_SOURCE_STATE.get(state.get("value"))
                 stale = stale or stream_state not in (None, "fresh")
@@ -996,6 +1051,12 @@ def zabbix_evidence(
                 publication_state = publication.get("status_value")
             if inspection.get("sample_at", "") >= stamp:
                 inspection_state = inspection.get("status_value")
+            # Only attach event time from the same dependent update or a later
+            # observation that explicitly reports older source data.
+            event_time = event.get("value")
+            if event_time and (event.get("sample_at") == stamp or stream_state not in (None, "fresh")):
+                measurement_at = _timestamp(event_time)
+                stale = stale or event_time < boot_times.get(ident, 0) or event_time > now.timestamp() + 30
         epoch = datetime.fromisoformat(stamp).timestamp() if stamp else None
         preboot = epoch is not None and epoch < boot_times.get(ident, 0)
         future = epoch is not None and epoch > now.timestamp() + 30
@@ -1015,12 +1076,15 @@ def zabbix_evidence(
                        interface_alias=label[1] if len(label) > 1 else None,
                        category="application" if metric["key"].startswith("corelight.") else "operational",
                        source_state=stream_state, publication_state=publication_state, inspection_state=inspection_state,
+                       measurement_at=measurement_at,
                        cadence_basis="observed_history" if observed_cadence else "configuration" if cadence else "unknown",
                        freshness_limit_s=threshold,
                        sample_state="unsupported" if metric["supported"] is False else "not_yet_collected" if not stamp else
                        "pre_reboot" if preboot else "clock_mismatch" if future else
                        (stream_state if stream_state != "fresh" else None) or ("stale" if stale else None)
                        or metric["status_value"] or ("unavailable" if metric["value"] is None else "fresh"))
+        if metric["interface"]:
+            context.update(_interface_measurement(metric))
         if points:
             context["history"] = points
         if (metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale

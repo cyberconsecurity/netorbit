@@ -34,6 +34,7 @@ LOGICAL_READS = {
     "fortigate_interface_config": ("/api/v2/cmdb/system/interface", {
         "format": "name|vdom|alias|type|status|mode|ip|secondary-IP|secondaryip|ipv6|interface|vlanid|member|fortilink|role|vrf|snmp-index",
     }),
+    "fortigate_hardware_switches": ("/api/v2/cmdb/system/virtual-switch", {"format": "name|physical-switch|port"}),
     "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
     "fortigate_policies": ("/api/v2/cmdb/firewall/policy", {"format": "policyid|name|srcintf|dstintf|action|status"}),
     "fortigate_static_routes": ("/api/v2/cmdb/router/static", {
@@ -191,6 +192,7 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
         return None
     scope = vdom or reported_vdom
     out = []
+    membership_count = 0
     for row in rows:
         if not isinstance(row, dict):
             return None
@@ -218,6 +220,15 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 "role": _text(row.get("role")), "vrf": _nonnegative(row.get("vrf")),
                 "addresses": _interface_addresses(row), "if_index": _nonnegative(row.get("snmp-index")) or None,
             }
+        elif source == "fortigate_hardware_switches":
+            members = row.get("port")
+            if not name or not isinstance(members, list) or len(members) > MAX_LOGICAL_ROWS:
+                return None
+            membership_count += len(members)
+            names = _names(members)
+            if len(names) != len(members) or membership_count > MAX_LOGICAL_ROWS:
+                return None
+            item = {"name": name, "members": names, "physical_switch": _text(row.get("physical-switch"))}
         elif source == "fortigate_policies":
             ident = _nonnegative(row.get("policyid"))
             raw_from, raw_to = row.get("srcintf"), row.get("dstintf")

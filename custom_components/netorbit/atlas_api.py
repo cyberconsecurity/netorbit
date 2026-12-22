@@ -82,14 +82,25 @@ class AtlasRead:
             if type(context.get(field)) in (int, float, bool):
                 record[field] = context[field]
         for field in ("measurement_state", "counter_scope", "operational_state", "stage", "observation",
-                      "sample_state", "source_state", "publication_state", "inspection_state", "verification_status"):
+                      "sample_state", "source_state", "publication_state", "inspection_state", "verification_status",
+                      "measurement_at", "measurement_kind", "direction"):
             if context.get(field) is not None:
                 record[field] = context[field]
+        if row.get("relationship_type") == "monitoring_metric" and context.get("units") in {
+            "", "bps", "b/s", "pps", "packets/s", "packets", "octets", "octets/s", "bytes", "bytes/s", "B", "%", "unixtime",
+        }:
+            record["units"] = context["units"]
         if row.get("relationship_type") == "interface_counters":
             record["counters"] = {key: value for key, value in (context.get("counters") or {}).items()
                                   if key.startswith(("rx_", "tx_")) and isinstance(value, str) and value.isdecimal()}
             record["counter_observed_at"] = {key: stamp for key, stamp in (context.get("counter_observed_at") or {}).items()
                                              if key in record["counters"]}
+            record["counter_rates"] = {key: value for key, value in (context.get("counter_rates") or {}).items()
+                                       if key in record["counters"] and type(value) in (int, float)}
+        if row.get("relationship_type") == "monitoring_host" and "corelight_reported_capabilities" in context:
+            record["corelight_reported_capabilities"] = [name for name in context["corelight_reported_capabilities"] if name in {
+                "archive_publication", "source_inspection", "receiver_probe", "receiver_timestamps",
+            }]
         if context.get("exact_value") is not None:
             record["exact_value"] = context["exact_value"]
         return record

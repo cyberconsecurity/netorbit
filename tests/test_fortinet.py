@@ -424,6 +424,13 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
              "ip": "198.51.100.1 255.255.255.0", "private-password": "omit-me",  # example-ok: IPv4 netmask
              "snmp-index": 45, "secondary-IP": "enable", "secondaryip": [{"ip": "203.0.113.1/24"}],
              "ipv6": {"ip6-address": "2001:db8::1/64"}},
+            {"name": "branch-lan", "type": "hard-switch", "vrf": 2},
+        ],
+        ("fortigate_hardware_switches", "lab"): [
+            {"name": "branch-lan", "physical-switch": "fixture-fabric", "port": [{"name": "port2"}, {"name": "port3"}]},
+        ],
+        ("fortigate_hardware_switches", "root"): [
+            {"name": "branch-lan", "physical-switch": "fixture-fabric", "port": [{"name": "port4"}]},
         ],
         ("fortigate_zones", "lab"): [{"name": "Tenant zone", "interface": [{"name": "tenant"}]}],
         ("fortigate_ipv4_routes", "lab"): [
@@ -467,6 +474,12 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert svi["context"]["if_index"] == 45
         assert svi["context"]["addresses"] == ["203.0.113.1/24", "2001:db8::1/64"]
         assert "omit-me" not in str(svi)
+        membership = {row["local_interface"]: row for row in rows if row["relationship_type"] == "hardware_switch_membership"}
+        assert set(membership) == {"port2", "port3", "port4"}
+        assert membership["port2"]["remote_interface"] == "branch-lan"
+        assert membership["port2"]["context"]["vdom"] == "lab"
+        assert membership["port4"]["context"]["collection_vdom"] == "root"
+        assert membership["port4"]["context"]["vdom"] is None
         vpn = next(row for row in rows if row["relationship_type"] == "vpn_tunnel")
         assert vpn["context"]["vdom"] == "lab" and vpn["context"]["operational_state"] == "unknown"
         assert vpn["context"]["configured"] is True and vpn["remote_device"] == "203.0.113.7"
@@ -504,6 +517,7 @@ def test_fortigate_rejects_mismatched_scope_and_truncated_route_tables() -> None
     assert parse_fortigate_logical("fortigate_ipv4_routes", {"vdom": "root", "results": []}, "lab") is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [], "limit_reached": True}, None) is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [{"dst": "broken"}]}, None) is None
+    assert parse_fortigate_logical("fortigate_hardware_switches", [{"name": "lan", "port": [{}]}], "root") is None
 
 
 async def test_managed_switch_inventory_survives_unavailable_monitor(hass: HomeAssistant, fake_net):

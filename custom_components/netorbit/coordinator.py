@@ -90,7 +90,7 @@ from .const import (
     STATUS_STALE,
     STORAGE_VERSION,
 )
-from .detect import NETWORK_VENDORS, Evidence, classify, gaming_endpoint, pretty_vendor
+from .detect import NETWORK_VENDORS, Evidence, classify, gaming_endpoint, pretty_vendor, smart_home_switch
 from .history import AtlasHistory, DEFAULT_RETENTION_DAYS, HISTORY_VERSION, MAX_RETENTION_DAYS
 from .logic import (
     compute_status,
@@ -1364,7 +1364,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 continue
             reg = self._registry.get(mac)
             ev = self._device_evidence(rec, mac, ssdp.get(rec.get("ip") or "", []))
-            if gaming_endpoint(ev):
+            if gaming_endpoint(ev) or smart_home_switch(ev):
                 continue
             verdict = classify(ev)
             if mac in controller_aps:
@@ -1658,7 +1658,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 parent = ROOT_HUB_ID
             own = self._hub_record(hub)
             mac = normalize_mac(hub.get("mac") or own.get("mac") or rec.get("mac"))
-            console = gaming_endpoint(self._device_evidence({**own, "snmp": self._snmp_info(hub)}, mac))
+            product = self._device_evidence({**own, "snmp": self._snmp_info(hub)}, mac)
+            console = gaming_endpoint(product)
             text = manage.stored_text(hub)
             role = text["fields"].get("Topology role", "").strip().casefold().replace(" ", "_")
             if role not in {"router", "firewall", "isp", "switch", "access_point", "endpoint", "remote_site", "remote_gateway"}:
@@ -1675,7 +1676,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             hostname=own.get("hostname"), vendor=own.get("vendor"), label=hub.get("name"),
                         )).auto):
                     role = "endpoint"
-            if console and hub["id"] != ROOT_HUB_ID and not hub.get("forti_serial"):
+            if (console or smart_home_switch(product)) and hub["id"] != ROOT_HUB_ID and not hub.get("forti_serial"):
                 role = "endpoint"
             if role in ("remote_site", "remote_gateway") and not hub.get("parent_locked"):
                 parent = None
@@ -2174,6 +2175,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             scope, "interface_configuration", row["name"], None,
                             classification="confirmed", local_device=None if is_switch else fortigate_key, layer="logical", **row,
                         )
+                    elif source == "fortigate_hardware_switches":
+                        interfaces = self._forti_logical_reads.get(("fortigate_interface_config", vdom))
+                        owners = [info for info in interfaces.data or ()
+                                  if info["name"] == row["name"] and info["interface_type"] == "hard-switch"
+                                  and info["vdom"] == row["vdom"]] if interfaces and interfaces.status.status == "success" else []
+                        for member in row["members"]:
+                            record(
+                                scope, "hardware_switch_membership", member, None, fortigate_key, row["name"],
+                                classification="confirmed", local_device=fortigate_key, layer="logical", configured=True,
+                                physical_switch=row["physical_switch"], collection_vdom=row["vdom"],
+                                vdom=owners[0]["vdom"] if len(owners) == 1 else None,
+                                vrf=owners[0]["vrf"] if len(owners) == 1 else None,
+                            )
                     elif source == "fortigate_policies":
                         record(scope, "policy_relationship", None, None, classification="confirmed",
                                local_device=fortigate_key, layer="logical", policy_evaluation="unverified", **row)

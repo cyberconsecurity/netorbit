@@ -32,6 +32,11 @@ _SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
 _CONSOLE_RE = re.compile(r"\b(?:nintendo|playstation|xbox)\b|\b(?:ps[345]|switch[- ]?(?:oled|lite|2))\b")
 _NINTENDO_MODEL_RE = re.compile(r"\b(?:HAC|HEG|HDH|BEE)-\d{3}\b", re.I)
+_SMART_SWITCH_RE = re.compile(
+    r"\b(?:smart[- ]+(?:wi-fi[- ]+|wifi[- ]+)?(?:light[- ]+|wall[- ]+)?switch|"
+    r"light switch|wall switch|dimmer|smart plug|(?:hs|ks|es)2\d{2}[a-z]?)\b"
+)
+_AMPLIFI_RE = re.compile(r"\bamplifi\b|\bafi-(?:r|p|hd|lr|ins|aln|g)[a-z0-9-]*\b", re.I)
 
 AUTO_SCORE = 3
 SUGGEST_SCORE = 2
@@ -100,6 +105,16 @@ def gaming_endpoint(ev: Evidence) -> bool:
     return bool(_CONSOLE_RE.search(product.casefold()) or _NINTENDO_MODEL_RE.search(ev.registry_model or ""))
 
 
+def smart_home_switch(ev: Evidence) -> bool:
+    """Use product or integration evidence to distinguish electrical switches from network switches."""
+    if ev.snmp_bridge or any("wlanaccesspoint" in item.lower() for item in ev.ssdp_types):
+        return False
+    model = (ev.registry_model or "").casefold()
+    return bool(_SMART_SWITCH_RE.search(model) or ev.registry_domain == "tplink" and (
+        "switch" in model or "plug" in model or _SMART_SWITCH_RE.search((ev.hostname or "").casefold())
+    ))
+
+
 def classify(ev: Evidence) -> Verdict:
     """Score the evidence."""
     score = 0
@@ -107,7 +122,7 @@ def classify(ev: Evidence) -> Verdict:
     kind: str | None = None
     vendor = (ev.vendor or "").lower()
     network_vendor = any(v in vendor for v in NETWORK_VENDORS)
-    if gaming_endpoint(ev):
+    if gaming_endpoint(ev) or smart_home_switch(ev):
         return Verdict(0, None, [])
 
     if ev.snmp_bridge:
@@ -123,6 +138,10 @@ def classify(ev: Evidence) -> Verdict:
         kind = kind or HUB_AP
 
     reg_text = " ".join(x for x in (ev.registry_model, ev.registry_name) if x)
+    if _AMPLIFI_RE.search(ev.registry_model or ""):
+        score += 3
+        kind = kind or HUB_MESH
+        reasons.append("reports an AmpliFi model")
     if ev.registry_domain in NETWORK_DOMAINS and reg_text:
         reg_kind = _kind_from_text(reg_text)
         if reg_kind and (reg_kind != HUB_SWITCH or _SWITCH_MODEL_RE.search(reg_text.lower())

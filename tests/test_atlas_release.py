@@ -88,9 +88,11 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
         ("speed", "ifHighSpeed", "bps", 1_000_000_000), ("status", "ifOperStatus", "", 1),
         ("in.errors", "ifInErrors", "pps", 2), ("out.errors", "ifOutErrors", "pps", 3),
         ("in.discards", "ifInDiscards", "pps", 5), ("out.discards", "ifOutDiscards", "pps", 7),
-        ("type", "ifType", "", 6), ("admin", "ifAdminStatus", "", 1),
-        ("mtu", "ifMtu", "B", 1500), ("in.packets", "ifHCInUcastPkts", "pps", 101),
-        ("out.packets", "ifHCOutUcastPkts", "pps", 103),
+        ("adminstatus", "ifAdminStatus", "", 1),
+        ("in.errors.total", "ifInErrors", "packets", 9_007_199_254_740_995),
+        ("out.errors.total", "ifOutErrors", "packets", 21),
+        ("in.discards.total", "ifInDiscards", "packets", 137),
+        ("out.discards.total", "ifOutDiscards", "packets", 17),
     )
     for hostid, base in enumerate(STATUS["results"], 11):
         original = {row["interface"]: row for row in base["ports"]}
@@ -184,6 +186,21 @@ async def test_fortiswitch_zabbix_publishes_full_port_inventory(hass: HomeAssist
         sample = next(row for row in port_metrics(core) if row["context"]["metric"] == "net.if.in")
         assert sample["context"]["utilization_pct"] == 12
         assert len(sample["context"]["history"]) == 3
+        edge8 = {row["context"]["metric"]: row["context"] for row in port_metrics(states[EDGE])
+                 if row["local_interface"] == "port8"}
+        assert edge8["net.if.in.discards"]["value"] == 5 and edge8["net.if.in.discards"]["direction"] == "rx"
+        assert edge8["net.if.out.discards"]["value"] == 7 and edge8["net.if.out.discards"]["direction"] == "tx"
+        assert edge8["net.if.in.discards"]["measurement_kind"] == "rate"
+        assert edge8["net.if.in.discards.total"]["measurement_kind"] == "cumulative_counter"
+        assert edge8["net.if.in.errors.total"]["exact_value"] == "9007199254740995"
+        assert edge8["net.if.adminstatus"]["measurement_kind"] == "administrative_state"
+        assert edge8["net.if.status"]["measurement_kind"] == "operational_state"
+
+        from custom_components.netorbit.actions import query_atlas
+
+        queried = query_atlas(entry.runtime_data, dataset="performance", limit=100)["items"]
+        assert any(row.get("measurement_kind") == "rate" and row.get("direction") == "rx" for row in queried)
+        assert all("packet_loss" not in row for row in queried)
         isl = [row for a in states.values() for row in a["relationship_evidence"] if row["context"].get("protocol") == "isl"]
         assert {(row["local_interface"], row["remote_interface"]) for row in isl} == {("port23", "port8"), ("port8", "port23")}
 

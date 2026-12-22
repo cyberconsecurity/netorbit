@@ -202,13 +202,16 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
         if kind == "virtual_bridge_membership" and local == remote:
             hop = _hop(row, local, "virtual", details={"configured": True, "member_resolution": context.get("member_resolution")})
             hops.extend((hop, hop.reverse()))
-        elif kind in ("interface_configuration", "virtual_host_interface"):
+        elif kind in ("interface_configuration", "virtual_host_interface", "hardware_switch_membership"):
             parents = [context["parent_interface"]] if context.get("parent_interface") else []
             members = [*(context.get("members") or ()), *(context.get("bridge_ports") or ()), *(context.get("bond_members") or ())]
+            if kind == "hardware_switch_membership" and context.get("vdom") is not None:
+                members = [row["remote_interface"]]
+            detail = {"configured": True, **{key: context[key] for key in ("vdom", "vrf") if context.get(key) is not None}}
             for name in [*parents, *members]:
                 if name != row.get("local_interface") and (local, str(name).casefold()) not in capture:
                     hop = _hop(row, local, "virtual" if kind == "virtual_host_interface" else "logical",
-                               (row.get("local_interface"), name), {"configured": True})
+                               (row.get("local_interface"), name), detail)
                     hops.extend((hop, hop.reverse()))
         elif kind in _LAYERS and remote:
             detail = {k: context[k] for k in ("ssid", "vdom", "vrf", "bridge", "protocol", "if_index", "fdb_id",
@@ -682,7 +685,16 @@ def trace_path(
             if arrival is not None and outgoing is not None and at in routers and hop.relationship != "tap_forwarding":
                 incoming_scopes = interface_scopes.get((at, interface_alias(arrival)))
                 outgoing_scopes = interface_scopes.get((at, interface_alias(outgoing)))
-                if incoming_scopes and outgoing_scopes and not incoming_scopes & outgoing_scopes:
+                previous_scope = (path[-1].detail or {}) if path else {}
+                next_scope = hop.detail or {}
+                if any(previous_scope.get(field) is not None and next_scope.get(field) is not None
+                       and previous_scope[field] != next_scope[field] for field in ("vdom", "vrf")):
+                    continue
+                scoped = (next_scope.get("vdom") or previous_scope.get("vdom"), next_scope.get("vrf"))
+                if incoming_scopes and outgoing_scopes and not any(
+                    all(value is None or owner is None or owner == value for owner, value in zip(scope, scoped, strict=True))
+                    for scope in incoming_scopes & outgoing_scopes
+                ):
                     continue
             state = (hop.destination_device, incoming)
             if state in visited or len(pending) >= MAX_VISITS:

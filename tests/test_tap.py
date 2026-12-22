@@ -241,9 +241,13 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
             member_resolution="resolved"),
         row(sensor, "eth0", host, "mirror-bridge", "virtual_interface", bridge_resolution="resolved", vlan_id=40),
         row(host, "capture-nic", None, None, "monitoring_metric", key="net.if.status[fixture]", value=1, reported_interface="fixture"),
-        row(sensor, "eth0", None, None, "monitoring_metric", key="net.if.in[fixture]", value=8000, units="bps", reported_interface="fixture"),
-        row(sensor, None, None, None, "monitoring_metric", key="corelight.export.last_received[humio]",
+        row(sensor, "eth0", None, None, "monitoring_metric", key="net.if.get.in[fixture]", value=8000, units="bps", reported_interface="fixture"),
+        row(sensor, None, "zabbix:host:1", None, "monitoring_metric", key="corelight.export.last_received[humio]",
             value=int(datetime.fromisoformat(STAMP).timestamp()), units="unixtime"),
+        row(sensor, None, "zabbix:host:1", None, "monitoring_metric", key="corelight.publication.zeek.state",
+            status_value="on_schedule", value=None),
+        row(sensor, None, "zabbix:host:2", None, "monitoring_metric", key="corelight.export.last_received[humio]",
+            value=None, units="unixtime"),
     ]
     paths, limited = capture_paths(rows, datetime.fromisoformat(STAMP))
     assert not limited
@@ -252,9 +256,12 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
     ]
     assert all(path.context["capture_delivery"] == "unverified" for path in paths if path.relationship_type == "capture_path")
     assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_confirmation"
-               for path in paths)
+               and path.remote_device == "zabbix:host:1" for path in paths)
+    assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_unverified"
+               and path.remote_device == "zabbix:host:2" and path.context["value"] is None for path in paths)
     observations = {path.context.get("stage"): path.context.get("observation") for path in paths}
     assert observations["operational_link"] == "up" and observations["guest_ingress"] == "observed"
+    assert observations["archive_publication"] == "on_schedule"
     assert "application_processing" not in observations
     assert capture_paths(rows, datetime.fromisoformat(STAMP), maximum=1)[1]
 

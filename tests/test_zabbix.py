@@ -66,6 +66,33 @@ async def test_zabbix_host_batches_finish_without_losing_later_hosts() -> None:
     assert snapshot.hosts.data[-1]["host_id"] == str(MAX_HOSTS + 1)
 
 
+async def test_item_overflow_prioritizes_interfaces_and_corelight(monkeypatch) -> None:
+    monkeypatch.setattr("custom_components.netorbit.zabbix.MAX_ITEMS", 3)
+    rows = [{"itemid": str(i), "key_": key, "hostid": "1", "value_type": "3", "state": "0"}
+            for i, key in enumerate(("system.cpu.util", "vm.memory.size", "vfs.fs.size[/]",
+                                     "icmpping", "net.if.in[uplink]", "corelight.source.zeek.state"), 1)]
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "1"}]
+        if method != "item.get" or params["filter"]["value_type"] == [1]:
+            return []
+        if ids := params.get("itemids"):
+            return [row for row in rows if row["itemid"] in ids]
+        if params["output"] == ["itemid", "key_"]:
+            assert params["sortfield"] == ["key_", "itemid"]
+            return [{key: row[key] for key in params["output"]} for row in rows]
+        return rows[:params["limit"]]
+
+    first = await collect_zabbix(get, ZabbixSnapshot(), "2026-01-01T00:00:00+00:00")
+    assert [row["item_id"] for row in first.items.data] == ["6", "5", "4"]
+    assert first.items.status.status == "partial" and first.items.status.last_success_at is None
+    assert first.items.status.reasons == ("inventory_sweep_in_progress",)
+    final = await collect_zabbix(get, first, "2026-01-01T00:01:00+00:00")
+    assert final.items.status.status == "success"
+    assert [row["item_id"] for row in final.items.data] == ["6", "5", "4", "1", "2", "3"]
+
+
 async def test_remote_sites_services_and_multiple_manual_objects_share_existing_items() -> None:
     def interface(ident, ip):
         return {"interfaceid": ident, "ip": ip, "useip": "1"}
@@ -174,6 +201,53 @@ async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log(
     metrics = {record.context["key"]: record for record in rows[None] if record.relationship_type == "monitoring_metric"}
     assert metrics["corelight.loss_percent"].freshness == "stale"
     assert metrics["corelight.loss_sample_age_s"].freshness == "current"
+
+
+async def test_corelight_metadata_and_receipt_belong_to_the_reporting_sensor() -> None:
+    now = datetime(2026, 1, 1, 0, 0, 5, tzinfo=UTC)
+    sample = "1767225600"
+    common = {"lastclock": sample, "state": "0", "value_type": "3"}
+    rows = [
+        ("1", "corelight.loss_percent", "0", {"value_type": "0"}),
+        ("1", "corelight.source.loss.state", "1", {}),
+        ("1", "corelight.source.loss.event_at", "1767225590", {}),
+        ("1", "corelight.source.loss.inspection", "incomplete", {"value_type": "1"}),
+        ("1", "corelight.publication.loss.state", "on_schedule", {"value_type": "1"}),
+        ("1", "corelight.export.last_received[utmstack]", sample, {}),
+        ("1", "corelight.export.probe_state[utmstack]", "fresh", {"value_type": "1"}),
+        ("2", "corelight.loss_percent", "0", {"value_type": "0", "lastclock": "0"}),
+        ("2", "corelight.export.last_received[utmstack]", "0", {"lastclock": "0"}),
+    ]
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "1"}, {"hostid": "2"}]
+        if method == "item.get":
+            return [row for i, (host, key, value, extra) in enumerate(rows, 1)
+                    if int((row := {**common, **extra, "itemid": str(i), "hostid": host, "key_": key,
+                                    "lastvalue": value})["value_type"]) in params["filter"]["value_type"]]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), now.isoformat())
+    output, _ = zabbix_evidence(zabbix_connection(URL, TOKEN, 60), snapshot, {
+        "sensor-a": {"zabbix_host_id": "1"}, "sensor-b": {"zabbix_host_id": "2"},
+    }, now)
+    a, b = ({row.context["key"]: row for row in output[host] if row.relationship_type == "monitoring_metric"}
+            for host in ("sensor-a", "sensor-b"))
+    loss = a["corelight.loss_percent"]
+    assert loss.freshness == "current" and loss.context["value"] == 0
+    assert loss.context["measurement_at"] == "2025-12-31T23:59:50+00:00"
+    assert loss.context["publication_state"] == "on_schedule" and loss.context["inspection_state"] == "incomplete"
+    assert a["corelight.export.last_received[utmstack]"].context["receiver_probe_state"] == "fresh"
+    assert b["corelight.loss_percent"].context["value"] is None
+    assert b["corelight.loss_percent"].observed_at is None and b["corelight.loss_percent"].freshness == "unknown"
+    assert b["corelight.loss_percent"].context["sample_state"] == "not_yet_collected"
+    assert b["corelight.loss_percent"].context["inspection_state"] is None
+    assert b["corelight.export.last_received[utmstack]"].context["value"] is None
+    assert output["sensor-a"][0].context["corelight_reported_capabilities"] == [
+        "archive_publication", "receiver_probe", "receiver_timestamps", "source_inspection",
+    ]
+    assert output["sensor-b"][0].context["corelight_reported_capabilities"] == ["receiver_timestamps"]
 
 
 async def test_monitoring_matches_without_changing_presence_and_keeps_failed_problems(hass: HomeAssistant, fake_net) -> None:
