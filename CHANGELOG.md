@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.0rc14
+
+- Preserve existing Home Assistant entity identities while improving device classification, canonical interface aliases, verified site and ISP handoff records, and wired and mesh attachment evidence.
+- Retain manual Garland relationships in configuration backups. Trace paths through verified inline TAPs and keep learned reachability, replication, packet delivery, processing and receiver ingestion distinct.
+- Show scoped Fortinet hardware-switch membership, addresses, FortiLink, routes and configured VPN peers. Leave operational VPN state unknown when the configured reads supply no session evidence.
+- Report both FortiSwitch inventories with directional rates, exact cumulative counters, active discard rates and explicit gaps in Zabbix coverage. Keep unresolved NAT attribution visible in Security.
+- Distinguish Corelight archive publication from collection coverage. Account for files that change during a read, unfinished active gzip, delayed archives and reboot intervals. The collector update uses the existing Zabbix template and item identities.
+
 ## 2026.12.0rc13
 
 - Lay out Physical by infrastructure tier at readable scale. Collapse learned endpoints by attachment, retain port evidence and use verified inline TAP paths in forwarding candidates.
