@@ -220,6 +220,7 @@ def tap_evidence(
         record(
             "monitor_cabling" if is_monitor else "physical_cabling", "monitoring" if is_monitor else "physical", port,
             remote=remote, remote_interface=remote_port, observed_at=cable["observed_at"],
+            stage="verified_cabling" if is_monitor else None,
             node_key=remote if remote in known_nodes else None, tool=cable.get("tool"), **binding,
         )
     for origin, destination in tap.forwarding:
@@ -227,7 +228,8 @@ def tap_evidence(
     for origin, destination, output in tap.copies:
         record(
             "monitor_copy", "monitoring", origin, remote=key, remote_interface=output,
-            observed_direction={"from": origin, "to": destination}, aggregation_configured=output in tap.aggregate_ports,
+            stage="configured_replication", observed_direction={"from": origin, "to": destination},
+            aggregation_configured=output in tap.aggregate_ports,
         )
     rows = classify_conflicts(rows)
     connected = {
@@ -258,7 +260,7 @@ def tap_evidence(
         if freshness == "current":
             observed.add((origin, destination, output))
         record("capture_delivery", "monitoring", output, remote=key, remote_interface=origin,
-               observed_at=stamp, freshness=freshness, verification_status="observed_at_capture",
+               observed_at=stamp, freshness=freshness, stage="directional_delivery", verification_status="observed_at_capture",
                observed_direction={"from": origin, "to": destination}, verification_reference=delivery["reference"])
     for origin, destination, output in tap.copies:
         if output in connected and (origin, destination, output) not in observed:
@@ -284,19 +286,33 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
         elif kind == "monitoring_metric" and (
             (c.get("reported_interface") and row["local_interface"] is not None and c.get("interface_resolution") in (None, "resolved")) or
             c.get("key", "").startswith(("corelight.loss_", "corelight.zeek_drop", "corelight.suricata_drop",
-                                         "corelight.suricata_packets", "corelight.zeek_pkts", "corelight.export.last_received"))
+                                         "corelight.suricata_packets", "corelight.zeek_pkts", "corelight.export.last_received",
+                                         "corelight.processes.state", "corelight.system.state", "corelight.boot.state"))
         ):
             telemetry[source].append(row)
     paths = []
     for cable in evidence:
-        if cable["relationship_type"] != "monitor_cabling" or cable["classification"] != "confirmed":
+        if (cable["relationship_type"] != "monitor_cabling" or cable["classification"] != "confirmed"
+                or cable["freshness"] != "current"):
             continue
         base = cable["context"]
         # A sensor can be identified without an interface inventory. Its own counters still apply.
         if "resolved" not in (base.get("remote_interface_resolution"), base.get("remote_device_resolution")):
             continue
         start = cable["remote_device"], cable["remote_interface"]
+        link = base.get("capture_interface") or {}
+        if link and base.get("capture_link") in ("up", "down", "stale"):
+            if len(paths) >= maximum:
+                return paths, True
+            paths.append(RelationshipEvidence(
+                start[0], start[1], None, "capture_telemetry", link.get("source"), link.get("observed_at"),
+                link.get("freshness", "unknown"), "confirmed", context={
+                    "layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
+                    "stage": "operational_link", "observation": base["capture_link"], "verification_status": "nic_link",
+                },
+            ))
         seen, traversed = {start}, set()
+        host_telemetry_seen = set()
         queue = deque([(start, 0)])
         while queue:
             endpoint, depth = queue.popleft()
@@ -319,40 +335,50 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                 if target not in seen and resolution == "resolved" and row["freshness"] == "current":
                     seen.add(target)
                     queue.append((target, depth + 1))
-            for metric in telemetry[endpoint] + (telemetry[(endpoint[0], None)] if endpoint[1] is not None else []):
+            samples = telemetry[endpoint]
+            if endpoint[0] not in host_telemetry_seen:
+                host_telemetry_seen.add(endpoint[0])
+                if endpoint[1] is not None:
+                    samples = [*samples, *telemetry[(endpoint[0], None)]]
+            for metric in samples:
                 if len(paths) >= maximum:
                     return paths, True
                 c = metric["context"]
                 receipt = c["key"].startswith("corelight.export.last_received")
                 processing = c["key"].startswith(("corelight.suricata_packets", "corelight.zeek_pkts"))
-                current = metric["freshness"] == "current" and metric["classification"] == "confirmed" and c.get("value") is not None
+                health = c["key"] in ("corelight.processes.state", "corelight.system.state", "corelight.boot.state")
+                current = (metric["freshness"] == "current" and metric["classification"] == "confirmed"
+                           and c.get("supported") is not False and (c.get("value") is not None or health and c.get("status_value")))
                 label = c.get("metric") or c["key"].split("[", 1)[0]
                 stage, observation = "interface_counters", None
                 if label == "net.if.status" and type(c.get("value")) in (int, float):
                     stage = "operational_link"
                     observation = {1: "up", 2: "down", 7: "lower_layer_down"}.get(c["value"], "unknown")
-                elif label == "net.if.in" and current:
+                elif label == "net.if.in":
+                    stage = "guest_ingress" if ":guest:" in endpoint[0] else "interface_ingress"
                     value, units = c["value"], (c.get("units") or "").casefold()
                     # Rate samples are direct. A counter total needs a positive delta
                     # between recent samples, with resets left unresolved.
                     history = c.get("history") or ()
-                    if units in {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}:
+                    if current and units in {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}:
                         observation = "observed" if value > 0 else "no_ingress_in_sample"
-                    elif len(history) >= 2:
+                    elif current and len(history) >= 2:
                         (before, old), (after, new) = history[-2:]
                         window = c.get("freshness_limit_s") or 300
                         if 0 < after - before <= window and -30 <= now.timestamp() - after <= window and new > old:
                             observation = "observed"
-                    stage = "guest_ingress" if ":guest:" in endpoint[0] else "interface_ingress"
                 elif receipt:
                     stage = "receiver_ingestion"
                 elif processing:
                     stage = "application_processing"
+                elif health:
+                    stage, observation = "sensor_health", c.get("status_value")
                 if receipt and current:
                     current = -30 <= now.timestamp() - c["value"] <= (c.get("receipt_freshness_limit_s") or 900)
                 paths.append(RelationshipEvidence(
                     endpoint[0], endpoint[1], None, "application_ingestion" if receipt else "capture_telemetry",
-                    metric["source"], metric["observed_at"], "current" if current else "stale", metric["classification"],
+                    metric["source"], metric["observed_at"],
+                    "current" if current else "stale" if metric["observed_at"] else "unknown", metric["classification"],
                     None, None, {"layer": "monitoring", "tap_id": cable["local_device"], "output": cable["local_interface"],
                                  "name": c.get("name"), "key": c["key"], "units": c.get("units"), "value": c.get("value"),
                                  "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),

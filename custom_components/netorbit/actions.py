@@ -5,6 +5,7 @@ Each returns a small dict describing what happened, in words an assistant can re
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any
@@ -14,9 +15,10 @@ from homeassistant.core import HomeAssistant
 
 from . import manage
 from .atlas_api import AtlasRead
-from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, HUB_AP, INTERNET_KEY, ROOT_HUB_ID
+from .const import CONF_DEVICES, CONF_HUBS, CONF_IGNORED, CONF_TAPS, HUB_AP, INTERNET_KEY, ROOT_HUB_ID
 from .logic import extract_addresses, normalize_mac
 from .paths import trace_path
+from .tap import parse_taps
 from .topology import verified_cabling
 from .topology_diagnostics import diagnose_topology
 
@@ -35,7 +37,8 @@ def atlas_inputs(coord: NetOrbitCoordinator) -> tuple[dict[str, dict], list[dict
     identities = {
         key: {
             "name": n.name, "kind": n.kind, "ip": n.ip, "mac": n.mac, "hostname": n.hostname, "fqdn": n.fqdn,
-            "role": n.topology_role, "link": f"hub:{n.link}" if n.link else None, "status": n.status,
+            "role": n.topology_role, "endpoint_type": n.endpoint_type,
+            "link": f"hub:{n.link}" if n.link else None, "status": n.status,
             "interfaces": n.interfaces, "collections": n.topology_collections, "last_seen": n.last_seen, "sleepy": n.sleepy,
         }
         for key, n in nodes.items()
@@ -320,6 +323,7 @@ def export_config(coord: NetOrbitCoordinator) -> dict[str, Any]:
         "devices": {key: {k: v for k, v in cfg.items() if k in keep} for key, cfg in opts[CONF_DEVICES].items()},
         "ignored": list(opts[CONF_IGNORED]),
         "dismissed_hubs": list(opts.get("dismissed_hubs", [])),
+        CONF_TAPS: deepcopy(opts.get(CONF_TAPS, [])),
     }
 
 
@@ -362,6 +366,18 @@ async def import_config(hass, entry, coord, data: dict[str, Any], replace: bool 
     opts = _opts(coord)
     hubs = {h["id"]: h for h in ([] if replace else opts[CONF_HUBS])}
     skipped = 0
+    if CONF_TAPS in data:
+        try:
+            imported = data[CONF_TAPS]
+            parse_taps(imported)
+            known = {} if replace else {tap["id"]: tap for tap in opts[CONF_TAPS]}
+            known.update((tap["id"], tap) for tap in imported)
+            taps = list(known.values())
+            parse_taps(taps)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+        else:
+            opts[CONF_TAPS] = deepcopy(taps)
     for h in data.get("hubs", []):
         if not isinstance(h, dict) or not h.get("id"):
             continue

@@ -27,6 +27,33 @@ def identity(value: str) -> str:
         return parse_mac(value) or value
 
 
+def _names(row: dict) -> set[str]:
+    return {interface_alias(value) for value in (
+        row.get("name"), row.get("alias"), row.get("description"), *(row.get("altnames") or ()),
+    ) if value}
+
+
+def _mac(row: dict) -> str | None:
+    value = parse_mac(row.get("mac"))
+    return value if value and value != "00:00:00:00:00:00" and not int(value[:2], 16) & 1 else None
+
+
+def _interface_conflict(rows: list[dict]) -> bool:
+    return len({_mac(row) for row in rows} - {None}) > 1 or any(
+        len({row[field] for row in rows if row.get(field) is not None}) > 1
+        for field in ("if_index", "physical", "vdom")
+    )
+
+
+def _same_interface(left: dict, right: dict) -> bool:
+    if _interface_conflict([left, right]):
+        return False
+    names = _names(left) & _names(right)
+    index = left.get("if_index") is not None and left.get("if_index") == right.get("if_index")
+    mac = _mac(left) is not None and _mac(left) == _mac(right)
+    return (bool(names) and (index or mac)) or (index and mac)
+
+
 def controller_interface(inventory: list[dict], report: dict) -> dict | None:
     """Match one current, device-scoped port observation to the interface inventory."""
     candidates = []
@@ -40,12 +67,12 @@ def controller_interface(inventory: list[dict], report: dict) -> dict | None:
         controller_port = row.get("controller_port")
         if controller_port is not None and controller_port != report["port"]:
             continue
-        known = {interface_alias(value) for value in (row.get("name"), row.get("alias"), row.get("description"),
-                 *(row.get("altnames") or ())) if value}
-        reported = {interface_alias(value) for value in (report.get("name"), report.get("alias")) if value}
+        if _interface_conflict([row, report]):
+            continue
+        known, reported = _names(row), _names(report)
         if supplied_index is not None and supplied_index == index:
             candidates.append((0, row))
-        elif controller_port is not None:
+        elif controller_port is not None or (_mac(report) is not None and _mac(report) == _mac(row)):
             candidates.append((1, row))
         elif (known & reported or any(
             (match := _LOCAL_SLOT.fullmatch(name)) and int(match[1]) == report["port"]
@@ -97,8 +124,6 @@ class PhysicalEndpoints:
         ref = interface_alias(reference)
         network_names = [row for row in inventory if row.get("name") is not None]
         exact = [row for row in network_names if str(row["name"]).casefold() == str(reference).strip().casefold()]
-        if exact:
-            return self._select(inventory, exact, reference)
         matches = []
         for row in inventory:
             candidates = [row.get("id"), row.get("interface_id"), row.get("name"), row.get("alias"),
@@ -107,6 +132,8 @@ class PhysicalEndpoints:
                 candidates.append(f"if-index:{row['if_index']}")
             for port in row.get("bridge_ports") or ():
                 candidates.extend((str(port), f"bridge-port:{port}"))
+            for port in row.get("legacy_ports") or ():
+                candidates.extend((str(port), f"switch-port:{port}"))
             if row.get("port") is not None:
                 candidates.append(str(row["port"]))
             if row.get("controller_port") is not None:
@@ -128,7 +155,7 @@ class PhysicalEndpoints:
         if normalize := self.entries.get(key, {}).get("normalize_interface"):
             normalized = normalize(str(reference))
             matches.extend(row for row in network_names if row not in matches and normalize(row["name"]) == normalized)
-        return self._select(inventory, matches, reference)
+        return self._select(inventory, exact or matches, reference)
 
     def interface_details(self, key: str, port: str | int | None) -> dict:
         if port is None:
@@ -155,22 +182,30 @@ class PhysicalEndpoints:
 
     @staticmethod
     def _select(inventory, matches, reference):
-        if len(matches) > 1:
-            names = {str(row.get("name")).casefold() for row in matches}
-            indexes = {row["if_index"] for row in matches if row.get("if_index") is not None}
-            types = {row["interface_type"] for row in matches if row.get("interface_type")}
-            if len(names) != 1 or len(indexes) > 1 or len(types) > 1 or matches[0].get("name") is None:
-                return reference, "ambiguous"
-            return matches[0]["name"], "resolved"
         if not matches:
             return reference, "unresolved"
-        row = matches[0]
-        name = row.get("name")
-        if name is not None and sum(
-            other.get("name") is not None and str(other["name"]).casefold() == str(name).casefold()
-            for other in inventory
-        ) == 1:
-            return name, "resolved"
-        if row.get("if_index") is not None:
-            return f"if-index:{row['if_index']}", "resolved"
+        matches = [row for row in matches if row.get("freshness") != "stale"] or matches
+        candidates = [row for row in inventory if row.get("freshness") != "stale"
+                      and row not in matches and any(_same_interface(row, match) for match in matches)]
+        group = [*matches, *candidates]
+        names = {str(row["name"]).casefold() for row in group if row.get("name") is not None}
+        if _interface_conflict(group) or (len(names) > 1 and any(
+            str(left.get("name")).casefold() != str(right.get("name")).casefold()
+            and not _same_interface(left, right) for left in matches for right in group
+            if left.get("name") is not None and right.get("name") is not None
+        )):
+            return reference, "ambiguous"
+        named = [row for row in group if row.get("name") is not None]
+        if named:
+            best = min(named, key=lambda row: (
+                row.get("source") != "snmp_interfaces", row.get("if_index") is None, str(row["name"]).casefold(),
+            ))
+            same_name = [row for row in inventory if row.get("name") is not None
+                         and str(row["name"]).casefold() == str(best["name"]).casefold()
+                         and row.get("freshness") != "stale"]
+            if not _interface_conflict(same_name):
+                return best["name"], "resolved"
+        indexes = {row["if_index"] for row in matches if row.get("if_index") is not None}
+        if len(indexes) == 1:
+            return f"if-index:{next(iter(indexes))}", "resolved"
         return reference, "unresolved"

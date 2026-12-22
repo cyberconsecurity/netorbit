@@ -24,7 +24,7 @@ _OBSERVED_FIELDS = (
     "parent_interface", "members", "bridge_ports", "bond_members", "vlan_aware", "bridge", "gateway",
     "configured", "interface_type", "role", "admin_status", "route_type", "zone", "vdom", "vrf",
     "ssid", "bssid", "host", "status", "previous_host", "aggregation_configured", "observed_direction",
-    "port_role", "tool", "model", "detail",
+    "port_role", "tool", "model", "detail", "operational_state",
 )
 
 
@@ -79,31 +79,36 @@ def _row_id(row: dict) -> str:
         return json.dumps(base, separators=(",", ":"))
     return json.dumps(
         [*base, row.get("local_port"), row.get("remote_device"), row.get("remote_interface"),
-         *(context.get(k) for k in ("fdb_id", "vlan_id", "subnet", "event_id", "item_id", "observed_direction", "record_id"))],
+         *(context.get(k) for k in ("fdb_id", "vlan_id", "subnet", "event_id", "item_id", "observed_direction", "record_id")),
+         *([context.get("vdom"), context.get("vrf"), context.get("route_id")] if kind in ("route", "vpn_tunnel") else [])],
         sort_keys=True, separators=(",", ":"),
     )
 
 
-def _retain_disconnected_counters(evidence: list[dict], stored: list[dict], oldest: datetime) -> None:
+def _retain_switch_counters(evidence: list[dict], stored: list[dict], oldest: datetime) -> None:
     previous = {row["context"].get("interface_id"): row["context"] for row in stored
                 if row.get("relationship_type") == "interface_counters"}
     for row in evidence:
         context = row["context"]
         if (row.get("relationship_type") != "interface_counters" or row.get("source") != "fortiswitch_status"
-                or not context.get("interface_id")
-                or (context.get("switch_connected") is not False and context.get("operational_up") is not False)):
+                or not context.get("interface_id")):
             continue
         prior = previous.get(context["interface_id"], {})
         times = context["counter_observed_at"]
+        previous_times = prior.get("counter_observed_at") or {}
         retained = {key: value for key, value in prior.get("counters", {}).items()
-                    if key not in times and _valid_stamp(prior["counter_observed_at"].get(key), oldest)}
+                    if key not in times and _valid_stamp(previous_times.get(key), oldest)
+                    and isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20}
         if retained:
             row["context"] = {
                 **context, **{key: int(value) for key, value in retained.items()},
                 "counters": {**retained, **context["counters"]},
-                "counter_observed_at": {**{key: prior["counter_observed_at"][key] for key in retained}, **times},
+                "counter_observed_at": {**{key: previous_times[key] for key in retained}, **times},
             }
             row["observed_at"] = row["observed_at"] or max(row["context"]["counter_observed_at"].values())
+            if row["freshness"] != "current":
+                row["freshness"] = "stale"
+                row["context"]["measurement_state"] = "retained"
 
 
 def _related(row: dict) -> dict:
@@ -198,7 +203,7 @@ class AtlasHistory:
                     if source := row.get("source"):
                         staged[source].append(row)
                 if "fortinet" in applicable:
-                    _retain_disconnected_counters(evidence, staged["fortiswitch_status"], oldest)
+                    _retain_switch_counters(evidence, staged["fortiswitch_status"], oldest)
                 ids = {_row_id(row) for row in evidence}
                 fallback_sources = {source: old_shared[source] for source in staged if source in old_shared and _family(source) != "snmp"}
                 for source, old_status in {**fallback_sources, **old_collections}.items():

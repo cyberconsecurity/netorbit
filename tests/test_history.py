@@ -119,3 +119,7 @@ def test_disconnected_fortiswitch_retains_counter_totals_across_restart():
     assert row["context"]["counters"] == {"rx_packets": "18446744073709551614"}
     assert row["context"]["counter_observed_at"] == {"rx_packets": stamp}
     assert row["observed_at"] == stamp and row["freshness"] == "stale"
+    recovered = restored.reconcile(snapshot(True, {}, None), scope, NOW + timedelta(minutes=2), 30, HUB)
+    row = recovered[HUB]["evidence"][0]
+    assert row["context"]["counters"] == {"rx_packets": "18446744073709551614"}
+    assert row["context"]["measurement_state"] == "retained"

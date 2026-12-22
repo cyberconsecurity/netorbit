@@ -32,7 +32,7 @@ MAX_LOGICAL_ROWS = 512
 # contain unrelated settings for dial-up WAN authentication.
 LOGICAL_READS = {
     "fortigate_interface_config": ("/api/v2/cmdb/system/interface", {
-        "format": "name|vdom|alias|type|status|mode|ip|interface|vlanid|member|fortilink|role|vrf",
+        "format": "name|vdom|alias|type|status|mode|ip|secondary-IP|secondaryip|ipv6|interface|vlanid|member|fortilink|role|vrf|snmp-index",
     }),
     "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
     "fortigate_policies": ("/api/v2/cmdb/firewall/policy", {"format": "policyid|name|srcintf|dstintf|action|status"}),
@@ -41,6 +41,9 @@ LOGICAL_READS = {
     }),
     "fortigate_ipv4_routes": ("/api/v2/monitor/router/ipv4", {"count": MAX_LOGICAL_ROWS + 1}),
     "fortigate_ipv6_routes": ("/api/v2/monitor/router/ipv6", {"count": MAX_LOGICAL_ROWS + 1}),
+    "fortigate_ipsec_config": ("/api/v2/cmdb/vpn.ipsec/phase1-interface", {
+        "format": "name|interface|type|ip-version|remote-gw|remote-gw6|remotegw-ddns",
+    }),
     "fortiswitch_port_config": ("/api/v2/cmdb/switch-controller/managed-switch", {"format": "switch-id|ports"}),
 }
 
@@ -55,6 +58,8 @@ class FortiSwitch:
     ip: str | None = None
     os_version: str | None = None
     connected: bool = True
+    vdom: str | None = None
+    switch_id: str | None = None
     parent: str | None = None  # serial of the switch above it; None when it hangs off the FortiGate itself
     uplink: int | None = None  # the port leading towards the FortiGate
     down: dict[int, str] = field(default_factory=dict)  # port -> serial of a switch below it on that port
@@ -142,7 +147,7 @@ def _nonnegative(value: Any) -> int | None:
 
 
 def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str, Any]] | None:
-    serial, ports = _text(row.get("switch-id")), row.get("ports")
+    serial, ports = _text(row.get("switch-id")), row.get("ports", [])
     if not serial or not isinstance(ports, list) or len(ports) > MAX_LOGICAL_ROWS:
         return None
     out = []
@@ -157,7 +162,21 @@ def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str,
             "allowed_vlans_all": port.get("allowed-vlans-all") == "enable",
             "members": _names(port.get("members")), "isl_trunk": _text(port.get("isl-local-trunk-name")),
         })
-    return out
+    return out or [{"serial": serial, "name": None, "collection_vdom": vdom}]
+
+
+def _interface_addresses(row: dict) -> list[str]:
+    secondary = row.get("secondaryip")
+    ipv6 = row.get("ipv6")
+    additional = []
+    if row.get("secondary-IP") == "enable" and isinstance(secondary, list):
+        additional.extend(item.get("ip") for item in secondary[:MAX_LOGICAL_ROWS] if isinstance(item, dict))
+    if isinstance(ipv6, dict):
+        additional.append(ipv6.get("ip6-address"))
+        extra = ipv6.get("ip6-extra-addr")
+        if isinstance(extra, list):
+            additional.extend(item.get("prefix") for item in extra[:MAX_LOGICAL_ROWS] if isinstance(item, dict))
+    return list(dict.fromkeys(address for value in additional if (address := _network(value, interface=True)[0])))
 
 
 def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list[dict[str, Any]] | None:
@@ -197,6 +216,7 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 "vlan_id": vlan if vlan is not None and 1 <= vlan <= 4094 else None,
                 "members": _names(row.get("member")), "fortilink": row.get("fortilink") == "enable",
                 "role": _text(row.get("role")), "vrf": _nonnegative(row.get("vrf")),
+                "addresses": _interface_addresses(row), "if_index": _nonnegative(row.get("snmp-index")) or None,
             }
         elif source == "fortigate_policies":
             ident = _nonnegative(row.get("policyid"))
@@ -212,6 +232,17 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
             if not name:
                 return None
             item = {"name": name, "members": _names(row.get("interface"))}
+        elif source == "fortigate_ipsec_config":
+            if not name:
+                return None
+            gateway_type = _text(row.get("type"))
+            item = {
+                "name": name, "bound_interface": _text(row.get("interface")),
+                "gateway_type": gateway_type, "ip_version": _text(row.get("ip-version")),
+                "peer_gateway": (_address(row.get("remote-gw6")) or _address(row.get("remote-gw")))
+                if gateway_type in (None, "static") else None,
+                "peer_hostname": _text(row.get("remotegw-ddns")) if gateway_type == "ddns" else None,
+            }
         else:
             configured = source == "fortigate_static_routes"
             _, network = _network(row.get("dst") if configured else row.get("ip_mask"))
@@ -267,6 +298,8 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             ip=_address(sw.get("connecting_from")),
             os_version=version or None,
             connected=str(sw.get("status") or "").lower() == "connected",
+            vdom=_text(sw.get("vdom")),
+            switch_id=_text(sw.get("switch-id")),
         )
         for port in _results(sw.get("ports")):
             local = _text(port.get("interface"))
@@ -302,7 +335,7 @@ def parse_fortiswitches(status: Any, devices: Any) -> dict[str, FortiSwitch]:
             fs.ports[n] = {"name": local, "speed": speed, "up": bool(up and fs.connected)}
             if counters:
                 fs.ports[n]["counters"] = counters
-            if port.get("fortilink_port"):
+            if port.get("fortilink_port") or port.get("fgt_peer_port_name") or port.get("fgt_peer_device_name"):
                 fortilink.setdefault(serial, n)
             peer = str(port.get("isl_peer_device_name") or "").strip()
             if peer:

@@ -72,6 +72,42 @@ async def test_tap_config_reaches_sensor_with_separate_forwarding_and_monitor_pa
     assert "example-corelight" not in str(await async_get_config_entry_diagnostics(hass, entry))
 
 
+async def test_manual_isp_cable_and_remote_site_survive_refresh_and_backup(hass: HomeAssistant, fake_net):
+    from custom_components.netorbit.actions import atlas_inputs, export_config, import_config
+    from custom_components.netorbit.history import AtlasHistory
+
+    _network(fake_net)
+    provider = {"id": "example_handoff", "name": "Example handoff", "type": "other", "source": "manual",
+                "fields": {"Topology role": "isp"}}
+    remote = {"id": "branch", "name": "Example branch gateway", "type": "router", "source": "manual",
+              "fields": {"Topology role": "remote gateway", "Site": "Example branch", "Site verified at": STAMP}}
+    cable = {"local_interface": "handoff", "remote_device": "Router", "remote_interface": "wan", "observed_at": STAMP}
+    provider["verified_cabling"] = [cable]
+    entry = _entry("auto", hubs=[provider, remote], garland_taps=[TAP])
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    backup = export_config(coord)
+    assert backup["garland_taps"] == [TAP]
+    gateway = next(hub for hub in backup["hubs"] if hub["id"] == "gateway")
+    gateway["fields"] = {"Site": "Example local", "Site verified at": STAMP,
+                         "VPN peer": "Example branch gateway", "VPN interface": "branch-vpn", "VPN verified at": STAMP}
+    await import_config(hass, entry, coord, backup, replace=True)
+    coord._atlas = AtlasHistory.load(coord._atlas.payload())
+    coord.async_rebuild()
+    devices, evidence = atlas_inputs(coord)
+    assert devices["hub:example_handoff"]["role"] == "isp"
+    assert devices["hub:branch"]["link"] is None
+    verified = next(row for row in evidence if row["source"] == "manual_cabling")
+    assert (verified["local_device"], verified["remote_device"]) == ("hub:example_handoff", "hub:gateway")
+    assert verified["classification"] == "confirmed" and verified["observed_at"] == STAMP
+    vpn = next(row for row in evidence if row["relationship_type"] == "vpn_tunnel")
+    assert vpn["remote_device"] == "hub:branch" and vpn["classification"] == "confirmed"
+    assert vpn["context"]["operational_state"] == "unknown"
+    assert trace_path(devices, evidence, "hub:gateway", "hub:branch")["status"] == "unknown_path"
+    assert sum(row["relationship_type"] == "site_membership" for row in evidence) == 2
+    assert export_config(coord)["garland_taps"] == [TAP]
+
+
 async def test_modular_chassis_identity_and_path_resolution(hass: HomeAssistant, fake_net) -> None:
     raw = rc2_configuration()
     raw["cables"][1]["remote_device"] = "West switch"
@@ -221,3 +257,12 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
     assert observations["operational_link"] == "up" and observations["guest_ingress"] == "observed"
     assert "application_processing" not in observations
     assert capture_paths(rows, datetime.fromisoformat(STAMP), maximum=1)[1]
+
+    rows[4]["freshness"] = "stale"
+    rows.append(row(sensor, None, None, None, "monitoring_metric", key="corelight.processes.state",
+                    status_value="fresh", value=None))
+    paths, _ = capture_paths(rows, datetime.fromisoformat(STAMP))
+    ingress = next(path for path in paths if path.context.get("stage") == "guest_ingress")
+    assert ingress.context["observation"] is None and ingress.freshness == "stale"
+    health = next(path for path in paths if path.context.get("stage") == "sensor_health")
+    assert health.freshness == "current" and health.context["observation"] == "fresh"

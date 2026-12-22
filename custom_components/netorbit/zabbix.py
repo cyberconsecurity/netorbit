@@ -196,6 +196,7 @@ def _host(raw: dict) -> dict[str, Any] | None:
         "host_id": key, "technical_name": _text(raw.get("host")), "name": _text(raw.get("name")),
         "monitoring_enabled": {"0": True, "1": False}.get(str(raw.get("status"))),
         "macs": macs, "interfaces": interfaces, "interfaces_truncated": isinstance(reported, list) and len(reported) > 64,
+        "serials": [value for name in ("serialno_a", "serialno_b") if (value := _text(inventory.get(name)))],
         "object_kind": unique("kind"), "site": unique("site"), "scope": unique("scope"),
         "depends_on": sorted({ident for value in tags.get("netorbit.depends_on", ()) if (ident := zabbix_id(value))}),
     }
@@ -305,6 +306,14 @@ def _cadence(value: Any) -> int | None:
     return int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[match[2]]
 
 
+def _unsigned(value: Any) -> int | None:
+    if type(value) is int or isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value):
+        number = int(value)
+        if 0 <= number < 2**64:
+            return number
+    return None
+
+
 def _metric(raw: dict) -> dict[str, Any] | None:
     host, item = zabbix_id(raw.get("hostid")), zabbix_id(raw.get("itemid"))
     key = _text(raw.get("key_"))
@@ -324,7 +333,10 @@ def _metric(raw: dict) -> dict[str, Any] | None:
     status_value = value if stamp and isinstance(value, str) and value in _CORELIGHT_STATUS.get(key, ()) else None
     if stamp and isinstance(value, (str, int, float)) and len(str(value)) < 48 and str(raw.get("value_type")) in ("0", "3"):
         try:
-            sample = int(value) if str(raw.get("value_type")) == "3" else float(value)
+            if str(raw.get("value_type")) == "3":
+                sample = _unsigned(value)
+            elif type(value) is not bool:
+                sample = float(value)
         except (ValueError, OverflowError):
             pass
         if sample is not None and not math.isfinite(sample):
@@ -470,7 +482,7 @@ async def collect_zabbix(
     host_params = {
         "output": ["hostid", "host", "name", "status"],
         "selectInterfaces": ["interfaceid", "ip", "dns", "useip", "type", "available"],
-        "selectInventory": ["macaddress_a", "macaddress_b"], "limitSelects": 65,
+        "selectInventory": ["macaddress_a", "macaddress_b", "serialno_a", "serialno_b"], "limitSelects": 65,
         "selectTags": ["tag", "value"],
     }
     problem_params = {
@@ -677,8 +689,9 @@ async def collect_history(read, previous, metrics, now):
         points = []
         for row in raw[:24]:
             try:
-                at, value = int(row["clock"]), float(row["value"])
-                if stamp - 3600 <= at <= stamp and math.isfinite(value):
+                at = int(row["clock"])
+                value = _unsigned(row["value"]) if metric["value_type"] == 3 else float(row["value"])
+                if stamp - 3600 <= at <= stamp and value is not None and math.isfinite(value):
                     points.append([at, value])
                 else:
                     reasons.add("invalid_history_value")
@@ -726,10 +739,10 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
     for row in raw[:2000]:
         try:
             at = int(row["clock"])
-            value = int(row["value"]) if item["value_type"] == 3 else float(row["value"])
+            value = _unsigned(row["value"]) if item["value_type"] == 3 else float(row["value"])
         except (KeyError, ValueError, TypeError, OverflowError):
             continue
-        valid = 0 <= value < 2**64 if item["value_type"] == 3 else math.isfinite(value)
+        valid = value is not None and math.isfinite(value)
         if valid and stamp - hours * 3600 <= at <= stamp:
             points.append((at, value))
     points.sort()
@@ -750,6 +763,8 @@ async def item_history(get, item: dict, hours: int, now: datetime) -> dict[str, 
         [group[-1][0], math.fsum(value / len(group) for _at, value in group)]
         for group in (points[start:start + size] for start in range(0, len(points), size))
     ]
+    if item["value_type"] == 3 and any(value >= 2**53 for _, value in points):
+        result["points_exact"] = [[at, str(value)] for at, value in points[-MAX_HISTORY_POINTS:]]
     return {**result, "status": "partial" if len(raw) > 2000 else "success",
             "reason": "history_window_limit" if len(raw) > 2000 else None if points else "no_samples_in_window",
             "samples": len(points), "averaged": size > 1}
@@ -792,6 +807,7 @@ def zabbix_evidence(
     rows: dict[str | None, list[RelationshipEvidence]] = {}
     addresses: dict[str, set[str]] = {}
     macs: dict[str, set[str]] = {}
+    serials: dict[str, set[str]] = {}
     dns_names: dict[str, set[str]] = {}
     explicit: dict[str, set[str]] = {}
     for key, device in devices.items():
@@ -801,6 +817,8 @@ def zabbix_evidence(
         for mac in (device.get("mac"), *device.get("macs", ())):
             if value := normalize_mac(mac):
                 macs.setdefault(value, set()).add(key)
+        if serial := device.get("serial"):
+            serials.setdefault(serial.casefold(), set()).add(key)
         for dns in device.get("dns", ()):
             if isinstance(dns, str) and dns:
                 dns_names.setdefault(dns.casefold().rstrip("."), set()).add(key)
@@ -842,6 +860,7 @@ def zabbix_evidence(
                                      ip_address(i["ip"]).is_loopback for i in host["interfaces"]) and reason == "host_reports_no_address":
             kind = "synthetic_check"
         hardware = {key for mac in host["macs"] for key in macs.get(mac, ())}
+        hardware.update(key for serial in host.get("serials", ()) for key in serials.get(serial.casefold(), ()))
         if kind == "unknown" and host.get("depends_on") and not host["macs"] and ident not in interface_metrics:
             kind = "service"
         if not candidates and kind in _DEVICE_OBJECTS and not outside:
@@ -926,18 +945,26 @@ def zabbix_evidence(
         ident = metric["host_id"]
         device = matching.get(ident)
         interface = basis = None
+        interface_state = "unresolved" if metric["interface"] else None
         if device:
             mapped = (devices[device].get("interface_map") or {}).get((metric["interface"] or "").casefold())
             labels = _interface_names(metric)
-            for reference, method in ((mapped, "manual"),
-                                      (f"if-index:{metric['if_index']}" if metric["if_index"] is not None else None, "if_index"),
-                                      (labels[0] if labels else metric["interface"], "name")):
+            references = [(mapped, "manual")] if mapped else [
+                (f"if-index:{metric['if_index']}" if metric["if_index"] is not None else None, "if_index"),
+                *((label, "name") for label in labels or (metric["interface"],)),
+            ]
+            claims = {}
+            ambiguous = False
+            for reference, method in references:
                 reported, state = inventory.interface(device, reference)
                 if state == "resolved":
-                    interface, basis = reported, method
-                    break
-                if state == "ambiguous":
-                    break
+                    claims.setdefault(reported, method)
+                ambiguous |= state == "ambiguous"
+            if ambiguous or len(claims) > 1:
+                interface_state = "ambiguous"
+            elif claims:
+                interface, basis = next(iter(claims.items()))
+                interface_state = "resolved"
         stamp = metric["sample_at"]
         cadence = metric.get("sampling_interval_s") or intervals.get(metric.get("master_item_id"))
         points = (snapshot.history.data or {}).get(metric["item_id"])
@@ -951,12 +978,17 @@ def zabbix_evidence(
         threshold = max(300, config.interval * 3, (cadence or 0) * 2 + config.interval)
         stale = bool(stamp and (now - datetime.fromisoformat(stamp)).total_seconds() > threshold)
         stream_state = publication_state = inspection_state = None
-        if stamp and not metric["key"].endswith("_sample_age_s") and (
-            stream := _CORELIGHT_LIVE_METRIC.match(metric["key"])
-        ):
-            state = stream_evidence.get((ident, f"corelight.source.{stream[1]}.state"), {})
-            publication = stream_evidence.get((ident, f"corelight.publication.{stream[1]}.state"), {})
-            inspection = stream_evidence.get((ident, f"corelight.source.{stream[1]}.inspection"), {})
+        stream_match = _CORELIGHT_LIVE_METRIC.match(metric["key"])
+        stream = stream_match[1] if stream_match else None
+        if metric["key"] == "corelight.export_error_at":
+            stream = "reporter"
+            if metric["value"] is not None:
+                event_age = now.timestamp() - metric["value"]
+                stale = stale or not -30 <= event_age <= 1800 or metric["value"] < boot_times.get(ident, 0)
+        if stamp and stream and not metric["key"].endswith("_sample_age_s"):
+            state = stream_evidence.get((ident, f"corelight.source.{stream}.state"), {})
+            publication = stream_evidence.get((ident, f"corelight.publication.{stream}.state"), {})
+            inspection = stream_evidence.get((ident, f"corelight.source.{stream}.inspection"), {})
             if state.get("sample_at", "") >= stamp:
                 stream_state = _CORELIGHT_SOURCE_STATE.get(state.get("value"))
                 stale = stale or stream_state not in (None, "fresh")
@@ -978,7 +1010,7 @@ def zabbix_evidence(
             context.update(receipt_freshness_limit_s=receipt_limit, receiver_probe_state=probe_state)
             stale = stale or not -30 <= receipt_age <= receipt_limit or probe_state not in (None, "fresh")
         label = _interface_names(metric)
-        context.update(sampling_interval_s=cadence, interface_resolution=("resolved" if interface else "unresolved") if metric["interface"] else None,
+        context.update(sampling_interval_s=cadence, interface_resolution=interface_state,
                        interface_basis=basis if interface else None, interface_label=label[0] if label else None,
                        interface_alias=label[1] if len(label) > 1 else None,
                        category="application" if metric["key"].startswith("corelight.") else "operational",

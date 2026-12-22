@@ -365,6 +365,7 @@ def unifi_ports(hass: HomeAssistant, now: float) -> dict[str, tuple[list[dict], 
                 rows.append({
                     **fields, "port": index, "name": _unifi_label(port.get("ifname")) or _unifi_label(port.get("name")),
                     "alias": _unifi_label(port.get("name")), "if_index": if_index if type(if_index) is int and if_index > 0 else None,
+                    "port_mac": normalize_mac(port.get("mac")),
                     "up": port.get("up") if type(port.get("up")) is bool else None,
                     "speed_mbps": speed if type(speed) is int and 0 < speed <= 800_000 else None,
                     "poe_enabled": port.get("poe_enable") if type(port.get("poe_enable")) is bool else None,
@@ -390,11 +391,11 @@ def _unifi_device(raw: dict[str, Any], device_type: str | None) -> dict[str, Any
     uplink = raw.get("uplink") if isinstance(raw.get("uplink"), dict) else {}
     last = raw.get("last_uplink") if isinstance(raw.get("last_uplink"), dict) else {}
     uplinks = [row.get("port_idx") for row in _dicts(raw.get("port_table"), 128) if row.get("is_uplink") is True]
-    uplink_port = _integer(uplink.get("port_idx"), 1, 4096)
+    uplink_port = _integer(uplink.get("port_idx"), 0, 4096)
     if uplink_port is None and last.get("uplink_mac") == uplink.get("uplink_mac"):
-        uplink_port = _integer(last.get("port_idx"), 1, 4096)
+        uplink_port = _integer(last.get("port_idx"), 0, 4096)
     if uplink_port is None and len(uplinks) == 1:
-        uplink_port = _integer(uplinks[0], 1, 4096)
+        uplink_port = _integer(uplinks[0], 0, 4096)
     stats = raw.get("system-stats") if isinstance(raw.get("system-stats"), dict) else {}
     settings = {}
     for row in _dicts(raw.get("radio_table"), 8):
@@ -425,7 +426,7 @@ def _unifi_device(raw: dict[str, Any], device_type: str | None) -> dict[str, Any
         "model": _unifi_label(raw.get("model")), "ip": _unifi_label(raw.get("ip")), "device_type": device_type,
         "device_role": {"usw": "switch", "uap": "access_point", "ugw": "router", "uxg": "router", "udm": "router"}.get(device_type),
         "connected": raw.get("state") == 1 if type(raw.get("state")) is int else None,
-        "uplink_remote_port": _integer(uplink.get("uplink_remote_port"), 1, 4096),
+        "uplink_remote_port": _integer(uplink.get("uplink_remote_port"), 0, 4096),
         "uplink_port": uplink_port,
         "uplink_type": _unifi_label(uplink.get("type")), "uplink_speed_mbps": _integer(uplink.get("speed"), 1, 800_000),
         "clients": _integer(raw.get("num_sta"), 0, 100_000), "uptime": _integer(raw.get("uptime"), 0, 2**40),

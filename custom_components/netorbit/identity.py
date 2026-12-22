@@ -310,6 +310,7 @@ class TopologyEndpoints(PhysicalEndpoints):
                 entry = entries.setdefault(key, {"interfaces": []})
                 entry["interfaces"].append({
                     **context, "name": port, "alias": context.get("alias") or context.get("description"),
+                    **({"mac": context.get("port_mac")} if kind == "unifi_port" else {}),
                     "controller_port": context.get("port") if kind == "unifi_port" else None,
                     "altnames": [*(context.get("altnames") or ()), context.get("guest_name")],
                     "freshness": row.get("freshness"),
@@ -346,12 +347,15 @@ class TopologyEndpoints(PhysicalEndpoints):
             device, port = row.get(f"{side}_device"), row.get(f"{side}_interface")
             # History can retain prior names. Bind a historical ifIndex only through its
             # captured interface ID, or leave the reported identifier intact.
+            unresolved_history = False
             if side == "local" and context.get("interface_id"):
                 ref = context["interface_id"]
                 owner = self.redirects.get(device, device)
-                if any(info.get("id") == ref for info in self.inventory(owner)):
+                if any(ref in (info.get("id"), info.get("interface_id")) for info in self.inventory(owner)):
                     port = ref
-            key, name = self.endpoint(device, port)
+                else:
+                    unresolved_history = row.get("freshness") == "stale"
+            key, name = (self.redirects.get(device, device), port) if unresolved_history else self.endpoint(device, port)
             for field, value in (("device", key), ("interface", name)):
                 name_key = f"{side}_{field}"
                 if value != row.get(name_key):

@@ -264,6 +264,44 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(result["quality"]["read_errors"], 1)
         self.assertNotIn("suricata_drops_s", result["metrics"])
 
+    def test_active_gzip_truncation_rotation_and_reboot_do_not_reuse_live_samples(self):
+        path = self.active / "stats.log.gz"
+        path.write_bytes(gzip.compress(self.fixture("stats"))[:-8])
+        flushed = self.collect()
+        self.assertEqual(flushed["sources"]["zeek"]["state"], collect.FRESH)
+        self.assertEqual(flushed["sources"]["zeek"]["inspection"], "incomplete")
+        self.assertEqual(flushed["metrics"]["zeek_drop_packets"], 3)
+        with path.open("rb") as opened:
+            info = os.fstat(opened.fileno())
+            path.write_bytes(b"")
+            self.assertTrue(collect.snapshot_changed(opened, info, 0, info.st_size))
+        self.assertEqual(self.collect()["sources"]["zeek"]["state"], collect.MISSING)
+        self.assertNotIn("loss_percent", self.collect()["metrics"])
+        archived = self.archive / "stats-30-01-01_00.10.00.log.gz"
+        path.write_bytes(gzip.compress(self.fixture("stats")))
+        path.rename(archived)
+        os.utime(archived, (NOW - 30, NOW - 30))
+        path.touch()
+        self.config["archive_interval_s"] = {"zeek": 3600}
+        rotated = collect.collect(self.config, NOW, {"started_at": NOW - 20})
+        self.assertEqual(rotated["publication"]["zeek"]["state"], "awaiting_first")
+        self.assertEqual(rotated["sources"]["zeek"]["boot_epoch"], "previous")
+        self.assertNotIn("zeek_drop_packets", rotated["metrics"])
+        self.assertIn("zeek_drop_packets", rotated["historical"]["zeek"])
+
+    def test_unreadable_archive_does_not_signal_current_publication(self):
+        self.config["archive_interval_s"] = {"reporter": 3600}
+        path = self.archive / "reporter-30-01-01_00.10.00.log.gz"
+        path.write_bytes(gzip.compress(self.fixture("reporter"))[:-8])
+        os.utime(path, (NOW - 10, NOW - 10))
+        result = self.collect()
+        self.assertEqual(result["publication"]["reporter"]["state"], "inspection_incomplete")
+        self.assertEqual(result["reporter"]["state"], collect.INCOMPLETE)
+        self.assertNotIn("export_error_at", result["metrics"])
+        path.write_bytes(gzip.compress(self.fixture("reporter")))
+        os.utime(path, (NOW - 10, NOW - 10))
+        self.assertEqual(self.collect()["publication"]["reporter"]["state"], "on_schedule")
+
     def test_old_flat_event_does_not_create_historical_snapshot(self):
         record = b'{"ts":"2026-10-05T15:00:00Z","acks":500,"gaps":2,"percent_lost":0.4}\n'
         (self.archive / "corelight_overall_capture_loss-26-10-05_15.00.00.log.gz").write_bytes(gzip.compress(record))

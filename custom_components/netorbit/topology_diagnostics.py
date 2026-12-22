@@ -6,7 +6,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from .paths import downstream
+from .identity import TopologyEndpoints
+from .paths import connectivity, downstream
 
 _UNREACHABLE = {"stale", "offline", "gone"}
 _PRIORITY = {"high": 0, "warning": 1, "info": 2}
@@ -26,6 +27,9 @@ def diagnose_topology(
 ) -> dict:
     """Explain recorded conditions without turning possible causes into observations."""
     findings = []
+    endpoints = TopologyEndpoints(devices, evidence)
+    evidence = [endpoints.project(row) for row in evidence]
+    states = connectivity(devices, evidence)
     oldest = now - timedelta(hours=hours)
     recent = [change for change in changes if _recent(change.get("observed_at"), oldest)]
     offline = {
@@ -96,8 +100,10 @@ def diagnose_topology(
         if key in offline:
             add(
                 "device_not_recently_seen", "warning", key, observed_at=device.get("last_seen"),
-                potential_dependents=downstream(devices, key, 50), presence=device.get("status"),
+                potential_dependents=downstream(devices, key, 50, evidence=evidence), presence=device.get("status"),
             )
+        elif states[key] == "reachable_attachment_unresolved" and device.get("link"):
+            add("reachable_attachment_unresolved", "info", key, observed_at=device.get("last_seen"))
         if device.get("kind") == "internet" and device.get("status") == "stale":
             add("upstream_reachability_failed", "warning", key, observed_at=device.get("last_seen"))
         for source, collection in (device.get("collections") or {}).items():

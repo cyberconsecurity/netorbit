@@ -80,6 +80,7 @@ class CollectionReport:
         self.quality = dict.fromkeys(("read_errors", "limits", "invalid_rows", "conflicts"), 0)
         self.details = {}
         self.incomplete = set()
+        self.publication_incomplete = set()
         self.expanded_left = POLL_EXPANDED_LIMIT
         self.compressed_left = POLL_COMPRESSED_LIMIT
         self.timed_out = False
@@ -106,6 +107,8 @@ class CollectionReport:
             self.quality[counter] += 1
         if counter in ("limits", "read_errors"):
             self.incomplete.add(stream)
+            if source in ("daily", "flat"):
+                self.publication_incomplete.add(stream)
 
     def expired(self, source, stream):
         if not self.timed_out and time.monotonic() >= self.deadline:
@@ -173,8 +176,16 @@ def age(now, stamp):
     return max(0, int(now - stamp))
 
 
-def inflate(file, size, limit, stream, location, report):
+def snapshot_changed(file, before, count, requested):
+    current = os.fstat(file.fileno())
+    return count != requested or current.st_size < before.st_size or (
+        current.st_size == before.st_size and current.st_ctime_ns != before.st_ctime_ns
+    )
+
+
+def inflate(file, info, limit, stream, location, report):
     source = location.source
+    size = info.st_size
     if size > limit:
         report.note(source, stream, "compressed_bytes", "limits")
         return None
@@ -185,6 +196,9 @@ def inflate(file, size, limit, stream, location, report):
     # Use the fstat size as a snapshot boundary even when a writer is appending.
     payload = file.read(size)
     report.consume(stream, "compressed", len(payload))
+    if snapshot_changed(file, info, len(payload), size):
+        report.note(source, stream, "file_changed_during_read", "read_errors")
+        return None
     output = bytearray()
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(payload)) as zipped:
@@ -209,6 +223,7 @@ def inflate(file, size, limit, stream, location, report):
         # Rotated archives must have a completed gzip stream.
         if source == "current_gzip":
             report.note(source, stream, "gzip_incomplete")
+            report.incomplete.add(stream)
             return output
         report.note(source, stream, "gzip_incomplete", "read_errors")
     except (gzip.BadGzipFile, zlib.error):
@@ -230,14 +245,12 @@ def read_records(location, stream, report, older_than=None):
             if info.st_size == 0:
                 report.note(source, stream, "empty")
                 return
-            if source in ("daily", "flat"):
-                report.archive_at[stream] = max(info.st_mtime, report.archive_at.get(stream, 0))
             if older_than is not None and info.st_mtime < older_than:
                 report.note(source, stream, "older_archive_metadata_only")
                 return
             if location.compressed:
                 limit = max(archive_limit, REPORTER_TAIL_LIMIT) if stream == "reporter" else archive_limit
-                data = inflate(file, info.st_size, limit, stream, location, report)
+                data = inflate(file, info, limit, stream, location, report)
                 if data is None:
                     return
             else:
@@ -253,6 +266,9 @@ def read_records(location, stream, report, older_than=None):
                 file.seek(start)
                 data = file.read(count)
                 report.consume(stream, "expanded", len(data))
+                if snapshot_changed(file, info, len(data), count):
+                    report.note(source, stream, "file_changed_during_read", "read_errors")
+                    return
                 if start and stream in ("reporter", "suricata"):
                     report.tails.add(location)
                 if start and data and os.pread(file.fileno(), 1, start - 1) != b"\n":
@@ -420,6 +436,8 @@ class Samples:
                 elif stream == "zeek" and not (WORKER.search(peer) or "pkts_link" in row or "pkt_lag" in row):
                     continue
             self.keep(stream, peer, stamp, Observation(row, source, modified))
+        if last is not None and source in ("daily", "flat"):
+            self.report.archive_at[stream] = max(modified, self.report.archive_at.get(stream, 0))
         if location in self.report.tails:
             self.report.note(source, stream, "bounded_tail")
             if not ordered or first is None or first > self.now - FRESHNESS.get(stream, REPORTER_WINDOW):
@@ -618,7 +636,7 @@ def publication_state(stream, report, now, started_at, interval):
     deadline = interval + max(60, interval // 4)
     if observed and now - observed <= deadline and observed >= started_at:
         state = "on_schedule"
-    elif stream in report.incomplete or "all" in report.incomplete or report.timed_out:
+    elif stream in report.publication_incomplete or "all" in report.publication_incomplete or report.timed_out:
         state = "inspection_incomplete"
     elif started_at and now - started_at <= deadline:
         state = "awaiting_first"

@@ -5,10 +5,11 @@ from __future__ import annotations
 import hmac
 from typing import Any
 
-from .paths import downstream, trace_path
+from .identity import TopologyEndpoints
+from .paths import connectivity, downstream, trace_path
 from .topology_diagnostics import diagnose_topology
 
-DATASETS = ("devices", "interfaces", "relationships", "evidence", "freshness", "changes", "dependencies", "paths", "diagnostics")
+DATASETS = ("devices", "interfaces", "relationships", "evidence", "freshness", "changes", "dependencies", "paths", "diagnostics", "performance")
 LAYERS = ("physical", "logical", "virtual", "wireless", "monitoring", "performance", "security")
 CLASSIFICATIONS = ("confirmed", "inferred", "conflicting", "unknown")
 _INTERFACE_KINDS = {"interface_configuration", "virtual_host_interface", "virtual_interface", "tap_port"}
@@ -19,7 +20,10 @@ class AtlasRead:
 
     def __init__(self, devices: dict[str, dict], evidence: list[dict], changes: list[dict], salt: str) -> None:
         self.devices = devices
-        self.evidence = evidence
+        self._reported_evidence = evidence
+        endpoints = TopologyEndpoints(devices, evidence)
+        self.evidence = [endpoints.project(row) for row in evidence]
+        self.connectivity = connectivity(devices, self.evidence)
         self.changes = changes
         self._salt = bytes.fromhex(salt)
         self._interface_records: dict[str, dict] = {}
@@ -36,7 +40,7 @@ class AtlasRead:
                         "speed_mbps": record.get("speed_mbps"), "duplex": record.get("duplex"),
                         "freshness": record.get("freshness"), "observed_at": record.get("observed_at"),
                     }
-        for row in evidence:
+        for row in self.evidence:
             device, interface = row.get("local_device"), row.get("local_interface")
             local, port = self._refs(device, interface)
             self._refs(row.get("remote_device"), row.get("remote_interface"))
@@ -74,9 +78,20 @@ class AtlasRead:
             "vlan_count": len({v for v in [context.get("vlan_id"), *(context.get("vlan_indices") or ())] if type(v) is int}),
         }
         for field in ("severity", "signal_dbm", "rx_rate_kbps", "tx_rate_kbps", "utilization_pct", "value",
-                      "acknowledged", "suppressed", "default_route", "monitoring_enabled"):
+                      "acknowledged", "suppressed", "default_route", "monitoring_enabled", "configured", "switch_connected"):
             if type(context.get(field)) in (int, float, bool):
                 record[field] = context[field]
+        for field in ("measurement_state", "counter_scope", "operational_state", "stage", "observation",
+                      "sample_state", "source_state", "publication_state", "inspection_state", "verification_status"):
+            if context.get(field) is not None:
+                record[field] = context[field]
+        if row.get("relationship_type") == "interface_counters":
+            record["counters"] = {key: value for key, value in (context.get("counters") or {}).items()
+                                  if key.startswith(("rx_", "tx_")) and isinstance(value, str) and value.isdecimal()}
+            record["counter_observed_at"] = {key: stamp for key, stamp in (context.get("counter_observed_at") or {}).items()
+                                             if key in record["counters"]}
+        if context.get("exact_value") is not None:
+            record["exact_value"] = context["exact_value"]
         return record
 
     def _path_input(self, reference: str) -> str:
@@ -84,7 +99,7 @@ class AtlasRead:
         return f"{key}/{interface}" if interface else key
 
     def _paths(self, source: str, destination: str, layer: str | None) -> list[dict]:
-        result = trace_path(self.devices, self.evidence, self._path_input(source), self._path_input(destination),
+        result = trace_path(self.devices, self._reported_evidence, self._path_input(source), self._path_input(destination),
                             layer=layer or "combined")
         paths = []
         for path in result["paths"]:
@@ -103,6 +118,8 @@ class AtlasRead:
             "status": result["status"], "paths": paths,
             "potential_dependents": [self._id("device", key) for key in result.get("potential_dependents", ())],
             "policy_reachability": result.get("policy_reachability", "unknown"),
+            "source_connectivity": result.get("source_connectivity", "unknown"),
+            "destination_connectivity": result.get("destination_connectivity", "unknown"),
         }]
 
     def query(
@@ -129,14 +146,21 @@ class AtlasRead:
                 items.append({
                     "id": reference, "kind": data.get("kind", "observed_endpoint"), "role": data.get("role"),
                     "status": data.get("status"), "upstream": self._id("device", parent) if parent else None,
+                    "endpoint_type": data.get("endpoint_type"), "connectivity": self.connectivity.get(key, "unknown"),
                 })
         elif dataset == "interfaces":
             items = [record for key, record in sorted(self._interface_records.items())
                      if (not device or device in (key, record["device"])) and (not layer or record["layer"] == layer)]
-        elif dataset in ("relationships", "evidence"):
+        elif dataset in ("relationships", "evidence", "performance"):
             items = []
             for row in self.evidence:
                 record = self._relation(row)
+                if dataset == "performance":
+                    context = row.get("context") or {}
+                    if record["layer"] != "performance" and not (row.get("relationship_type") == "monitoring_metric"
+                            and str(context.get("metric", "")).startswith("net.if.")):
+                        continue
+                    record["layer"] = "performance"
                 if record["layer"] == "identity":
                     continue
                 endpoints = (record["device"], record["remote_device"], record["interface"], record["remote_interface"])
@@ -161,7 +185,7 @@ class AtlasRead:
         elif dataset == "dependencies":
             items = [
                 {"device": self._id("device", key), "basis": "layout",
-                 "potential_dependents": [self._id("device", item) for item in downstream(self.devices, key, 50)]}
+                 "potential_dependents": [self._id("device", item) for item in downstream(self.devices, key, 50, evidence=self.evidence)]}
                 for key, data in sorted(self.devices.items()) if (key == selected) or (not selected and data.get("kind") == "hub")
             ]
         elif dataset == "diagnostics":

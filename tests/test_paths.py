@@ -6,9 +6,9 @@ from dataclasses import asdict
 
 from homeassistant.core import HomeAssistant
 
-from custom_components.netorbit.detect import Evidence, classify
+from custom_components.netorbit.detect import Evidence, classify, gaming_endpoint
 from custom_components.netorbit.identity import reconcile_identities
-from custom_components.netorbit.paths import trace_path
+from custom_components.netorbit.paths import connectivity, downstream, trace_path
 from custom_components.netorbit.physical import PhysicalEndpoints, controller_interface
 
 from .test_auto_and_tools import _network
@@ -212,6 +212,63 @@ def test_consumer_console_needs_independent_infrastructure_evidence():
     assert not classify(Evidence(hostname="Nintendo Switch", registry_name="Nintendo Switch", registry_domain="unifi")).auto
     assert classify(Evidence(hostname="Nintendo Switch", snmp_bridge=True)).auto
     assert not classify(Evidence(hostname="Switch", vendor="TP-Link")).auto
+    assert gaming_endpoint(Evidence(hostname="switch-4", registry_model="HAC-001(-01)"))
+    assert gaming_endpoint(Evidence(hostname="unlabelled", vendor="Nintendo Co., Ltd."))
+    assert not gaming_endpoint(Evidence(hostname="Nintendo Switch", vendor="Fortinet"))
+    assert classify(Evidence(hostname="Nintendo Switch", vendor="Fortinet")).auto
+
+
+def test_interface_names_resolve_with_corroborated_index_and_address():
+    mac = "00:00:5e:00:53:44"
+    snmp = {"name": "0/7", "alias": "Uplink", "if_index": 42, "mac": mac, "source": "snmp_interfaces"}
+    controller = {"name": "Port 7", "if_index": 42, "mac": mac}
+    index = PhysicalEndpoints({"switch": {"interfaces": [snmp, controller]}})
+    for reference in ("Port 7", "Uplink", "if-index:42", "0000.5e00.5344"):
+        assert index.interface("switch", reference) == ("0/7", "resolved")
+    index.entries["switch"]["interfaces"].append({"name": "port8", "alias": "Uplink", "if_index": 43, "mac": mac})
+    assert index.interface("switch", "Uplink") == ("Uplink", "ambiguous")
+    assert index.interface("switch", mac) == (mac, "ambiguous")
+    assert index.interface("switch", "if-index:42") == ("0/7", "resolved")
+
+
+def test_mesh_dependencies_and_reachable_unknown_attachments():
+    devices = {
+        "gateway": {"kind": "hub", "role": "gateway", "status": "online"},
+        "wired-ap": {"kind": "hub", "role": "access_point", "status": "online", "link": "gateway"},
+        "mesh-ap": {"kind": "hub", "role": "access_point", "status": "online", "link": "gateway"},
+        "client": {"kind": "device", "status": "online", "link": "gateway"},
+        "ping-only": {"kind": "device", "status": "online", "link": "gateway"},
+        "aged": {"kind": "device", "status": "stale", "link": "gateway"},
+        "disconnected": {"kind": "hub", "status": "recent", "link": "gateway"},
+    }
+    evidence = [
+        _row("controller_uplink", "wired-ap", "gateway", "lan", "port1", layer="physical"),
+        _row("controller_uplink", "mesh-ap", "wired-ap", None, None, layer="wireless"),
+        _row("wireless_association", "client", "mesh-ap", None, None, layer="wireless"),
+        _row("mac_reachability", "gateway", "ping-only", "port1", None),
+        _row("unifi_device", "disconnected", None, None, None, connected=False),
+    ]
+    result = trace_path(devices, evidence, "client", "gateway")
+    assert [hop["layer"] for hop in result["paths"][0]["hops"]] == ["wireless", "wireless", "physical"]
+    assert downstream(devices, "wired-ap", evidence=evidence) == ["mesh-ap", "client"]
+    states = connectivity(devices, evidence)
+    assert states["ping-only"] == "reachable_attachment_unresolved"
+    assert states["aged"] == "not_recently_observed"
+    assert states["disconnected"] == "reported_disconnected"
+
+
+def test_verified_direct_handoff_replaces_unmapped_wan_next_hop_in_path():
+    devices = {"fw": {"role": "firewall", "kind": "hub"}, "handoff": {"role": "isp", "kind": "hub"}}
+    gateway = "192.0.2.254"
+    evidence = [
+        _row("physical_cabling", "fw", "handoff", "wan", "handoff-port"),
+        _row("wan_next_hop", "fw", gateway, "wan", None, gateway=gateway),
+        _row("route", "fw", gateway, "wan", None, subnet="0.0.0.0/0", gateway=gateway, configured=False),
+    ]
+    result = trace_path(devices, evidence, "fw", "203.0.113.100")
+    assert [hop["relationship"] for hop in result["paths"][0]["hops"]] == ["physical_cabling", "external_route"]
+    assert result["paths"][0]["hops"][-1]["source_device"] == "handoff"
+    assert evidence[1]["remote_device"] == gateway
 
 
 def test_case_variant_ap_claims_and_distinct_port_names_have_one_canonical_owner():

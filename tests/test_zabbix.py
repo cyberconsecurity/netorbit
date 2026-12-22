@@ -12,7 +12,9 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
-from custom_components.netorbit.zabbix import MAX_HOSTS, ZabbixSnapshot, collect_zabbix, zabbix_connection, zabbix_evidence, zabbix_get
+from custom_components.netorbit.zabbix import (
+    MAX_HOSTS, ZabbixSnapshot, collect_zabbix, item_history, zabbix_connection, zabbix_evidence, zabbix_get,
+)
 
 from .test_auto_and_tools import SW_MAC, _network
 from .test_integration import _entry, _node_states, _setup
@@ -106,6 +108,42 @@ async def test_remote_sites_services_and_multiple_manual_objects_share_existing_
     dependencies = [row for row in rows[None] if row.relationship_type == "monitoring_dependency"]
     assert {row.context["host_id"] for row in dependencies} == {"3", "6"}
     assert {row.context["dependency_host_id"] for row in dependencies} == {"1"}
+
+
+async def test_switch_serial_and_counter_history_preserve_unsigned_directions():
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    epoch = int(when.timestamp())
+    maximum = (1 << 64) - 1
+    items = [
+        {"itemid": "70", "hostid": "8", "key_": "net.if.in[ifHCInOctets.11]",
+         "name": "Interface port1(Uplink): Bits received", "value_type": "3",
+         "lastclock": str(epoch), "lastvalue": str(maximum), "state": "0"},
+        {"itemid": "71", "hostid": "8", "key_": "net.if.out[ifHCOutOctets.11]",
+         "name": "Interface port2: Bits sent", "value_type": "3",
+         "lastclock": str(epoch), "lastvalue": "37", "state": "0"},
+    ]
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "8", "inventory": {"serialno_a": "fixture-123"}}]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            return items
+        if method == "history.get":
+            value = maximum if params["itemids"] == ["70"] else 37
+            return [{"clock": str(epoch), "value": str(value)}, {"clock": str(epoch - 60), "value": str(value - 1)}]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), when.isoformat())
+    devices = {"hub:managed": {"serial": "FIXTURE-123", "interfaces": [
+        {"name": "port1", "alias": "Uplink", "if_index": 11}, {"name": "port2", "if_index": 12},
+    ]}}
+    rows, _ = zabbix_evidence(zabbix_connection(URL, TOKEN, 60), snapshot, devices, when)
+    rx, tx = [row for row in rows["hub:managed"] if row.relationship_type == "monitoring_metric"]
+    assert rx.local_interface == "port1" and rx.context["exact_value"] == str(maximum)
+    assert rx.context["history"] == [[epoch - 60, maximum - 1], [epoch, maximum]]
+    assert tx.local_interface is None and tx.context["interface_resolution"] == "ambiguous"
+    history = await item_history(get, snapshot.items.data[0], 1, when)
+    assert history["points_exact"] == [[epoch - 60, str(maximum - 1)], [epoch, str(maximum)]]
 
 
 async def test_corelight_maps_numeric_sensor_metrics_without_reading_master_log() -> None:

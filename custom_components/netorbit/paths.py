@@ -18,7 +18,7 @@ from .topology import collection_scope
 MAX_HOPS = 12
 MAX_VISITS = 5000
 MAX_PATHS = 4
-_ROLES = {"gateway", "router", "switch", "firewall", "access_point", "isp"}
+_ROLES = {"gateway", "router", "switch", "firewall", "access_point", "isp", "remote_gateway"}
 _LAYERS = {
     "physical_cabling": "physical", "protocol_adjacency": "physical", "tap_forwarding": "physical",
     "mac_reachability": "logical", "ip_reachability": "logical", "aggregate_membership": "logical",
@@ -173,14 +173,23 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
             occupied[(b, str(bi).casefold())].add(a)
     supporting = inline_adjacencies(rows, inline)
     covered = {id(row) for group in supporting.values() for row in group}
+    inline_peers = {frozenset((origin[0], target[0])) for origin, chains in inline.items()
+                    for target, _tap, _first, _second in chains}
+    direct_peers = {(device, peer) for (device, _port), peers in occupied.items() for peer in peers}
     for row in rows:
         kind, local, remote = row.get("relationship_type"), row.get("local_device"), row.get("remote_device")
         context = row.get("context") or {}
         if not local or id(row) in covered or context.get("layer") == "monitoring":
             continue
-        if (local, str(row.get("local_interface")).casefold()) in capture or (remote, str(row.get("remote_interface")).casefold()) in capture:
+        wireless = context.get("layer") == "wireless" or kind == "wireless_association"
+        if not wireless and kind in ("protocol_adjacency", "controller_uplink") and (
+            frozenset((local, remote)) in inline_peers
+        ) and (local, remote) not in direct_peers and (remote, local) not in direct_peers:
             continue
-        if kind in ("protocol_adjacency", "controller_uplink", "controller_client_port", "mac_reachability", "ip_reachability"):
+        if not wireless and ((local, str(row.get("local_interface")).casefold()) in capture
+                             or (remote, str(row.get("remote_interface")).casefold()) in capture):
+            continue
+        if not wireless and kind in ("protocol_adjacency", "controller_uplink", "controller_client_port", "mac_reachability", "ip_reachability"):
             local_peers = occupied.get((local, str(row.get("local_interface")).casefold()))
             remote_peers = occupied.get((remote, str(row.get("remote_interface")).casefold()))
             if (local_peers and remote not in local_peers) or (remote_peers and local not in remote_peers):
@@ -188,6 +197,8 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
                 if any(peer.startswith("tap:") for peer in (local_peers or set()) | (remote_peers or set())):
                     continue
                 row = {**row, "classification": "conflicting"}
+        if context.get("competes_with_verified_cabling"):
+            continue
         if kind == "virtual_bridge_membership" and local == remote:
             hop = _hop(row, local, "virtual", details={"configured": True, "member_resolution": context.get("member_resolution")})
             hops.extend((hop, hop.reverse()))
@@ -233,15 +244,24 @@ def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
     return hops
 
 
-def _routed_hops(rows: list[dict], address, vdom: str | None, inline: dict) -> list[PathHop]:
+def _routed_hops(rows: list[dict], address, vdom: str | None, inline: dict, providers: set[str]) -> list[PathHop]:
     groups = defaultdict(list)
     wan_links = {}
+    handoffs = defaultdict(set)
     for row in rows:
         kind, c = row.get("relationship_type"), row.get("context") or {}
+        if kind == "physical_cabling" and row.get("freshness") == "current" and row.get("classification") == "confirmed":
+            local, remote = row["local_device"], row.get("remote_device")
+            if remote in providers:
+                handoffs[local, row.get("local_interface")].add(remote)
+            elif local in providers:
+                handoffs[remote, row.get("remote_interface")].add(local)
         if kind == "wan_next_hop" and row.get("freshness") == "current":
             gateway = c.get("gateway") or row.get("remote_device")
             wan_links[row["local_device"], row.get("local_interface"), gateway, c.get("vdom"), c.get("vrf")] = row
         if kind not in ("route", "interface_configuration") or vdom is not None and vdom != c.get("vdom"):
+            continue
+        if c.get("admin_status") in ("disable", "disabled") or c.get("admin_status") == 2:
             continue
         for value in (c.get("subnet"), *(c.get("addresses") or ())):
             try:
@@ -275,10 +295,16 @@ def _routed_hops(rows: list[dict], address, vdom: str | None, inline: dict) -> l
             }
             verified = inline.get((row["local_device"], row.get("local_interface")), ())
             if wan and len(verified) == 1:
-                (provider, port), _tap, _a, _b = next(iter(verified))
+                (provider, _port), _tap, _a, _b = next(iter(verified))
                 hop = replace(_hop(row, destination, "logical", details={
                     **detail, "gateway_attachment": "candidate_on_verified_inline_wan",
                 }), source_device=provider, source_interface=None, relationship="external_route")
+            elif wan and row.get("local_interface") is not None and len(
+                direct := handoffs[row["local_device"], row["local_interface"]]
+            ) == 1:
+                hop = replace(_hop(row, destination, "logical", details={
+                    **detail, "gateway_attachment": "candidate_on_verified_wan",
+                }), source_device=next(iter(direct)), source_interface=None, relationship="external_route")
             elif wan:
                 reported = wan["remote_device"]
                 provider = reported if reported != c.get("gateway") else f"isp:{reported}"
@@ -325,12 +351,23 @@ def _resolve(reference: str, names: dict[str, set[str]], interfaces: dict[str, d
     return None, None, matches
 
 
-def downstream(devices: dict[str, dict], start: str, limit: int = 100) -> list[str]:
-    """Dependents in the existing layout, a candidate impact scope."""
+def downstream(devices: dict[str, dict], start: str, limit: int = 100, *, evidence: list[dict] | None = None) -> list[str]:
+    """Potential dependents from reported uplinks and legacy placement."""
     children = defaultdict(list)
+    observed = defaultdict(set)
+    for row in evidence or ():
+        child, parent = row.get("local_device"), row.get("remote_device")
+        if (child and parent and child != parent and row.get("freshness") == "current"
+                and row.get("classification") in ("confirmed", "inferred")
+                and row.get("relationship_type") in ("wireless_association", "controller_uplink")
+                and not (row.get("context") or {}).get("competes_with_verified_cabling")):
+            observed[child].add(parent)
     for key, node in devices.items():
-        if node.get("link"):
+        if key not in observed and node.get("link"):
             children[node["link"]].append(key)
+    for child, parents in observed.items():
+        for parent in parents:
+            children[parent].append(child)
     pending = deque(sorted(children.get(start, ())))
     visited = {start}
     result = []
@@ -341,6 +378,35 @@ def downstream(devices: dict[str, dict], start: str, limit: int = 100) -> list[s
         visited.add(key)
         result.append(key)
         pending.extend(sorted(children.get(key, ())))
+    return result
+
+
+def connectivity(devices: dict[str, dict], evidence: list[dict]) -> dict[str, str]:
+    """Combine observed presence with current attachment evidence independently."""
+    attached, link_down = set(), set()
+    for row in evidence:
+        if row.get("freshness") != "current" or row.get("classification") not in ("confirmed", "inferred"):
+            continue
+        context = row.get("context") or {}
+        if context.get("layer") == "monitoring" or context.get("competes_with_verified_cabling"):
+            continue
+        local, remote = row.get("local_device"), row.get("remote_device")
+        if remote and row.get("relationship_type") in (
+            "physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_association",
+        ) and context.get("remote_device_resolution") not in ("ambiguous", "unresolved"):
+            attached.update((local, remote))
+        if row.get("relationship_type") == "unifi_device" and context.get("connected") is False:
+            link_down.add(local)
+    result = {}
+    for key, device in devices.items():
+        if device.get("status") == "online":
+            result[key] = "reachable" if key in attached or device.get("role") == "gateway" else "reachable_attachment_unresolved"
+        elif key in link_down and key not in attached:
+            result[key] = "reported_disconnected"
+        elif device.get("status") in ("offline", "stale", "gone"):
+            result[key] = "not_recently_observed"
+        else:
+            result[key] = "attachment_known" if key in attached else "unknown"
     return result
 
 
@@ -421,6 +487,10 @@ def trace_path(
             names[display_ref].add(key)
         if port is not None:
             interfaces[key].setdefault(interface_alias(port), str(port).casefold())
+    for row in evidence:
+        if row.get("relationship_type") == "vpn_tunnel" and row.get("remote_device"):
+            key = row["remote_device"]
+            names[identity(key)].add(key)
     def resolve(reference, allow_address=False):
         if reference in devices or reference in aliases:
             return aliases.get(reference, reference), None, []
@@ -460,14 +530,15 @@ def trace_path(
                     pass
     private_networks = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")))
     source_scope, destination_scope = endpoint_scope(start), endpoint_scope(end)
+    providers = {aliases.get(key, key) for key, node in devices.items() if node.get("role") == "isp"}
     if layer != "physical" and end.startswith("ip:"):
-        hops.extend(hop for hop in _routed_hops(evidence, ip_address(end[3:]), vdom, inline)
+        hops.extend(hop for hop in _routed_hops(evidence, ip_address(end[3:]), vdom, inline, providers)
                     if destination_scope == "external" or hop.relationship == "subnet_attachment"
                     or (hop.detail or {}).get("subnet") not in ("0.0.0.0/0", "::/0"))
     if layer != "physical" and source_scope == "external":
         # The WAN route provides a candidate entry point. It describes egress, and cannot
         # establish the ingress interface or reverse traversal of the observed traffic.
-        for hop in _routed_hops(evidence, ip_address(start[3:]), vdom, inline):
+        for hop in _routed_hops(evidence, ip_address(start[3:]), vdom, inline, providers):
             if hop.relationship in ("wan_next_hop", "external_route"):
                 reverse = hop.reverse()
                 hops.append(replace(reverse, detail={**(reverse.detail or {}), "ingress_unverified": True}))
@@ -620,11 +691,13 @@ def trace_path(
                 continue
             oldest_evidence = max(oldest, -_observed(hop))
             heappush(pending, (score + hop.weight, oldest_evidence, next(sequence), *state, (*path, hop), visited | {state}))
+    states = connectivity(devices, evidence)
     return {
         "status": "candidate" if candidates else "unknown_path", "source": start, "destination": end,
         "paths": candidates, "source_scope": source_scope, "destination_scope": destination_scope,
         "bounded": bool(pending and (visits >= MAX_VISITS or len(candidates) >= MAX_PATHS)),
-        "potential_dependents": downstream(devices, end, 50),
+        "potential_dependents": downstream(devices, end, 50, evidence=evidence),
+        "source_connectivity": states.get(start, "unknown"), "destination_connectivity": states.get(end, "unknown"),
         "dependency_basis": "layout", "policy_reachability": "unverified",
         "unresolved": [] if candidates else ["no_evidence_chain_for_selected_endpoints"],
         "gap": None if candidates else {

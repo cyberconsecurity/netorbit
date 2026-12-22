@@ -421,7 +421,9 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         ("fortigate_interface_config", "lab"): [
             {"name": "uplink", "type": "aggregate", "role": "wan", "fortilink": "enable", "member": [{"name": "port1"}]},
             {"name": "tenant", "interface": "uplink", "type": "vlan", "vlanid": 120,
-             "ip": "198.51.100.1 255.255.255.0", "private-password": "omit-me"},  # example-ok: IPv4 netmask
+             "ip": "198.51.100.1 255.255.255.0", "private-password": "omit-me",  # example-ok: IPv4 netmask
+             "snmp-index": 45, "secondary-IP": "enable", "secondaryip": [{"ip": "203.0.113.1/24"}],
+             "ipv6": {"ip6-address": "2001:db8::1/64"}},
         ],
         ("fortigate_zones", "lab"): [{"name": "Tenant zone", "interface": [{"name": "tenant"}]}],
         ("fortigate_ipv4_routes", "lab"): [
@@ -430,6 +432,10 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         ("fortiswitch_port_config", "root"): [
             {"switch-id": CORE, "ports": [{"port-name": "port7", "type": "trunk", "vlan": "native",
                                           "allowed-vlans": [{"name": "tenant"}]}]},
+        ],
+        ("fortigate_ipsec_config", "lab"): [
+            {"name": "branch-ipsec", "interface": "uplink", "type": "static", "remote-gw": "203.0.113.7",
+             "psksecret": "omit-me"},
         ],
     }
 
@@ -458,11 +464,23 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert wan["classification"] == "inferred" and wan["remote_device"] == "192.0.2.254"
         svi = next(r for r in rows if r["source"] == "fortigate_interface_config:lab" and r["local_interface"] == "tenant")
         assert svi["context"]["parent_interface"] == "uplink" and svi["context"]["subnet"] == "198.51.100.0/24"
+        assert svi["context"]["if_index"] == 45
+        assert svi["context"]["addresses"] == ["203.0.113.1/24", "2001:db8::1/64"]
         assert "omit-me" not in str(svi)
+        vpn = next(row for row in rows if row["relationship_type"] == "vpn_tunnel")
+        assert vpn["context"]["vdom"] == "lab" and vpn["context"]["operational_state"] == "unknown"
+        assert vpn["context"]["configured"] is True and vpn["remote_device"] == "203.0.113.7"
+        assert "omit-me" not in str(vpn)
         core = _node_states(hass)["FortiSwitch 124EF-0001"].attributes
         trunk = next(r for r in core["relationship_evidence"] if r["source"] == "fortiswitch_port_config:root")
         assert trunk["context"]["allowed_vlans"] == ["tenant"]
         assert trunk["context"]["collection_vdom"] == "root" and "vdom" not in trunk["context"]
+        from custom_components.netorbit.actions import query_atlas
+
+        inventory = query_atlas(entry.runtime_data, dataset="performance", limit=100)["items"]
+        switches = [row for row in inventory if row["relationship"] == "performance_inventory"]
+        assert len(switches) == 2 and all(row["measurement_state"] == "unavailable" for row in switches)
+        assert any(row["relationship"] == "interface_counters" and row["counters"] == {} for row in inventory)
         assert "fortigate_vdoms" not in str(await async_get_config_entry_diagnostics(hass, entry))
 
         scoped["fortigate_ipv4_routes", "lab"] = None
@@ -486,6 +504,27 @@ def test_fortigate_rejects_mismatched_scope_and_truncated_route_tables() -> None
     assert parse_fortigate_logical("fortigate_ipv4_routes", {"vdom": "root", "results": []}, "lab") is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [], "limit_reached": True}, None) is None
     assert parse_fortigate_logical("fortigate_static_routes", {"results": [{"dst": "broken"}]}, None) is None
+
+
+async def test_managed_switch_inventory_survives_unavailable_monitor(hass: HomeAssistant, fake_net):
+    from custom_components.netorbit.actions import query_atlas
+
+    _lab(fake_net)
+    payloads = {INTERFACES_PATH: INTERFACES, LLDP_PATH: LLDP, ARP_PATH: ARP, DEVICES_PATH: {"results": []},
+                STATUS_PATH: {"status": "error", "results": []},
+                LOGICAL_READS["fortiswitch_port_config"][0]: {"vdom": "root", "results": [{"switch-id": CORE}]}}
+
+    async def fortinet(_coord, path):
+        return payloads.get(urlsplit(path).path, {"results": []})
+
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN)
+    with patch("custom_components.netorbit.coordinator.NetOrbitCoordinator._fortigate_get", autospec=True, side_effect=fortinet):
+        await _run(hass, entry)
+    hubs = [hub for hub in entry.options["hubs"] if hub.get("forti_serial")]
+    assert [hub["forti_serial"] for hub in hubs] == [CORE]
+    [device] = query_atlas(entry.runtime_data, dataset="performance")["items"]
+    assert device["relationship"] == "performance_inventory"
+    assert device["measurement_state"] == "unavailable"
 
 
 async def test_fortigate_on_another_address_does_not_reclassify_the_gateway(hass: HomeAssistant, fake_net) -> None:

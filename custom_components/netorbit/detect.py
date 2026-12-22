@@ -30,7 +30,8 @@ _AP_RE = re.compile(r"(^|[^a-z])(uap|u6|u7|eap\d*|wap|ap|access[- ]?point|ac-?li
 _SWITCH_RE = re.compile(r"(^|[^a-z])(usw|switch|sw\d*|sg\d+|gs\d+|poe|tl-sg)([^a-z]|$)")
 _SWITCH_MODEL_RE = re.compile(r"(^|[^a-z])(usw|sw\d+|sg\d+|gs\d+|tl-sg|poe)")
 _MESH_RE = re.compile(r"(deco|eero|orbi|satellite|google-?wifi|nest-?wifi|velop|mesh|amplifi|plume|superpod)")
-_CONSOLE_RE = re.compile(r"\b(?:nintendo|playstation|xbox)\b|\b(?:ps[345]|switch[- ]?oled)\b")
+_CONSOLE_RE = re.compile(r"\b(?:nintendo|playstation|xbox)\b|\b(?:ps[345]|switch[- ]?(?:oled|lite|2))\b")
+_NINTENDO_MODEL_RE = re.compile(r"\b(?:HAC|HEG|HDH|BEE)-\d{3}\b", re.I)
 
 AUTO_SCORE = 3
 SUGGEST_SCORE = 2
@@ -47,6 +48,7 @@ class Evidence:
     registry_model: str | None = None  # from another integration's device entry
     registry_name: str | None = None
     registry_domain: str | None = None
+    registry_manufacturer: str | None = None
     snmp_bridge: bool = False  # answers the BRIDGE-MIB (keeps a MAC table)
     snmp_descr: str | None = None
     ssdp_types: list[str] = field(default_factory=list)
@@ -88,6 +90,16 @@ def _kind_from_text(text: str) -> str | None:
     return None
 
 
+def gaming_endpoint(ev: Evidence) -> bool:
+    """Use product evidence and leave independently verified infrastructure intact."""
+    if ev.snmp_bridge or any("wlanaccesspoint" in item.lower() for item in ev.ssdp_types):
+        return False
+    product = " ".join(value for value in (
+        ev.vendor, ev.registry_manufacturer, ev.registry_model, ev.registry_name, ev.snmp_descr,
+    ) if value)
+    return bool(_CONSOLE_RE.search(product.casefold()) or _NINTENDO_MODEL_RE.search(ev.registry_model or ""))
+
+
 def classify(ev: Evidence) -> Verdict:
     """Score the evidence."""
     score = 0
@@ -95,10 +107,7 @@ def classify(ev: Evidence) -> Verdict:
     kind: str | None = None
     vendor = (ev.vendor or "").lower()
     network_vendor = any(v in vendor for v in NETWORK_VENDORS)
-    product = " ".join(value for value in (
-        ev.vendor, ev.registry_model, ev.registry_name, ev.hostname, ev.label,
-    ) if value)
-    if not ev.snmp_bridge and _CONSOLE_RE.search(product.casefold()):
+    if gaming_endpoint(ev):
         return Verdict(0, None, [])
 
     if ev.snmp_bridge:
