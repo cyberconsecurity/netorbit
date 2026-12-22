@@ -155,17 +155,13 @@ def inline_adjacencies(rows: list[dict], inline: dict | None = None) -> dict:
     return supporting
 
 
-def _topology_hops(rows: list[dict], inline: dict) -> list[PathHop]:
+def _topology_hops(rows: list[dict], inline: dict, span_destinations: set[tuple[str, str]]) -> list[PathHop]:
     hops = []
     occupied = defaultdict(set)
     capture = {(row.get("remote_device"), str(row.get("remote_interface")).casefold()) for row in rows
                if row.get("relationship_type") == "monitor_cabling" and row.get("remote_interface") is not None}
+    capture.update(span_destinations)
     for row in rows:
-        if (row.get("relationship_type") == "span_observation" and row.get("source") == "manual_span"
-                and row.get("classification") == "confirmed" and row.get("freshness") == "current"
-                and row.get("remote_interface") is not None
-                and (row.get("context") or {}).get("remote_interface_resolution") == "resolved"):
-            capture.add((row.get("remote_device"), str(row["remote_interface"]).casefold()))
         if row.get("relationship_type") == "capture_path":
             if row.get("local_interface") is not None:
                 capture.add((row.get("local_device"), str(row["local_interface"]).casefold()))
@@ -436,8 +432,20 @@ def trace_path(
     aliases = endpoints.redirects
     inventory = {key: item["interfaces"] for key, item in endpoints.entries.items()}
     evidence = [endpoints.project(collection_scope(row)) for row in evidence]
-    inline = _inline_connections(evidence)
-    hops = _topology_hops(evidence, inline)
+    span_destinations = {
+        (row["remote_device"], str(row["remote_interface"]).casefold()) for row in evidence
+        if row.get("relationship_type") == "span_observation" and row.get("source") == "manual_span"
+        and row.get("classification") == "confirmed" and row.get("freshness") == "current"
+        and row.get("remote_device") and row.get("remote_interface") is not None
+        and (row.get("context") or {}).get("remote_interface_resolution") == "resolved"
+    }
+    # Exclude the canonical monitor socket before building physical and routed candidates.
+    forwarding = [row for row in evidence if all(
+        (row.get(f"{side}_device"), str(row.get(f"{side}_interface")).casefold()) not in span_destinations
+        for side in ("local", "remote")
+    )] if span_destinations else evidence
+    inline = _inline_connections(forwarding)
+    hops = _topology_hops(forwarding, inline, span_destinations)
     names = defaultdict(set)
     interfaces = defaultdict(dict)
     transit = {aliases.get(key, key) for key, node in devices.items()
@@ -538,7 +546,7 @@ def trace_path(
         return "unresolved_internal" if local or address.is_link_local or any(address in net for net in private_networks) else "external"
 
     local_subnets = set()
-    for row in evidence:
+    for row in forwarding:
         if row.get("relationship_type") == "interface_configuration" and row.get("freshness") == "current":
             context = row.get("context") or {}
             if context.get("role") == "wan" or vdom is not None and context.get("vdom") not in (None, vdom):
@@ -552,13 +560,13 @@ def trace_path(
     source_scope, destination_scope = endpoint_scope(start), endpoint_scope(end)
     providers = {aliases.get(key, key) for key, node in devices.items() if node.get("role") == "isp"}
     if layer != "physical" and end.startswith("ip:"):
-        hops.extend(hop for hop in _routed_hops(evidence, ip_address(end[3:]), vdom, inline, providers)
+        hops.extend(hop for hop in _routed_hops(forwarding, ip_address(end[3:]), vdom, inline, providers)
                     if destination_scope == "external" or hop.relationship == "subnet_attachment"
                     or (hop.detail or {}).get("subnet") not in ("0.0.0.0/0", "::/0"))
     if layer != "physical" and source_scope == "external":
         # The WAN route provides a candidate entry point. It describes egress, and cannot
         # establish the ingress interface or reverse traversal of the observed traffic.
-        for hop in _routed_hops(evidence, ip_address(start[3:]), vdom, inline, providers):
+        for hop in _routed_hops(forwarding, ip_address(start[3:]), vdom, inline, providers):
             if hop.relationship in ("wan_next_hop", "external_route"):
                 reverse = hop.reverse()
                 hops.append(replace(reverse, detail={**(reverse.detail or {}), "ingress_unverified": True}))

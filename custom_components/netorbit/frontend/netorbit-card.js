@@ -2,7 +2,7 @@
  * Draws a live radial map from the NetOrbit integration's sensors.
  * https://github.com/the-scott-davis/netorbit  (MIT)
  */
-const NETORBIT_VERSION = "2026.12.0rc15.post3";
+const NETORBIT_VERSION = "2026.12.0rc16";
 
 const NO_STATUS = {
   online: { color: "#34d399", label: "Online" },
@@ -1128,6 +1128,7 @@ function netorbitAtlasRows(entities, view, filters = {}, friendlyName = () => nu
   }
   function includes(row) {
     const c = row.context || {}, layer = c.layer || "physical", kind = row.relationship_type;
+    if (kind === "application_ingestion") return false; // Receipts are shown once in the sensor panel.
     if (view === "overview") return query.length > 0;
     const issue = ["monitoring_problem", "monitoring_event"].includes(kind);
     if (category && category !== c.category) return false;
@@ -1913,14 +1914,14 @@ function noCaptureStates(index) {
   for (const row of index.rows) {
     const c = row.context || {};
     if (row.relationship_type === "tap_port" && c.port_role === "monitor_output") {
-      outputs.set(JSON.stringify([row.local_device, row.local_interface]), { tap: row.local_device, output: row.local_interface, port: row, copies: [], cables: [], deliveries: [], receipts: [], counters: [], paths: [] });
+      outputs.set(JSON.stringify([row.local_device, row.local_interface]), { tap: row.local_device, output: row.local_interface, port: row, copies: [], cables: [], deliveries: [], counters: [], paths: [] });
     } else if (row.relationship_type === "monitoring_metric" && c.key === "corelight.zeek_processed_packets") {
       noMap(zeek, index.canon(row.local_device), () => []).push(row);
     }
   }
   const at = (tap, output) => outputs.get(JSON.stringify([tap, output]));
   const fields = { monitor_copy: "copies", monitor_cabling: "cables", capture_delivery: "deliveries",
-    application_ingestion: "receipts", capture_telemetry: "counters", capture_path: "paths" };
+    capture_telemetry: "counters", capture_path: "paths" };
   for (const row of index.rows) {
     const c = row.context || {}, kind = row.relationship_type;
     const record = kind === "monitor_copy" ? at(row.local_device, row.remote_interface) : ["monitor_cabling", "capture_delivery"].includes(kind) ? at(row.local_device, row.local_interface)
@@ -3097,7 +3098,7 @@ function noCapturePanel(index, collections) {
   const describe = (row, observation, at) => {
     const c = row.context;
     return noEsc([index.label(row.local_device), row.local_interface, c.name || c.key,
-      observation, row.relationship_type !== "application_ingestion" && noMeasure(c.value, c.units),
+      observation, noMeasure(c.value, c.units),
       at && `Event ${noEvidenceTime(at)}`,
       ...sourceTime(row), noSampleState(c.sample_state)].filter(Boolean).join(" · "));
   };
@@ -3125,7 +3126,7 @@ function noCapturePanel(index, collections) {
   }).join("") : "<p>Administrator-confirmed SPAN details are unavailable.</p>") +
     "<p>The configured FortiGate reads supply no SPAN evidence.</p>");
   const outputs = records.map((record) => {
-    const { copies, cables, deliveries, receipts, counters, processing } = record;
+    const { copies, cables, deliveries, counters, processing } = record;
     const flows = [...new Set(copies.map(direction))];
     const hasCable = cables.some(observed);
     const newest = (rows) => rows.slice().sort((a, b) => (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0))[0];
@@ -3133,15 +3134,12 @@ function noCapturePanel(index, collections) {
     const currentDirections = hasCable ? latestDirections.filter(observed).length : 0;
     const processingStages = counters.filter((row) => row.context.stage === "application_processing");
     const ingress = counters.filter((row) => ["interface_ingress", "guest_ingress"].includes(row.context.stage));
-    const hasReceipt = (row) => observed(row) && row.context.verification_status === "receiver_confirmation" && !!noEpochTime(row.context.value);
-    const confirmedReceipt = receipts.some(hasReceipt);
     const stage = (type) => counters.filter((row) => row.context.stage === type).map((row) =>
       describe(row, noSentence(row.context.observation), row.context.measurement_at));
     const outputState = !flows.length ? cables.length ? "Cabled, no copy configured" : record.outputLink === "up" ? "Link up, configuration unknown" : "Unused output"
       : !hasCable ? cables.length ? "Copy configured, cabling unresolved" : "Copy configured, no cable" : `${currentDirections} of ${flows.length} directions seen`;
     return `<details class="atlas-evidence-group" data-keep="${noEsc(JSON.stringify(["capture", record.tap, record.output]))}">
-      <summary><b>${noEsc(`${index.label(record.tap)} · ${record.output}`)}</b> ${noState(hasCable && currentDirections > 0 && currentDirections === flows.length ? "good" : "off", outputState)}
-      ${confirmedReceipt ? noState("good", "Receiver receipt reported") : ""}</summary>
+      <summary><b>${noEsc(`${index.label(record.tap)} · ${record.output}`)}</b> ${noState(hasCable && currentDirections > 0 && currentDirections === flows.length ? "good" : "off", outputState)}</summary>
       <dl>
       ${details("Configured replication", copies.length ? copies.map((row) => noEsc([direction(row), ...sourceTime(row), row.context.reference].filter(Boolean).join(" · "))) : [noMissing("No copy configured")])}
       ${details("Cable verification", cables.length ? cables.map((row) => noEsc([...index.endpoint(row, "remote").map((item, i) => i ? item : index.label(item)),
@@ -3166,10 +3164,6 @@ function noCapturePanel(index, collections) {
         .concat(processingStages.map((row) => describe(row, String(row.context.key).startsWith("corelight.suricata_packets") ? "Suricata kernel capture sample" : "Application counter", row.context.measurement_at))))}
       ${details("Archive publication", stage("archive_publication"))}
       ${details("Source inspection", stage("inspection_completeness"))}
-      ${details("Receiver ingestion", receipts.length ? receipts.map((row) => describe(row,
-        hasReceipt(row) ? "Receipt reported" :
-          ["Current receipt unverified", noSampleState(row.context.receiver_probe_state)].filter(Boolean).join(" · "), noEpochTime(row.context.value)))
-        : [noMissing("Current receipt unverified")])}
       </dl></details>`;
   });
   const coverage = [...collections].filter(([source]) => /^(zabbix_(items|history)$|proxmox:|snmp_interfaces|tap:capture_paths$)/.test(source));
@@ -3178,7 +3172,7 @@ function noCapturePanel(index, collections) {
       report.last_success_at && `Last successful read ${noEvidenceTime(report.last_success_at)}`].filter(Boolean).join(" · "))}</li>`).join("")}</ul></details>` : "";
   const gaps = index.rows.filter((row) => row.relationship_type === "visibility_gap");
   const notes = new Set(gaps.map((row) => `${index.label(row.local_device)} · ${row.context.observed_direction ? direction(row) + " · " : ""}${row.context.detail}`));
-  return (outputs.length ? noPanel("Capture status", outputs.join(""), "Measurements apply to the named interface, sensor or receiver. A copied direction requires its own packet observation.") : "") +
+  return (outputs.length ? noPanel("Capture status", outputs.join(""), "A copied direction requires its own packet observation. Receiver receipt appears under each Corelight sensor.") : "") +
     span + collectors + (notes.size ? `<details class="atlas-panel" data-keep="capture-gaps"><summary>Coverage gaps (${notes.size})</summary>
     <ul>${[...notes].slice(0, 30).map((line) => `<li>${noEsc(line)}</li>`).join("")}</ul></details>` : "");
 }
@@ -3306,28 +3300,31 @@ function noCorelightPanel(index, compact = false) {
   }
   return [...hosts].map(([id, { key, items, capabilities, name: sensorName }]) => {
     const get = (name) => items.get(name), value = (name) => { const row = get(name); return row ? row.context.value : null; };
-    const boot = value("corelight.boot.uptime_s"), warming = boot != null && boot < 900;
+    const current = (row) => row && row.freshness === "current" && row.classification === "confirmed" &&
+      row.context.supported !== false && row.context.sample_state !== "unsupported";
+    const ageLabel = (row) => row.context.supported === false || row.context.sample_state === "unsupported" ? "Unsupported"
+      : row.context.sample_state === "pre_reboot" ? "Before the last restart" : row.freshness === "stale" ? "Stale" : "Unverified";
+    const boot = value("corelight.boot.uptime_s"), warming = current(get("corelight.boot.uptime_s")) && boot != null && boot < 900;
     const cell = (name) => {
       const row = get(name);
       if (!row) return noMissing("Not collected");
       const c = row.context, state = c.sample_state;
       const text = c.exact_value != null ? c.exact_value : c.value != null ? noMeasure(c.value, c.units) : noSentence(c.status_value);
-      if (c.value == null && text && !["fresh", "enabled", "listening"].includes(c.status_value) && row.freshness === "current") return noState("warn", noSampleState(c.status_value) || text);
+      if (c.value == null && text && !["fresh", "enabled", "listening"].includes(c.status_value) && current(row)) return noState("warn", noSampleState(c.status_value) || text);
       if (!text) return noState("warn", noSampleState(state) || "No value reported");
-      return noEsc(text) + (row.freshness === "current" && c.supported !== false ? "" :
-        ` ${noState("warn", state === "pre_reboot" ? "Before the last restart" : c.supported === false ? "Last known · unsupported" : "Stale")}`);
+      return noEsc(text) + (current(row) ? "" : ` ${noState("warn", `Last known · ${ageLabel(row)}`)}`);
     };
     const timeCell = (name) => {
       const row = get(name), at = noEpochTime(value(name));
-      return at ? noEsc(`${noEvidenceTime(at)}${row.freshness === "current" && row.context.supported !== false ? "" : " · last known report"}`) : noMissing("Time unavailable");
+      return at ? noEsc(`${noEvidenceTime(at)}${current(row) ? "" : ` · last known · ${ageLabel(row)}`}`) : noMissing("Time unavailable");
     };
     const sources = [["zeek", "Zeek workers", "corelight.zeek_drop_percent"], ["loss", "Capture loss", "corelight.loss_percent"], ["peer_loss", "Highest worker capture loss", "corelight.peer_loss_percent"],
       ["suricata", "Suricata", "corelight.suricata_drop_percent"], ["bridge", "Suricata to Zeek bridge", "corelight.bridge_unmatched_percent"], ["reporter", "Reporter", null]]
       .filter(([name, , metric]) => get(`corelight.source.${name}.state`) || get(`corelight.publication.${name}.state`) ||
         get(`corelight.source.${name}.inspection`) || metric && get(metric)).map(([name, label, metric]) => {
         const row = get(`corelight.source.${name}.state`);
-        const [kind, text] = row && row.freshness === "current" ? NO_CORELIGHT_STATE[row.context.value] || ["warn", "No value reported"]
-          : ["warn", row ? "Last known" : "No value reported"];
+        const [kind, text] = current(row) ? NO_CORELIGHT_STATE[row.context.value] || ["warn", "No value reported"]
+          : ["warn", row ? ageLabel(row) : "No value reported"];
         const early = text !== "Fresh" && warming;
         const epoch = (get(`corelight.source.${name}.boot_epoch`) || { context: {} }).context.status_value;
         const publication = get(`corelight.publication.${name}.state`), publish = publication && publication.context.status_value;
@@ -3335,8 +3332,8 @@ function noCorelightPanel(index, compact = false) {
         return [noEsc(label), noState(early ? "warn" : kind, early ? `${text}, sensor restarted recently` : text) +
           (epoch === "previous" ? ` ${noState("warn", "Previous boot")}` : ""),
           metric ? cell(metric) : noMissing("No loss figure"), timeCell(`corelight.source.${name}.event_at`),
-          publish ? noState(publication.freshness !== "current" ? "warn" : publish === "on_schedule" ? "good" : publish === "missed" ? "bad" : "off",
-            `${noSentence(publish)}${publication.freshness === "current" ? "" : " · last known"}`) : noMissing("Not collected"),
+          publish ? noState(!current(publication) ? "warn" : publish === "on_schedule" ? "good" : publish === "missed" ? "bad" : "off",
+            `${noSentence(publish)}${current(publication) ? "" : ` · last known · ${ageLabel(publication)}`}`) : noMissing("Not collected"),
           timeCell(`corelight.publication.${name}.last_at`),
           inspected ? cell(`corelight.source.${name}.inspection`) : noMissing("Not collected"),
           cell(`corelight.source.${name}.publication_delay_s`)];
@@ -3355,12 +3352,20 @@ function noCorelightPanel(index, compact = false) {
       ["corelight.collector.execution_ms", "Collector runtime"], ["corelight.collector.limits", "Collector read limits"],
       ["corelight.collector.read_errors", "Collector read errors"], ["corelight.processes.state", "Process inspection"], ["corelight.system.kernel_state", "Kernel counters"], ["corelight.system.disk_state", "Disk counters"], ["corelight.tcp.state", "Export connections"], ["corelight.ntp.state", "Time synchronization"]]
       .map(([name, label]) => [noEsc(label), cell(name)]);
-    const storage = [...items].filter(([name]) => /storage|filesystem|disk/.test(name) && name !== "corelight.system.disk_state").slice(0, 8).map(([name, row]) =>
-      [noEsc(row.context.name || name), name === "corelight.storage.history_ready" ? row.context.value === 1 ? noState("good", "Ready") : noState("warn", "Collecting the first hour of samples")
-        : name === "corelight.storage.growth" && value("corelight.storage.history_ready") === 0 ? noState("warn", "Waiting for an hour of history") : cell(name)]);
+    const storageReady = get("corelight.storage.history_ready");
+    const awaitingStorage = current(storageReady) && storageReady.context.value === 0;
+    const storage = [...items].filter(([name]) => /storage|filesystem|disk/.test(name) && name !== "corelight.system.disk_state").slice(0, 8).map(([name, row]) => {
+      let reading = cell(name);
+      if (name === "corelight.storage.history_ready" && current(row)) {
+        if (row.context.value === 1) reading = noState("good", "Ready");
+        if (awaitingStorage) reading = noState("warn", "Collecting the first hour of samples");
+      }
+      if (name === "corelight.storage.growth" && awaitingStorage) reading = noState("warn", "Waiting for an hour of history");
+      return [noEsc(row.context.name || name), reading];
+    });
     const labels = ["Measurement status", "Latest figure", "Measurement time", "Archive cadence", "Last published", "Inspection", "Publication delay estimate"];
     const runtime = get("corelight.collector.execution_ms");
-    const reporting = runtime && runtime.freshness === "current" && runtime.context.value != null && runtime.context.supported !== false;
+    const reporting = current(runtime) && runtime.context.value != null;
     const collector = reporting ? "Collector reporting" : runtime && runtime.context.value != null ? "Last known collector report" : "Collector availability unverified";
     const title = `Corelight sensor: ${sensorName || index.label(key)}`;
     const body =

@@ -60,6 +60,29 @@ def test_verified_span_destination_cannot_supply_a_forwarding_path():
                       gateway, sensor)["status"] == "candidate"
 
 
+def test_verified_span_destination_is_excluded_from_routes_and_routed_ingress():
+    firewall = "hub:branch"
+    devices = {firewall: {"name": "Branch", "kind": "hub", "role": "gateway", "interfaces": [
+        {"name": "monitor0", "altnames": ["span-output"]}, {"name": "wan1"},
+    ]}}
+    span = {**_row("span_observation", firewall, firewall, "lan1", "monitor0", layer="monitoring",
+                   direction="both", remote_interface_resolution="resolved"), "source": "manual_span"}
+    route = _row("route", firewall, None, "span-output", None, subnet="198.51.100.0/24",
+                 gateway="192.0.2.1", configured=False)
+    next_hop = _row("wan_next_hop", firewall, "192.0.2.1", "span-output", None, gateway="192.0.2.1")
+    attachment = _row("interface_configuration", firewall, None, "monitor0", None, addresses=["203.0.113.1/24"])
+    rows = [route, next_hop, attachment]
+    assert trace_path(devices, rows, firewall, "198.51.100.4")["status"] == "candidate"
+    assert trace_path(devices, rows, "198.51.100.4", firewall)["status"] == "candidate"
+    assert trace_path(devices, rows, firewall, "203.0.113.5")["status"] == "candidate"
+    for source, destination in [(firewall, "198.51.100.4"), ("198.51.100.4", firewall), (firewall, "203.0.113.5")]:
+        assert trace_path(devices, [*rows, span], source, destination)["status"] == "unknown_path"
+    legitimate = {**route, "local_interface": "wan1"}
+    valid = trace_path(devices, [*rows, span, legitimate], firewall, "198.51.100.4")
+    assert valid["status"] == "candidate"
+    assert valid["paths"][0]["hops"][0]["source_interface"] == "wan1"
+
+
 def test_controller_summary_uses_verified_inline_path_with_separate_port_namespaces():
     firewall, switch, tap = "hub:firewall", "hub:switch", "tap:inline"
     devices = {

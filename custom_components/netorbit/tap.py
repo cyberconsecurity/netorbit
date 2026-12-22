@@ -404,6 +404,7 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                                  "sample_state": c.get("sample_state"), "sampling_interval_s": c.get("sampling_interval_s"),
                                  "measurement_at": c.get("measurement_at"),
                                  "receiver_probe_state": c.get("receiver_probe_state"),
+                                 **({"receipt_scope": "sensor"} if receipt else {}),
                                  "stage": stage, "observation": observation,
                                  "verification_status": ("receiver_confirmation" if current else "receiver_unverified") if receipt
                                  else "application_counters" if processing else "reported_state" if health or publication or inspection

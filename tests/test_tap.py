@@ -255,7 +255,7 @@ def test_monitor_cable_follows_configured_bridge_without_claiming_delivery() -> 
     ]
     assert all(path.context["capture_delivery"] == "unverified" for path in paths if path.relationship_type == "capture_path")
     assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_confirmation"
-               and path.remote_device == "zabbix:host:1" for path in paths)
+               and path.context["receipt_scope"] == "sensor" and path.remote_device == "zabbix:host:1" for path in paths)
     assert any(path.relationship_type == "application_ingestion" and path.context["verification_status"] == "receiver_unverified"
                and path.remote_device == "zabbix:host:2" and path.context["value"] is None for path in paths)
     observations = {path.context.get("stage"): path.context.get("observation") for path in paths}

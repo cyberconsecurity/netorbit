@@ -358,7 +358,11 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
     if (name === "monitoring") {
       const output = panels.locator("details").filter({ has: page.locator("summary", { hasText: "lab-tap · M4" }) });
       await output.locator("summary").click();
-      assert.match(await output.innerText(), /Archive publication[\s\S]*On schedule[\s\S]*Source inspection[\s\S]*Incomplete[\s\S]*Receiver ingestion[\s\S]*Receipt reported/);
+      assert.match(await output.innerText(), /Archive publication[\s\S]*On schedule[\s\S]*Source inspection[\s\S]*Incomplete/);
+      assert.doesNotMatch(await output.innerText(), /Receiver ingestion|Receipt reported/);
+      await panels.locator("summary", { hasText: "Corelight sensor: Packet sensor" }).click();
+      const receiver = panels.getByRole("table", { name: "Corelight receivers" });
+      assert.match(await receiver.innerText(), /UTMStack[\s\S]*Fresh/);
       await panels.locator("summary", { hasText: "Corelight sensor: Second sensor" }).click();
       assert.match(await panels.innerText(), /FortiGate SPAN[\s\S]*Second sensor[\s\S]*Receiver probe[\s\S]*Receiver ingestion is unverified/);
     }

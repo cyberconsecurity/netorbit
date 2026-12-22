@@ -86,6 +86,8 @@ class AtlasRead:
                       "measurement_at", "measurement_kind", "direction"):
             if context.get(field) is not None:
                 record[field] = context[field]
+        if row.get("relationship_type") == "application_ingestion" and context.get("receipt_scope") == "sensor":
+            record["receipt_scope"] = "sensor"
         if row.get("relationship_type") == "monitoring_metric" and context.get("units") in {
             "", "bps", "b/s", "pps", "packets/s", "packets", "octets", "octets/s", "bytes", "bytes/s", "B", "%", "unixtime",
         }:

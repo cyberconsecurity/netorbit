@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.0rc16
+
+- Group capture configuration and observations into expandable TAP and Corelight panels. Distinguish link state, interface ingress, application processing, directional verification and receiver receipt.
+- Keep Corelight receiver receipt at sensor scope. Require supported, confirmed evidence for current measurement and publication indicators.
+- Exclude verified SPAN destinations from both physical and routed forwarding candidates.
+
 ## 2026.12.0rc15.post3
 
 - Compare Atlas topology changes against the last confirmed facts. Restart, storage limits, and incomplete collector pages no longer turn missing observations into topology changes. A successful complete poll can confirm removals. Learned reachability and expired observations age out without recording disconnects.

@@ -1533,7 +1533,58 @@ test("Capture details separate missing ingress, application processing and recei
   atlasState(sensor, "Lab Sensor"), atlasState(unrelated, "Other Sensor")];
   const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
   assert.match(html, /0 of 1 directions seen/);
-  assert.match(html, /RX unverified[\s\S]*No Zeek packets processed in this sample[\s\S]*Current receipt unverified/);
+  assert.match(html, /RX unverified[\s\S]*No Zeek packets processed in this sample/);
   assert.match(html, /Collector availability[\s\S]*Zabbix items failed[\s\S]*Collection timed out/);
   assert.doesNotMatch(html, /No RX in this sample|Receiver receipt reported|Unrelated positive processing|Packet loss/);
+});
+
+test("One sensor receipt appears once when two TAP outputs share the sensor", () => {
+  const tap = "tap:fixture", sensor = "hub:fixture-sensor", stamp = "2026-01-01T12:00:00+00:00";
+  const key = "corelight.export.last_received[utmstack]", value = Date.parse(stamp) / 1000;
+  const tapRows = ["M1", "M2"].flatMap((output, i) => {
+    const nic = `eno${i}`;
+    return [
+      atlasRow("tap_port", tap, output, null, null, { layer: "monitoring", port_role: "monitor_output" }),
+      atlasRow("monitor_cabling", tap, output, sensor, nic, { layer: "monitoring", remote_device_resolution: "resolved" }),
+      atlasRow("application_ingestion", sensor, nic, "zabbix:host:1", null, {
+        layer: "monitoring", tap_id: tap, output, key, value, receipt_scope: "sensor", verification_status: "receiver_confirmation",
+      }, { observed_at: stamp }),
+    ];
+  });
+  const states = [atlasState(tap, "Lab TAP", { relationship_evidence: tapRows }),
+    atlasState(sensor, "Lab Sensor", { relationship_evidence: [
+      atlasRow("monitoring_metric", sensor, null, "zabbix:host:1", null, { key, value, host_id: "1", supported: true }, { observed_at: stamp }),
+    ] })];
+  const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(html, /Lab TAP · M1[\s\S]*Lab TAP · M2[\s\S]*Corelight sensor: Lab Sensor[\s\S]*Corelight receivers/);
+  assert.equal((html.match(/<td>UTMStack<\/td>/g) || []).length, 1);
+  assert.doesNotMatch(html, /Receiver receipt reported|\>Receiver ingestion\</);
+  assert.ok(NO.netorbitAtlasRows(states, "monitoring").rows.every(({ row }) => row?.relationship_type !== "application_ingestion"));
+  assert.ok(NO.netorbitAtlasRows(states, "overview", { query: "receiver" }).rows.every(({ row }) =>
+    row?.relationship_type !== "application_ingestion"));
+});
+
+test("Corelight badges require supported evidence and publication cadence is independent", () => {
+  const sensor = "hub:fixture-sensor", stamp = "2026-01-01T12:00:00+00:00";
+  const metric = (key, value, status_value, supported, fresh = "current") => atlasRow(
+    "monitoring_metric", sensor, null, "zabbix:host:1",
+    null, { key, value, status_value, supported, sample_state: supported ? undefined : "unsupported" },
+    { freshness: fresh, classification: supported ? "confirmed" : "unknown", observed_at: stamp });
+  const states = [atlasState(sensor, "Lab Sensor", { relationship_evidence: [
+    metric("corelight.source.zeek.state", 1, null, false),
+    metric("corelight.publication.zeek.state", null, "on_schedule", true),
+    metric("corelight.source.suricata.state", 1, null, true),
+    metric("corelight.publication.suricata.state", null, "on_schedule", false),
+    metric("corelight.suricata_drop_percent", 0, null, true),
+    metric("corelight.zeek_drop_percent", null, null, true, "unknown"),
+    metric("corelight.collector.execution_ms", 10, null, false),
+  ] })];
+  const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(html, /Zeek workers<\/b> <span class="atlas-pill warn">Unsupported/);
+  assert.equal((html.match(/atlas-pill good">On schedule/g) || []).length, 1);
+  assert.match(html, /On schedule · last known · Unsupported/);
+  assert.match(html, /Suricata<\/b> <span class="atlas-pill good">Fresh/);
+  assert.match(html, /<dd>0<\/dd>/);
+  assert.match(html, /No value reported/);
+  assert.doesNotMatch(html, /atlas-pill good">Collector reporting/);
 });

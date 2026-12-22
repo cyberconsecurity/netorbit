@@ -237,7 +237,7 @@
     }
     if (!options.quiet) top.topology_collections.utmstack_alerts = status("success");
     states["sensor.netorbit_devices_online"] = { entity_id: "sensor.netorbit_devices_online", state: "60", attributes: { netorbit: true, kind: "summary",
-      backend_version: "2026.12.0rc15.post3", last_refresh: "2026-01-01T00:00:00+00:00",
+      backend_version: "2026.12.0rc16", last_refresh: "2026-01-01T00:00:00+00:00",
       stale_hours: 24, mode: "manual", config_entry_id: "preview", suggested_hubs: [], new_devices: [] } };
     return states;
   }
