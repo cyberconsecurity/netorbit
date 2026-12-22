@@ -296,7 +296,7 @@ Archive source `8edf397d2e69299bd95527e3298809321e783d61` follows accepted RC15 
 
 Focused tests passed 65 cases. Full regression passed 516 Python tests, with 7 skips and 3 passing subtests, plus all 80 frontend tests. The isolated Home Assistant 2026.12.3 cycle reproduced RC15's stale address, corrected it on upgrade, restored RC15 behavior on rollback, and corrected it on reinstall. Each transition retained all 11 entity registry IDs, options, manual placements and relationships, the saved dashboard, certificate trust, 144 baseline recorder rows, and 70 baseline Atlas changes. Monitoring history remained available and the logs contained zero NetOrbit problems.
 
-The ZIP and uncompressed USTAR match all 38 tested application files. Checksums, installation and rollback instructions, and sanitized acceptance results are staged under `/tmp/netorbit-phase108.oNoGlx/release/`. The managed workspace protects the permanent sibling release directory and canonical Git metadata. The adjacent host handoff script verifies permanent placement and synchronizes the checkout against the published development branch. Production deployment and acceptance of this maintenance release remain pending.
+The verified ZIP and uncompressed USTAR, checksums, installation and rollback instructions, and sanitized validation results are in the permanent private release directory. Production validation confirmed the WLAN address correction and restored RC15 after restart-time journal churn displaced earlier topology records. The backup and rollback checkpoints were retained.
 
 ## Network Atlas 2026.12.0rc15.post2
 
@@ -304,9 +304,9 @@ Archive source `4871c48c9a860151f453a09fdaab4ac4125169c6` follows published post
 
 Focused tests passed 53 cases. Full regression passed 518 Python tests, with 7 skips and 3 passing subtests, plus all 80 frontend tests. Isolated Home Assistant 2026.12.3 passed RC15 → post2 → RC15 → post2. The cycle preserved 11 entity IDs, saved configuration, manual placements and relationships, the dashboard, certificate trust, collector access, recorder rows and prior Atlas records. Post2 resolved the verified WLAN address on both installs. The churn run displayed 384 events and 202 problems, preserved all 55 preceding Atlas changes and recorded a later device change.
 
-The verified production backup retains the earlier Atlas journal for offline review or an isolated restore. The existing configuration import handles settings. A supported live merge of historical entries is unavailable. No production restore or deployment was performed for this release.
+The production rollout verified WLAN reconciliation and stopped Zabbix event turnover from generating topology entries. Restart-time turnover of other observations still displaced earlier topology records, so production returned to RC15. The verified backup and pre-deployment checkpoint retain the earlier Atlas journal for offline review or an isolated restore.
 
-The verified ZIP, uncompressed USTAR, checksums and acceptance records are staged under `/tmp/netorbit-phase109.gSfEQL/release/`. The host handoff verifies permanent placement and synchronizes the canonical checkout. Production acceptance of post2 remains open.
+The verified ZIP, uncompressed USTAR, checksums and sanitized validation records are in the permanent private release directory.
 
 ## Network Atlas 2026.12.0rc15.post3
 
@@ -318,4 +318,8 @@ The existing 512-entry replay now covers 107 case and presence differences, a co
 
 Isolated HA 2026.12.3 passed the RC15 → post3 → RC15 → post3 cycle. The candidate retained 11 entity IDs, options, manual placements, the dashboard, certificate trust, monitoring and recorder evidence, and the corrected WLAN address. The live journal retained earlier records and recorded a real rename while ignoring a case-only update.
 
-The verified ZIP, uncompressed TAR and checksums are staged under `/tmp/netorbit-phase110.hN2dEm/release/` with a tested host handoff for the read-only permanent destination and canonical Git metadata. Production remains on its rollback checkpoint.
+Production accepted post3 on HA 2026.12.3 after three complete scheduled discovery cycles. The baseline persisted 1,194 facts with zero pending owners. Atlas retained 41 of 41 pre-deployment topology records and 503 of 512 pre-deployment journal records. Nine observed placement, wireless and learned reachability changes displaced the nine oldest entries at the cap. Age expiry, journal changes from monitoring event turnover and unexplained history loss were all zero.
+
+WLAN reconciliation, the existing monitoring binding and all 163 NetOrbit entities plus the summary sensor passed continuity checks. Settings, the saved dashboard, sampled recorder history, and the affected topology, path tracing and Security views passed. The full forwarding path for the corrected endpoint remains unconfirmed, and a previously unavailable controller remains offline.
+
+The verified ZIP, uncompressed TAR, checksums and sanitized development validation are in the permanent private release directory. The verified full backup, preceding backups, previous integration rollback archive and exact pre-deployment Atlas journal remain in the private recovery records.
