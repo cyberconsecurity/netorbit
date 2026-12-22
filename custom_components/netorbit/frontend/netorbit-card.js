@@ -2,7 +2,7 @@
  * Draws a live radial map from the NetOrbit integration's sensors.
  * https://github.com/the-scott-davis/netorbit  (MIT)
  */
-const NETORBIT_VERSION = "2026.12.0rc15.post1";
+const NETORBIT_VERSION = "2026.12.0rc15.post2";
 
 const NO_STATUS = {
   online: { color: "#34d399", label: "Online" },

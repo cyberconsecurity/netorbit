@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.0rc15.post2
+
+- Keep Zabbix event and problem pagination out of the Atlas topology change log. Monitoring and Security retain their event evidence, and Atlas continues to record topology and monitoring relationship changes within its existing limits.
+
 ## 2026.12.0rc15.post1
 
 - Reconcile endpoint addresses by interface MAC. Use timestamped administrator observations and MAC-correlated LAN or controller evidence, retain competing current claims, and follow later DHCP changes.

@@ -18,6 +18,7 @@ MAX_NODES = 2048
 MAX_EVIDENCE = 4096
 MAX_CHANGES = 512
 MAX_STORAGE_BYTES = 4 * 1024 * 1024
+_MONITORING_RECORDS = ("monitoring_event", "monitoring_problem")
 _PRIVATE = ("credential", "password", "secret", "token", "community", "authorization")
 _OBSERVED_FIELDS = (
     "vlan_id", "vlan_indices", "native_vlan", "allowed_vlans", "untagged_vlans", "trunk_vlans", "subnet",
@@ -136,8 +137,12 @@ def _facts(nodes: dict[str, dict]) -> dict[tuple[str, str, str], dict]:
         for row in node.get("evidence") or ():
             kind = row.get("relationship_type")
             context = row.get("context") or {}
-            if kind in (None, "unknown", "monitoring_metric", "interface_counters", "identity_match", "address_observation",
-                        "security_detection", "controller_client_port"):
+            # A collector page can add or retire old alerts and problems without
+            # changing the topology they describe.
+            if kind in _MONITORING_RECORDS or kind in (
+                None, "unknown", "monitoring_metric", "interface_counters", "identity_match",
+                "address_observation", "security_detection", "controller_client_port",
+            ):
                 continue
             category = "wireless" if kind == "wireless_association" else "placement" if kind == "guest_placement" else (
                 "vlan" if context.get("vlan_id") or context.get("vlan_indices") or context.get("native_vlan") else "link"
@@ -256,9 +261,22 @@ class AtlasHistory:
     @staticmethod
     def _bounded(current: dict[str, dict], previous: dict[str, dict]) -> dict[str, dict]:
         saved = {}
+        nodes = sorted(current.items())[:MAX_NODES]
+        # Keep the snapshot's topology baseline stable as monitoring pages rotate.
+        other_rows = sum(row.get("relationship_type") not in _MONITORING_RECORDS
+                         for _, node in nodes for row in node.get("evidence") or ())
+        monitoring_remaining = max(0, MAX_EVIDENCE - other_rows)
         remaining = MAX_EVIDENCE
-        for key, node in sorted(current.items())[:MAX_NODES]:
-            evidence = (node.get("evidence") or [])[:remaining]
+        for key, node in nodes:
+            evidence = []
+            for row in node.get("evidence") or ():
+                if len(evidence) == remaining:
+                    break
+                if row.get("relationship_type") in _MONITORING_RECORDS:
+                    if monitoring_remaining == 0:
+                        continue
+                    monitoring_remaining -= 1
+                evidence.append(row)
             remaining -= len(evidence)
             raw = {**node, "evidence": evidence}
             if previous.get(key) == raw:
