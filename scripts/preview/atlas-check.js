@@ -272,6 +272,11 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.match(await status.getByRole("row").filter({ hasText: "zabbix_items" }).innerText(), /partial[\s\S]*next inventory batches/);
   await card.locator(".atlas-build summary").click();
   assert.ok(await card.locator("svg.map").isVisible(), "dense Overview");
+  await card.getByRole("button", { name: "Search topology" }).click();
+  await query.fill("Example console");
+  assert.match(await card.locator(".atlas-results").innerText(), /Example console · Gaming endpoint[\s\S]*attachment unresolved/);
+  assert.match(await panels.getByRole("table", { name: "Site membership" }).innerText(), /Remote site AP[\s\S]*remote/i);
+  await query.fill("");
   await view("physical");
   assert.ok(await graph.locator(".atlas-box").count() < 40, "150 endpoints remain grouped");
   await geometry("dense physical");
@@ -283,7 +288,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
     const switched = edges.filter((edge) => (edge.from.label === "Rack switch" || edge.to.label === "Rack switch")
       && (edge.from.label === "label-printer" || edge.to.label === "label-printer"));
     return { endpoints: element._entities().filter((state) => state.attributes.topology_role === "endpoint").length,
-      expanded: nodes.filter((node) => /^Lab endpoint/.test(node.label)).length, groups: nodes.filter((node) => node.group).length,
+      expanded: nodes.filter((node) => /^Lab endpoint/.test(node.label)).length, groups: nodes.filter((node) => node.label === "Learned endpoints").length,
       manual: nodes.some((node) => node.label === "Backup provider handoff" && !node.unresolved), bypass: bypass.length,
       inlinePairs: nodes.filter((node) => node.chassis).length, passedController: edges.some((edge) => edge.passed.some((row) => row.relationship_type === "controller_uplink")),
       uplinkAnchors: [...uplink.ports.keys()], switchLinkCount: switched.length,
@@ -292,6 +297,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(relationships.endpoints >= 145 && relationships.endpoints <= 160, JSON.stringify(relationships));
   assert.deepStrictEqual({ ...relationships, endpoints: 150, groups: 4 }, { endpoints: 150, expanded: 0, groups: 4, manual: true, bypass: 0, inlinePairs: 2,
     passedController: true, uplinkAnchors: ["uplink"], switchLinkCount: 1, learnedAsCable: false });
+  await query.fill("Example console");
+  assert.match(await device("Example console").getAttribute("aria-label"), /attachment unresolved/i);
+  assert.strictEqual(await graph.locator(".atlas-wire").count(), 0);
+  await query.fill("");
   measured.push({ relationships });
   const learned = graph.getByRole("button", { name: "Expand Learned endpoints" }).first();
   await learned.click();
@@ -328,15 +337,34 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.ok(tunnel.vdom && tunnel.tunnel);
   for (const kind of ["logical_route", "logical_zone", "logical_segment"]) assert.ok(tunnel.kinds.includes(kind), JSON.stringify(tunnel));
   measured.push({ logical: tunnel });
+  await query.fill("branch-member");
+  assert.strictEqual(await graph.locator('[data-kind="logical_hardware_switch"]').count(), 1);
+  await query.fill("site-tunnel");
+  assert.match(await device("site-tunnel").getAttribute("aria-label"), /Peer 203.0.113.254.*Operational state unknown/);
   await query.fill("");
   for (const name of ["virtual", "wireless", "monitoring"]) {
     await view(name);
     assert.ok(await graph.locator("svg").isVisible(), `dense ${name} graph`);
     await geometry(`dense ${name}`);
+    if (name === "wireless") {
+      const peer = await card.evaluate((el) => el._atlasGraphModel.edges.filter((edge) => edge.to.key === "unifi:remote-ap")
+        .map((edge) => [edge.from.key, edge.kind, edge.p.key]));
+      assert.deepStrictEqual(peer, [["unifi:remote-switch", "controller_uplink", "Port 6"]]);
+    }
+    if (name === "monitoring") {
+      const status = panels.getByRole("table", { name: "Capture status" });
+      assert.match(await status.innerText(), /Archive publication[\s\S]*Source inspection[\s\S]*Receiver ingestion/);
+      assert.match(await status.getByRole("row").filter({ hasText: "M4" }).innerText(), /On schedule[\s\S]*Incomplete/);
+      assert.match(await panels.innerText(), /FortiGate SPAN[\s\S]*Second sensor[\s\S]*Receiver probe[\s\S]*Receiver ingestion is unverified/);
+    }
   }
   await view("performance");
   assert.strictEqual(await graph.isVisible(), false);
+  assert.match(await card.getByRole("table", { name: "Managed FortiSwitches" }).innerText(), /Office switch[\s\S]*FortiSwitch measurements unavailable/);
   await card.getByRole("table", { name: "Performance findings", exact: true }).getByRole("button", { name: "Core switch" }).first().click();
+  const total = inspect.locator('details[data-keep="Port 4:zabbix-counters"]');
+  await total.locator(":scope > summary").click();
+  assert.ok(await total.getByText("9007199254740993 packets", { exact: true }).isVisible());
   const internal = inspect.locator('details[data-keep="internal-interfaces"]');
   await internal.locator(":scope > summary").click();
   await internal.getByText("Logical interface counters").click();
@@ -349,6 +377,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await view("security");
   assert.strictEqual(await graph.isVisible(), false);
   assert.strictEqual(await panels.locator(".atlas-threat[open]").count(), 0);
+  const unattributed = panels.locator(".atlas-threat").filter({ hasText: "Unattributed connection" });
+  await unattributed.locator(":scope > summary").click();
+  assert.match(await unattributed.innerText(), /NAT attribution is unresolved/);
+  assert.doesNotMatch(await unattributed.innerText(), /Unrelated gateway peer|203\.0\.113\.241|Other detections at these endpoints/);
 
   await open("atlasquiet");
   await view("security");

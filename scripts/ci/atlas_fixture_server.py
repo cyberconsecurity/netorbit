@@ -128,8 +128,27 @@ async def fortigate(request: web.Request) -> web.Response:
     vdom = request.query.get("vdom", "lab")
     results = {
         "/api/v2/cmdb/system/interface": [
-            {"name": "lab-lan", "vdom": vdom, "type": "physical", "ip": "198.51.100.1 255.255.255.0", "role": "lan"},
+            {"name": "lab-lan", "vdom": vdom, "type": "hard-switch", "ip": "198.51.100.1 255.255.255.0", "role": "lan", "vrf": 3},
+            {"name": "lab-member", "vdom": vdom, "type": "physical", "vrf": 3},
             {"name": "lab-wan", "vdom": vdom, "type": "physical", "ip": "203.0.113.1 255.255.255.0", "role": "wan"},
+            {"name": "lab-link", "vdom": vdom, "type": "aggregate", "fortilink": "enable"},
+        ],
+        "/api/v2/cmdb/system/virtual-switch": [
+            {"name": "lab-lan", "physical-switch": "lab-fabric", "port": [{"name": "lab-member"}]},
+        ],
+        "/api/v2/cmdb/vpn.ipsec/phase1-interface": [
+            {"name": "lab-site-vpn", "interface": "lab-wan", "type": "static", "remote-gw": "203.0.113.250"},
+        ],
+        "/api/v2/monitor/switch-controller/managed-switch/status": [
+            {"serial": "FIXTURECORE01", "switch-id": "Lab core FortiSwitch", "status": "Connected", "vdom": vdom,
+             "ports": [{"interface": "port1", "status": "up", "admin_status": "up", "speed": 1000, "fgt_peer_port_name": "lab-link",
+                        "rx_bytes": "9007199254740993", "tx_bytes": "9007199254740995"},
+                       {"interface": "port2", "status": "up", "speed": 1000,
+                        "isl_peer_device_name": "FIXTUREEDGE02", "isl_peer_port_name": "port1"}]},
+            {"serial": "FIXTUREEDGE02", "switch-id": "Lab edge FortiSwitch", "status": "Connected", "vdom": vdom,
+             "ports": [{"interface": "port1", "status": "up", "admin_status": "up", "speed": 1000,
+                        "isl_peer_device_name": "FIXTURECORE01", "isl_peer_port_name": "port2"},
+                       {"interface": "port2", "status": "down", "admin_status": "up"}]},
         ],
         "/api/v2/monitor/router/ipv4": [{"interface": "lab-wan", "ip_mask": "0.0.0.0/0", "gateway": "203.0.113.254"}],
         "/api/v2/cmdb/firewall/policy": [

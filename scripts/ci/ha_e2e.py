@@ -802,7 +802,55 @@ async def check_share(ha: HA, card, title: str, engine: str) -> None:
         summary.append(f"{engine}: Share opens with names hidden, no addresses or names in the image")
 
 
-async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False, atlas_rc5: bool = False, atlas_rc6: bool = False) -> None:
+async def check_rc14_dashboards(page, card, engine: str) -> None:
+    selector, graph = card.locator(".atlas-view"), card.locator(".atlas-graph")
+    panels = card.locator(".atlas-panels")
+    for width, height in ((1920, 1080), (1366, 768)):
+        await page.set_viewport_size({"width": width, "height": height})
+        await selector.select_option("overview")
+        assert await card.locator("svg.map").is_visible()
+        for view in ("physical", "logical", "virtual", "wireless", "monitoring"):
+            await selector.select_option(view)
+            assert not await card.locator("svg.map").is_visible()
+            if view != "wireless":
+                await graph.locator(f'svg[data-view="{view}"]').wait_for()
+                fit = graph.get_by_role("button", name=re.compile(r"^(Fit diagram|Actual size)$"))
+                before = await fit.inner_text()
+                await fit.click()
+                assert await fit.inner_text() != before
+                await fit.click()
+        assert "FortiGate SPAN" in await panels.inner_text()
+        await selector.select_option("logical")
+        query = card.get_by_role("searchbox", name="Search devices and interfaces")
+        await query.fill("lab-site-vpn")
+        await graph.get_by_role("button", name=re.compile(r"^lab-site-vpn")).wait_for()
+        assert "Operational state unknown" in await graph.inner_text()
+        await query.fill("lab-member")
+        assert await graph.locator('[data-kind="logical_hardware_switch"]').count() == 1
+        await query.fill("")
+        await selector.select_option("performance")
+        switches = card.get_by_role("table", name="Managed FortiSwitches")
+        assert await switches.get_by_role("row").count() == 3
+        await switches.get_by_role("button", name="Lab core FortiSwitch").click()
+        inspect = card.locator(".atlas-inspect")
+        counters = inspect.locator("details").filter(has=page.get_by_text("9007199254740993", exact=True)).last
+        assert await counters.count(), await inspect.inner_text()
+        if not await counters.evaluate("(element) => element.open"):
+            await counters.locator(":scope > summary").press("Enter")
+        for total in ("9007199254740993", "9007199254740995"):
+            await counters.get_by_text(total, exact=True).wait_for(state="visible", timeout=5000)
+        text = await inspect.inner_text()
+        assert "Administrative state" in text and "Operational state" in text
+        await selector.select_option("security")
+        assert "Example exploit attempt" in await panels.inner_text()
+        result = f"{engine}: all eight RC14 dashboards at {width}×{height} in Home Assistant"
+        log(result)
+        summary.append(result)
+    await selector.select_option("overview")
+
+
+async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path, atlas_rc2: bool, atlas_rc4: bool = False,
+                        atlas_rc5: bool = False, atlas_rc6: bool = False, atlas_rc14: bool = False) -> None:
     title = f"{engine}:"
     browser = await getattr(pw, engine).launch()
     try:
@@ -854,6 +902,8 @@ async def check_browser(pw, engine: str, ha: HA, version: str, out: pathlib.Path
                 await check_atlas_graph(page, card, engine, out)
             if atlas_rc5:
                 await check_overlays(page, card, engine, out, atlas_rc6)
+            if atlas_rc14:
+                await check_rc14_dashboards(page, card, engine)
 
         banners = [text for _, text in console if "NETORBIT" in text]
         if not banners:
@@ -1022,7 +1072,7 @@ async def run(args) -> int:
         async with async_playwright() as pw:
             for engine in args.browsers.split(","):
                 try:
-                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4, args.atlas_rc5, args.atlas_rc6)
+                    await check_browser(pw, engine.strip(), ha, version, out, args.atlas_rc2, args.atlas_rc4, args.atlas_rc5, args.atlas_rc6, args.atlas_rc14)
                 except Exception as err:  # noqa: BLE001
                     line = err.__traceback__
                     while line.tb_next and line.tb_next.tb_frame.f_code.co_filename == __file__:
@@ -1131,6 +1181,7 @@ def main() -> int:
                    help="check Virtual topology using the isolated HTTPS fixture and its local trust file")
     r.add_argument("--atlas-rc5", action="store_true", help="check Zabbix overlays and drill-down against the isolated HTTPS fixture")
     r.add_argument("--atlas-rc6", action="store_true", help="also read UTMStack alerts and FortiGate logical evidence from the HTTPS fixture")
+    r.add_argument("--atlas-rc14", action="store_true", help="check the dashboard integrations at both desktop resolutions")
     r.add_argument("--fortigate-fixture", default="192.0.2.200:8443", help="FortiGate fixture address on the isolated network")
     c = sub.add_parser("check-log", help="fail on NetOrbit errors, blocking calls or deprecations in the log")
     c.add_argument("paths", nargs="+", help="log files to read (missing ones are skipped)")
@@ -1141,6 +1192,8 @@ def main() -> int:
         return 0
     if args.cmd == "check-log":
         return check_log(args.paths)
+    if args.atlas_rc14:
+        args.atlas_rc6 = True
     if args.atlas_rc6:
         args.atlas_rc5 = True
     if args.atlas_rc5:

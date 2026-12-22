@@ -63,6 +63,14 @@
         { layer: "physical", controller_name: "Remote site switch", device_role: "switch", site: "Remote" });
       put("controller_uplink", "unifi_ports:remote", "unifi:remote-ap", null, "unifi:remote-switch", "Port 6",
         { layer: "physical", site: "Remote" }, { classification: "inferred" });
+      for (const [key, site] of [[fw, "main"], [aps[0], "main"], ["unifi:remote-ap", "remote"], ["unifi:remote-switch", "remote"]]) {
+        put("site_membership", "manual_site", key, null, `site:${site}`, null, { layer: "logical" });
+      }
+      put("controller_uplink", NET, "unifi:remote-ap", "uplink", aps[0], null,
+        { layer: "wireless", uplink_type: "mesh" }, { classification: "inferred" });
+      dev(204, "Example console", "gateway", "mdi:gamepad-variant", {
+        endpoint_type: "gaming", connectivity: "reachable_attachment_unresolved",
+      });
     }
     const copies = [["1A", "1B", "M1"], ["1B", "1A", "M1"], ["1A", "1B", "M3"], ["1B", "1A", "M3"], ["1A", "1B", "M4"], ["1B", "1A", "M4"], ["2A", "2B", "M2"], ["2B", "2A", "M2"], ["2A", "2B", "M4"]];
     for (const [from, to, out] of copies) put("monitor_copy", "manual_tap", TAP, from, TAP, out, lab({ layer: "monitoring", observed_direction: { from, to } }));
@@ -152,6 +160,12 @@
       const internal = { interface_id: "fortiswitch:fixture:internal", interface_kind: "logical", physical: false };
       put("interface_counters", "fortiswitch_status", core, "internal", null, null, { ...internal,
         counters: { rx_bytes: "18446744073709551615", tx_bytes: "9007199254740993" }, counter_rates: {} });
+      for (const [key, available] of [[core, true], [access[0], false]]) {
+        put("performance_inventory", "fortiswitch_status", key, null, null, null,
+          { layer: "performance", measurement_state: available ? "available" : "unavailable", switch_connected: available ? true : null });
+      }
+      metric(core, "2", "195", "Interface Port 4: RX discards total", "net.if.in.discards.total[ifInDiscards.4]",
+        9007199254740992, "packets", "Port 4", { measurement_kind: "cumulative_counter", direction: "rx", exact_value: "9007199254740993" });
     }
     const sen = (item, k, value, units, context, extra) => metric(sensor, "4", item, k, k, value, units || "", null, context, extra);
     sen(200, "corelight.boot.uptime_s", options.warm ? 400 : 93000, "s");
@@ -160,6 +174,17 @@
     sen(240, "corelight.processes.state", null, "", { status_value: "incomplete", sample_state: "incomplete" }); sen(241, "corelight.process.worker.processes", 3); sen(242, "corelight.process.worker.rss_b", 1.6e9, "B"); sen(243, "corelight.process.worker.cpu_pct", 63, "%");
     sen(250, "corelight.storage.history_ready", options.warm ? 0 : 1); sen(251, "corelight.storage.growth", 2.1e8, "B"); sen(252, "corelight.storage.used", 4.1e10, "B");
     sen(260, "corelight.export.probe_state[utmstack]", null, "", { status_value: "fresh" }); sen(261, "corelight.export.last_received[utmstack]", Date.now() / 1000 - 40, "unixtime"); sen(262, "corelight.export.latency_s[utmstack]", 6, "s");
+    if (options.dense) {
+      monitored(sensor, "4", "Packet sensor", { corelight_reported_capabilities: ["archive_publication", "source_inspection"] });
+      monitored(null, "44", "Second sensor", { corelight_reported_capabilities: ["receiver_probe"], monitored_object_kind: "sensor" });
+      sen(263, "corelight.publication.zeek.state", null, "", { status_value: "on_schedule" });
+      sen(264, "corelight.source.zeek.inspection", null, "", { status_value: "incomplete" });
+      for (const [key, stage, observation] of [["corelight.publication.zeek.state", "archive_publication", "on_schedule"],
+        ["corelight.source.zeek.inspection", "inspection_completeness", "incomplete"]]) {
+        put("capture_telemetry", "zabbix_items", sensor, null, null, null,
+          { layer: "monitoring", tap_id: TAP, output: "M4", key, stage, observation });
+      }
+    }
 
     // Security detections from two sources, and a control problem that is not a detection.
     const detection = (id, c, extra) => put("security_detection", c.source || "utmstack_alerts", c.source_node || c.destination_node || "detection:utmstack:" + id, null, c.source_node ? c.destination_node || null : null, null, Object.assign({ layer: "security", provider: "utmstack", record_id: id, reason: null, protocol: "TCP", direction_basis: "address_scope", workflow_status: "Open", disposition: null, active: true, first_seen: old(80), last_seen: old(12), source_match: c.source_node ? "current IP address" : null, destination_match: c.destination_node ? "current IP address" : null, providers: ["utmstack"], report_count: 1, reports: [], reported_by: "sensor · packet-sensor" }, c), extra);
@@ -168,6 +193,12 @@
         reports: [{ provider: "utmstack", record_id: "a1", name: "Remote code execution attempt", severity_label: "high", started_at: old(80) }, { provider: "zabbix", record_id: "7", name: "IDS: exploit signature", severity_label: "high", started_at: old(78), url: "https://zabbix.example.test/event" }] });
       detection("a2", { name: "Repeated failed sign-in", reason: "Credential access", severity_label: "medium", severity_rank: 2, source_ip: "192.0.2.31", source_node: mac(31), destination_ip: "198.51.100.20", destination_port: 22, destination_node: guest(101), direction: "internal" });
       detection("a3", { name: "Beacon to a rare host", severity_label: "low", severity_rank: 1, source_ip: "192.0.2.33", source_node: mac(33), destination_ip: "203.0.113.77", destination_port: 8443, direction: "outbound", active: false, workflow_status: "Completed", disposition: "false positive" });
+    }
+    if (options.dense) {
+      detection("nat1", { name: "Unattributed connection", severity_label: "medium", severity_rank: 2, source_ip: "198.51.100.1",
+        source_address_owner: fw, source_nat_boundary: fw, source_match: "Unresolved attribution at the NAT boundary", destination_ip: "203.0.113.240" });
+      detection("nat2", { name: "Unrelated gateway peer", severity_label: "low", severity_rank: 1, source_ip: "198.51.100.1",
+        source_address_owner: fw, source_nat_boundary: fw, source_match: "Unresolved attribution at the NAT boundary", destination_ip: "203.0.113.241" });
     }
     problem(fw, "1", 50, "Intrusion signatures are 9 days old", 2, "security_control");
 
@@ -180,6 +211,10 @@
     if (options.dense) {
       put("interface_configuration", "fortigate_interface_config:branch", fw, "branch-lan", null, null,
         { layer: "logical", vdom: "branch", interface_type: "aggregate", fortilink: true, addresses: ["203.0.113.1/27"] });
+      put("hardware_switch_membership", "fortigate_hardware_switches:branch", fw, "branch-member", fw, "branch-switch",
+        { layer: "logical", vdom: "branch", vrf: 3, configured: true });
+      put("vpn_tunnel", "fortigate_ipsec_config:branch", fw, "site-tunnel", null, null,
+        { layer: "logical", vdom: "branch", bound_interface: "branch-lan", peer_gateway: "203.0.113.254", configured: true, operational_state: "unknown" });
       put("interface_configuration", "fortigate_interface_config:branch", fw, "Branch VPN", null, null,
         { layer: "logical", vdom: "branch", interface_type: "tunnel", addresses: ["203.0.113.33/30"] });
       put("zone_membership", "fortigate_zones:branch", fw, "Branch VPN", null, null, { layer: "logical", vdom: "branch", zone: "VPN zone" });

@@ -106,7 +106,7 @@ from .logic import (
     subnet_hosts,
 )
 from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
-from .paths import inline_adjacencies
+from .paths import connectivity, inline_adjacencies
 from .physical import PhysicalEndpoints, controller_interface, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
@@ -224,6 +224,7 @@ class Node:
     interfaces: list[dict[str, Any]] | None = None
     topology_role: str | None = None
     endpoint_type: str | None = None
+    connectivity: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1660,6 +1661,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             mac = normalize_mac(hub.get("mac") or own.get("mac") or rec.get("mac"))
             product = self._device_evidence({**own, "snmp": self._snmp_info(hub)}, mac)
             console = gaming_endpoint(product)
+            home_switch = smart_home_switch(product)
             text = manage.stored_text(hub)
             role = text["fields"].get("Topology role", "").strip().casefold().replace(" ", "_")
             if role not in {"router", "firewall", "isp", "switch", "access_point", "endpoint", "remote_site", "remote_gateway"}:
@@ -1676,7 +1678,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                             hostname=own.get("hostname"), vendor=own.get("vendor"), label=hub.get("name"),
                         )).auto):
                     role = "endpoint"
-            if (console or smart_home_switch(product)) and hub["id"] != ROOT_HUB_ID and not hub.get("forti_serial"):
+            if (console or home_switch) and hub["id"] != ROOT_HUB_ID and not hub.get("forti_serial"):
                 role = "endpoint"
             if role in ("remote_site", "remote_gateway") and not hub.get("parent_locked"):
                 parent = None
@@ -1690,7 +1692,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 source="hub", hub_type=hub.get("type", HUB_OTHER), hub_source=hub.get("source", "manual"),
                 ip_changes=rec.get("ip_changes", 0),
                 vendor=own.get("vendor"),
-                topology_role=role, endpoint_type="gaming" if console and role == "endpoint" else None, **text,
+                topology_role=role, endpoint_type=("gaming" if console else "smart_home_switch" if home_switch else None)
+                if role == "endpoint" else None, **text,
             )
         if self._tables or self._ap_clients:
             sources.add(PLACE_SNMP)
@@ -1810,10 +1813,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         evidence = [row for item in result.values() for row in item["evidence"] or ()]
         endpoints = TopologyEndpoints(result, evidence)
         projected = [endpoints.project(row) for row in evidence]
+        connection_states = connectivity({
+            endpoints.redirects.get(key, key): {"status": node.status, "role": node.topology_role}
+            for key, node in nodes.items() if node.kind in ("hub", "device")
+        }, projected)
         supporting = {id(row): list(pair) for pair, rows in inline_adjacencies(projected).items() for row in rows}
         inline_by_row = {id(raw): supporting[id(row)] for raw, row in zip(evidence, projected, strict=True) if id(row) in supporting}
         for key, item in result.items():
             node = nodes[key]
+            node.connectivity = connection_states.get(endpoints.redirects.get(key, key))
             annotated = []
             for row in item["evidence"] or ():
                 resolved = endpoints.project(row, annotate=True)

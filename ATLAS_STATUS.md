@@ -248,3 +248,18 @@ This checkpoint starts at `14b5914dfc9e3d0f52ad92eecc77f8cc0508f867`. The isolat
 | Corelight | One saved monitoring object has application items for archive publication and inspection. Neither saved sensor record established receiver receipt. The backend keeps sensor identity, source event time, inspection, archive publication and receiver ingestion independent. Missing measurements stay unknown. The other sensor's installed capabilities, current sensor measurements and receiver ingestion remain unverified. |
 
 This phase used the saved evidence and the existing isolated acceptance tests. Configuration schemas, entity IDs, recorder history and rollback procedures were retained. The managed workspace protects the canonical Git metadata, so publication uses a temporary bare Git store against the canonical working tree.
+
+### Phase 104 · RC14 dashboard integration and isolated acceptance
+
+The integration starts at `3230c516efc37a2c22d1f425bed2df74ae36b28a`. Both Phase 103 manifests passed SHA-256 verification. Acceptance used the isolated Home Assistant fixture and the expanded synthetic preview.
+
+| Dashboard | Accepted behavior |
+| --- | --- |
+| Overview and Physical | Classified devices retain their Home Assistant identities. Search and details show canonical identities, verified sites and gateway roles. Physical retains the ISP handoff, Garland inline pairs, FortiSwitch hierarchy, controller uplinks, canonical port anchors and the distinction between verified cabling, learned reachability and unresolved attachment. |
+| Logical and Virtual | Hardware-switch membership, scoped interfaces and routes, FortiLink, VLANs and configured VPN peers are visible. Operational VPN state follows the supplied evidence. The Proxmox host, physical NIC, bridge and VM/LXC flow retains canonical NIC anchors. |
+| Wireless and TAP | Wired and mesh paths use canonical port labels and keep verified sites separate. Garland replication, cable and link state, directional delivery, NIC ingress, processing, archive publication, inspection and receiver ingestion use independent evidence. Corelight capabilities are shown per sensor. The configured reads supply no FortiGate SPAN observations. |
+| Performance and Security | Both managed FortiSwitches appear with directional rates, exact cumulative counters, active discard rates, administrative and operational state, and partial coverage. Detections retain endpoint attribution, candidate paths and explicit NAT uncertainty. Unattributed gateway addresses do not join unrelated detections. |
+
+All eight dashboards passed in Chromium and WebKit at 1920×1080 and 1366×768 in isolated Home Assistant 2026.12.2 and the preview. The dense Physical graph showed 26 collapsed nodes at 13.5 CSS px, with zero overlapping boxes or labels, duplicate anchors or bypasses around the verified inline pairs. Fit, actual size, scrolling, navigation, keyboard controls and Basecamp interactions passed. Full regression passed with **502 Python tests, 7 skips, 3 subtests and 78 frontend tests**. Home Assistant logs contained zero NetOrbit problems, and the redacted change scan found zero credential leaks.
+
+Installed identities and cabling, site and uplink bindings, FortiGate SPAN and operational VPN behavior, installed FortiSwitch and Zabbix sample reconciliation, sensor capabilities and receiver ingestion, and event-specific NAT attribution still require live acceptance. Synthetic measurements, screenshots and logs are retained at `/tmp/netorbit-phase104.0WkG5g/evidence/`. Publication uses a temporary bare Git store because the canonical metadata is read-only.

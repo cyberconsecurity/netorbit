@@ -1213,7 +1213,7 @@ test("virtual graph shows configured bridge memberships, guests, and only verifi
   // Guest NICs are rows of their guest. The unused NIC is listed on the host, not drawn as a loose box.
   const qemu = graph.nodes.find((node) => node.key === vm), container = graph.nodes.find((node) => node.key === lxc);
   assert.deepEqual([...qemu.ports.values()].map((p) => [p.label, p.stale]), [["net0 · Configured VLAN 40", true]]);
-  assert.deepEqual([...container.ports.keys()], ["eth0 · Configured VLAN 17 · 198.51.100.42/24"]);
+  assert.deepEqual([...container.ports].map(([key, port]) => [key, port.label]), [["net0", "eth0 · Configured VLAN 17 · 198.51.100.42/24"]]);
   assert.equal(graph.nodes.some((node) => node.label === "eno2"), false);
   assert.deepEqual(graph.lanes.map((lane) => [lane.label, lane.guests, lane.loose.map((i) => i.name)]), [["pve-lab", 2, ["eno2"]]]);
   const closed = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host]));
