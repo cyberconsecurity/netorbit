@@ -360,6 +360,8 @@ No new RC16 application defect was reproduced. No application, configuration, pa
 
 ## ATLAS-DEF-017 · Atlas snapshot retention
 
+Status is **Operationally Accepted** in RC17. Production persisted all eight capture measurements within the 4 MiB limit with accurate omission reporting and zero unexplained journal or confirmed topology loss.
+
 The LEV-005 follow-up confirmed eight enabled and supported capture items on one monitored Proxmox host. All eight passed the installed collector filters and matched two verified NICs and their bridges. Atlas associated them with the correct virtual interfaces and published them through the gateway entity. The persistence budget skipped the oversized gateway record as a whole.
 
 Atlas now retains node identities, collection status, essential topology and capture evidence, including the associated source measurements, before lower-priority telemetry. Selection is deterministic and the serialized snapshot stays within 4 MiB. Monitoring reports omitted records separately from live collector availability. The existing entities and live evidence ownership are preserved, and the confirmed-facts baseline and bounded journal remain independent of snapshot selection.
@@ -409,3 +411,13 @@ Three scheduled discovery cycles persisted all eight correctly identified Proxmo
 The final cutover retained 502 of 512 journal entries with ten justified capacity evictions. Across the complete deployment window, 485 of the original 512 entries remained after 27 justified evictions. There was zero unexplained displacement or confirmed topology loss. Completed controller snapshots corroborated the transient wireless associations that produced matching add/remove records.
 
 Full HA backup `a9d580de`, the verified RC16 rollback archives, exact cutover journals and private acceptance receipts remain protected. Three earlier automatic rollbacks restored RC16 and passed continuity checks. The acceptance runner was corrected to wait for an RC17 checkpoint, use the installed browser runtime, and corroborate transient wireless events. The final RC17 cutover was accepted without rollback. One existing UniFi port scope and one existing wireless scope remained unavailable. The live H2H SPAN destination, directional delivery, current receiver receipt and complete H2H forwarding remain unverified.
+
+### Phase 113.5 · Operationally Accepted
+
+Verified the running RC17 application files on HA 2026.12.3 against the release manifest, the permanent RC17 package checksums and the sealed records for the accepted cutover and all three guarded rollbacks. Retained backup `a9d580de`, the verified RC16 rollback material, the exact cutover journal, the complete private RC17 recovery directory and prior accepted recovery releases. The active rollback tree, its verification extract and the shared deployment bundle remain available for the guarded rollback procedure.
+
+Targeted cleanup reclaimed 16,176 KiB on HAOS and 141,496 KiB on the release host. Removed redundant failed-attempt application copies and rollback extracts, duplicate release staging and evidence, and verified disposable checkouts. Unique validation records, runtime-owned bytecode in the isolated test directory and the closure publication checkout were retained.
+
+Home Assistant revoked the temporary administrator credential, and certificate-validated HTTPS returned HTTP 401. The release-host handoff covers deletion of the revoked local file and guarded synchronization of the canonical checkout, both on read-only mounts in the execution workspace.
+
+Phase 112 evidence gaps remain open. RC17 resolved persistence of the eight LEV-005 capture measurements. Directional TAP delivery, current receiver receipt, the live H2H SPAN destination and its forwarding exclusion, complete H2H forwarding, and the remaining collector coverage gaps still require independent evidence.
