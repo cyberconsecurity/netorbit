@@ -385,3 +385,17 @@ Focused validation passed 42 Python tests and two frontend checks. Consolidated 
 The first recorded reconcile now uses the loaded checkpoint's omission counts, including an empty count from a complete checkpoint. The two-restart regression and review probe confirm that prior omissions clear after a complete checkpoint and stay cleared across repeated saves. Focused validation passed 23 history tests and the retention-panel check.
 
 The accepted stress observation remains about 0.3 seconds of synchronous reconciliation for 4,096 metrics and 2,048 nodes. The local probe measured 0.32 seconds at `1554920` and 0.31 seconds with this correction. Snapshot packing took 0.04 seconds and executor encoding took 0.02 seconds in both runs.
+
+## Network Atlas 2026.12.0rc17
+
+Release source `cb17dbd4ef2aec0ad4b2d586b2afa353ac2f0dba` adds RC17 metadata to the independently accepted `239ed902866043ca82da88ffdd27b1be0131e783` checkpoint. Consolidated regression passed 497 Python tests with 7 skips, 41 Corelight tests with 3 passing subtests, and 84 frontend tests.
+
+Isolated Home Assistant 2026.12.3 passed RC16 → RC17 → RC16 → RC17. All 16 entity IDs, 70 journal entries, 95 confirmed facts, settings, saved dashboard, manual placements, certificate, WLAN identity and monitoring bindings were preserved. The three transitions retained 164, 192 and 220 preceding recorder rows respectively. The eight capture items and their source-linked evidence persisted on RC17. The installed candidate retained 512 journal entries in a 4,193,872-byte stress snapshot, including the Home Assistant envelope. Owner fairness, genuine topology changes, omission reporting across two restarts and the RC16 VLAN journal retention limits passed.
+
+Chromium verified all eight views, the served RC17 card and keyboard expansion of snapshot retention at 420 px using an installed-build pressure report. The HA log check reported zero NetOrbit problems. ZIP and uncompressed USTAR verification matched all 38 tested application files. The HAOS handoff passed synthetic cutover, rollback and failed-start recovery checks. RC16 remains the production baseline. The private release target is `local/releases/2026.12.0rc17` and the guarded host handoff verifies placement and checkout synchronization.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `netorbit.zip` | `3ad1574040a60d5753718113c4f1ef830ee49977e6efda8a80212c9a9595b7cb` |
+| `netorbit-2026.12.0rc17.tar` | `322240979dad3580b1fc040f4f77ed89f7b3093f9220e46a3ce800a9c35eb919` |
+| `SHA256SUMS.txt` | `5f03f92b9b2d2a8c27f2e0183f015eb90b1288daf4c52bbb12165504b49101ea` |
