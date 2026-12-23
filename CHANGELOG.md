@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.0rc17
 
 - Keep the RC16 Atlas journal retention budget within the 4 MiB snapshot limit. Save compact JSON and preserve essential topology, capture measurements and learned reachability ahead of bulk telemetry.
 - Retain evidence fairly across devices. Show current snapshot omissions separately from evidence that was unavailable to carry forward after a restart.
