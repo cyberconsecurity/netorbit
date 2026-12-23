@@ -399,3 +399,13 @@ Chromium verified all eight views, the served RC17 card and keyboard expansion o
 | `netorbit.zip` | `3ad1574040a60d5753718113c4f1ef830ee49977e6efda8a80212c9a9595b7cb` |
 | `netorbit-2026.12.0rc17.tar` | `322240979dad3580b1fc040f4f77ed89f7b3093f9220e46a3ce800a9c35eb919` |
 | `SHA256SUMS.txt` | `5f03f92b9b2d2a8c27f2e0183f015eb90b1288daf4c52bbb12165504b49101ea` |
+
+### Phase 113.4 · RC17 production acceptance
+
+Production accepted `2026.12.0rc17` on Home Assistant 2026.12.3 from published checkpoint `56421bf` on December 23. All 164 entity IDs, settings, the saved dashboard, manual evidence, WLAN reconciliation, monitoring bindings and sampled recorder history passed continuity checks. All eight views passed replay using the verified served card and live state. Monitoring expansion and the retention panel passed at 420 px.
+
+Three scheduled discovery cycles persisted all eight correctly identified Proxmox capture measurements and their capture-stage links. The final checkpoint contains 1,238 confirmed facts with zero pending owners and all 150 pre-cutover confirmed topology facts. The complete store finished at 4,193,107 bytes and peaked at 4,193,267 bytes during the final acceptance window. The final report identifies 3,362 omitted lower-priority evidence rows and zero prior omissions. Scheduled scans took 26.6–30.5 seconds. Core logs showed zero new NetOrbit errors or blocking updates.
+
+The final cutover retained 502 of 512 journal entries with ten justified capacity evictions. Across the complete deployment window, 485 of the original 512 entries remained after 27 justified evictions. There was zero unexplained displacement or confirmed topology loss. Completed controller snapshots corroborated the transient wireless associations that produced matching add/remove records.
+
+Full HA backup `a9d580de`, the verified RC16 rollback archives, exact cutover journals and private acceptance receipts remain protected. Three earlier automatic rollbacks restored RC16 and passed continuity checks. The acceptance runner was corrected to wait for an RC17 checkpoint, use the installed browser runtime, and corroborate transient wireless events. The final RC17 cutover was accepted without rollback. One existing UniFi port scope and one existing wireless scope remained unavailable. The live H2H SPAN destination, directional delivery, current receiver receipt and complete H2H forwarding remain unverified.
