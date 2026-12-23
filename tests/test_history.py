@@ -380,16 +380,36 @@ def test_restart_distinguishes_current_omissions_from_unavailable_carry_forward(
     hist.reconcile(state, SITE_SCOPES, NOW, 30, HUB)
     same_snapshot = hist.payload()
     assert same_snapshot["snapshot_retention"] == {"status": "partial", "omitted": {"other": 3}, "previous_omitted": {}}
-    restored = AtlasHistory.load(same_snapshot)
+    restored = AtlasHistory.load(json.loads(_encode_snapshot(same_snapshot))["data"])
     later = NOW + timedelta(minutes=1)
     cold = _state(status=None, time=later)
     restored.reconcile(cold, SITE_SCOPES, later, 30, HUB, record_changes=False)
     assert restored.payload() == same_snapshot
     restored.reconcile(cold, SITE_SCOPES, later, 30, HUB)
     current_snapshot = restored.payload()
-    assert current_snapshot["snapshot_retention"] == {"status": "complete", "omitted": {}, "previous_omitted": {"other": 3}}
-    assert AtlasHistory.load(current_snapshot).payload() == current_snapshot
+    first_report = {"status": "complete", "omitted": {}, "previous_omitted": {"other": 3}}
+    assert current_snapshot["snapshot_retention"] == first_report
+    later += timedelta(minutes=1)
+    restored.reconcile(cold, SITE_SCOPES, later, 30, HUB)
+    current_snapshot = restored.payload()
+    assert current_snapshot["snapshot_retention"] == first_report
+    assert restored.payload() == current_snapshot
     assert restored.changes == []
+
+    restarted = AtlasHistory.load(json.loads(_encode_snapshot(current_snapshot))["data"])
+    assert restarted.payload() == current_snapshot
+    later += timedelta(minutes=1)
+    restarted.reconcile(cold, SITE_SCOPES, later, 30, HUB, record_changes=False)
+    assert restarted.payload() == current_snapshot
+    restarted.reconcile(cold, SITE_SCOPES, later, 30, HUB)
+    complete_report = {"status": "complete", "omitted": {}, "previous_omitted": {}}
+    assert restarted.payload()["snapshot_retention"] == complete_report
+    later += timedelta(minutes=1)
+    restarted.reconcile(cold, SITE_SCOPES, later, 30, HUB)
+    latest = restarted.payload()
+    assert latest["snapshot_retention"] == complete_report
+    assert restarted.payload() == latest
+    assert restarted.changes == []
 
 
 def test_snapshot_selection_is_deterministic_and_discloses_capture_omission(monkeypatch):

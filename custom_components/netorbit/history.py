@@ -389,7 +389,7 @@ class AtlasHistory:
         if record_changes:
             saved, omitted, ranked = self._bounded(reconciled, shared)
             self._journal({key: current[key] for key in saved}, shared, now, oldest)
-            if self._snapshot_rows is None and self.omissions:
+            if self._snapshot_rows is None and self.omissions is not None:
                 # A restart can only carry forward the rows present in the loaded checkpoint.
                 self.previous_omissions = self.omissions
             self.nodes, self.omissions, self._snapshot_rows = saved, omitted, ranked

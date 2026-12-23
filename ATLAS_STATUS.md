@@ -379,3 +379,9 @@ The Atlas store now writes compact JSON with the RC16 journal budget and remains
 Across nine local runs with 1,500 or 4,000 bulk gateway rows, median synchronous snapshot packing fell from 39.8 to 8.1 ms and from 81.0 to 10.3 ms, respectively. Reconciliation measured 62.4 to 59.8 ms and 143.8 to 142.8 ms. Home Assistant now encodes and writes the prepared snapshot in its storage executor. Synthetic pressure probes verified exact omission counts with ASCII, accented and astral text. They retained all 200 learned reachability records, compared with six at `630b8e6`.
 
 Focused validation passed 42 Python tests and two frontend checks. Consolidated regression passed 497 Python tests with 7 skips, 41 Corelight tests with 3 passing subtests, and 84 frontend tests.
+
+### REV-017.6a · Restart omission reporting
+
+The first recorded reconcile now uses the loaded checkpoint's omission counts, including an empty count from a complete checkpoint. The two-restart regression and review probe confirm that prior omissions clear after a complete checkpoint and stay cleared across repeated saves. Focused validation passed 23 history tests and the retention-panel check.
+
+The accepted stress observation remains about 0.3 seconds of synchronous reconciliation for 4,096 metrics and 2,048 nodes. The local probe measured 0.32 seconds at `1554920` and 0.31 seconds with this correction. Snapshot packing took 0.04 seconds and executor encoding took 0.02 seconds in both runs.
