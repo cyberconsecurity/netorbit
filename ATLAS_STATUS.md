@@ -357,3 +357,11 @@ Read-only verification against RC16 checkpoint `0f7efcc` on December 22 local ti
 | LEV-005 · Blind spots | The first snapshot contained four unsupported Corelight items. The follow-up snapshot also reported YARA file rate as unsupported. RC16 acceptance recorded one unavailable UniFi port scope. Current receiving-interface measurements could not be matched to the accepted Proxmox capture ports. Keep unsupported or uncorrelated measurements unknown and retain the independent cadence, inspection and collector states. Reuse existing per-port evidence to close these gaps as it becomes available. |
 
 No new RC16 application defect was reproduced. No application, configuration, packaging or monitoring changes were made.
+
+## ATLAS-DEF-017 · Atlas snapshot retention
+
+The LEV-005 follow-up confirmed eight enabled and supported capture items on one monitored Proxmox host. All eight passed the installed collector filters and matched two verified NICs and their bridges. Atlas associated them with the correct virtual interfaces and published them through the gateway entity. The persistence budget skipped the oversized gateway record as a whole.
+
+Atlas now retains node identities, collection status, essential topology and capture evidence, including the associated source measurements, before lower-priority telemetry. Selection is deterministic and the serialized snapshot stays within 4 MiB. Monitoring reports omitted records separately from live collector availability. The existing entities and live evidence ownership are preserved, and the confirmed-facts baseline and bounded journal remain independent of snapshot selection.
+
+The synthetic eight-item case reproduced the gateway omission on RC16 and passed with the fix. Focused validation passed 33 Python tests. Consolidated regression passed 488 Python tests with 7 skips, 41 Corelight checks and 84 frontend tests. Chromium smoke-tested all eight views with synthetic data and verified the expandable retention panel at 420 px. The 512-entry journal survived restart and monitoring turnover, and a real topology change caused only the expected evictions. The change is ready for review. Production remains on accepted RC16.

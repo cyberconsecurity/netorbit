@@ -1538,6 +1538,17 @@ test("Capture details separate missing ingress, application processing and recei
   assert.doesNotMatch(html, /No RX in this sample|Receiver receipt reported|Unrelated positive processing|Packet loss/);
 });
 
+test("Monitoring exposes snapshot omissions separately from successful live collection", () => {
+  const states = [atlasState("hub:gateway", "Fixture gateway", {
+    topology_collections: { zabbix_items: { status: "success", reasons: [] } },
+    snapshot_retention: { status: "partial", omitted: { capture: 2, other: 40 } },
+  })];
+  const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(html, /Collector availability[\s\S]*Zabbix items success[\s\S]*Snapshot retention · evidence omitted/);
+  assert.match(html, /2 capture records[\s\S]*40 other evidence records/);
+  assert.doesNotMatch(html, /Zabbix items partial|Packet loss|RX observed/);
+});
+
 test("One sensor receipt appears once when two TAP outputs share the sensor", () => {
   const tap = "tap:fixture", sensor = "hub:fixture-sensor", stamp = "2026-01-01T12:00:00+00:00";
   const key = "corelight.export.last_received[utmstack]", value = Date.parse(stamp) / 1000;

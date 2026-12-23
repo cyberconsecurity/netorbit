@@ -11,8 +11,9 @@ from homeassistant.core import HomeAssistant
 from custom_components.netorbit import history as history_store
 from custom_components.netorbit.history import AtlasHistory, MAX_CHANGES, MAX_STORAGE_BYTES
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory, LldpNeighbor
+from custom_components.netorbit.tap import capture_paths
 from custom_components.netorbit.topology import CollectionStatus, ObservationSnapshot
-from custom_components.netorbit.zabbix import ZabbixConnection, ZabbixSnapshot, _event, _host, _problem, zabbix_evidence
+from custom_components.netorbit.zabbix import ZabbixConnection, ZabbixSnapshot, _event, _host, _metric, _problem, zabbix_evidence
 
 from .test_auto_and_tools import AP_MAC, _network
 from .test_integration import _entry, _node_states, _setup
@@ -99,7 +100,7 @@ def test_monitoring_pages_cannot_shift_the_topology_snapshot_limit(monkeypatch):
         state = _state(rows=[_row("peer", stamp)], time=stamp)
         state["hub:gateway"] = {"identity": {"kind": "hub"}, "collections": statuses, "evidence": rows}
         result = hist.reconcile(state, scope, stamp, 30, HUB)
-        assert len(result["hub:gateway"]["evidence"]) == len(rows)
+        assert sum(r["freshness"] == "current" for r in result["hub:gateway"]["evidence"]) == len(rows)
         assert len(hist.nodes["hub:gateway"]["evidence"]) == 4
         assert hist.nodes[HUB]["evidence"][0]["remote_device"] == "peer"
         hist = AtlasHistory.load(hist.payload())
@@ -107,6 +108,7 @@ def test_monitoring_pages_cannot_shift_the_topology_snapshot_limit(monkeypatch):
 
 
 SITE_SCOPES = {"snmp": "enabled", "fortinet": "fixture", "zabbix": "fixture"}
+CAPTURE_SCOPES = {**SITE_SCOPES, "proxmox:fixture": "fixture"}
 GATEWAY, SWITCH, PHONE = "hub:gateway", "hub:switch", "00:00:5e:00:53:20"
 UNIFI = "unifi_ports:fixture"
 ENDPOINTS = [f"00:00:5e:00:53:{30 + i}" for i in range(6)]
@@ -175,6 +177,125 @@ def _populated(hist, when, count=MAX_CHANGES):
     hist.changes = [{"category": "link", "owner": "hub:earlier", "observed_at": (when + timedelta(minutes=i)).isoformat(),
                      "action": "added", "before": None, "after": {"remote_device": f"peer-{i}"}} for i in range(count)]
     return list(hist.changes)
+
+
+def _capture_site(when, background):
+    """Two TAP receives, two Proxmox bridges and the eight numeric items collected by Zabbix."""
+    start = _site(when, metrics=0)
+    stamp = when.isoformat()
+    host = "proxmox:fixture:node:capture-host"
+    tap = "tap:fixture"
+    ports = ("eno1", "vmbr1", "eno2", "vmbr2")
+    values = (32000, 0, 1500, 120)
+    capture_ids = {str(i) for i in range(1, 9)}
+    raw_items = [
+        {"itemid": str(2 * index + offset), "hostid": "44", "key_": f"{key}[{port}]", "state": "0",
+         "name": f"Interface {port}: {label}", "lastclock": str(int(when.timestamp())), "lastvalue": str(value),
+         "value_type": "3", "delay": "0", "master_itemid": "91", "units": units}
+        for index, (port, rx) in enumerate(zip(ports, values, strict=True))
+        for offset, (key, label, value, units) in enumerate((("net.if.in", "Bits received", rx, "bps"),
+                                                            ("net.if.status", "Operational status", 1, "")), 1)
+    ]
+    good = CollectionStatus("success", stamp, stamp)
+    snapshot = ZabbixSnapshot(
+        hosts=ObservationSnapshot([_host({"hostid": "44", "host": "capture-host", "status": "0"})], good),
+        items=ObservationSnapshot([_metric(row) for row in raw_items], good), master_cadences={"91": 60},
+    )
+    by_owner, statuses = zabbix_evidence(
+        ZabbixConnection("https://192.0.2.200", "test-only"), snapshot,
+        {host: {"dns": ["capture-host"], "interfaces": [{"name": port} for port in ports]}}, when,
+    )
+    metrics = [asdict(row) for row in by_owner[host]]
+    assert {r["context"]["item_id"] for r in metrics if r["relationship_type"] == "monitoring_metric"
+            and r["context"]["interface_resolution"] == "resolved"} == capture_ids
+    cables = []
+    for output, physical, bridge in (("M1", "eno1", "vmbr1"), ("M2", "eno2", "vmbr2")):
+        cables.extend((
+            {**_ev("manual_tap", "monitor_cabling", tap, output, stamp, host, physical,
+                   remote_device_resolution="resolved", remote_interface_resolution="resolved"), "classification": "confirmed"},
+            _ev("proxmox:fixture:node:capture-host:network", "virtual_bridge_membership", host, physical, stamp, host, bridge,
+                member_type="bridge", member_resolution="resolved"),
+        ))
+    paths, limited = capture_paths([*cables, *metrics], when)
+    assert not limited
+    assert sum(row.relationship_type == "capture_telemetry" for row in paths) == 8
+    # Like the live coordinator, publish virtual-only device evidence through the existing gateway sensor.
+    root = start[GATEWAY]
+    root["collections"].update(statuses)
+    root["collections"]["proxmox:fixture:node:capture-host:network"] = asdict(good)
+    root["evidence"].extend(
+        _ev("zabbix_items", "monitoring_metric", GATEWAY, None, stamp, item_id=str(1000 + i), key=f"net.if.in[port{i}]",
+            name=f"Interface lab-switching-stack port {i}: inbound throughput", sample_state="fresh", units="bps",
+            history=[[int(when.timestamp()) - sample * 60, 10000000 + sample + i] for sample in range(25)])
+        for i in range(background)
+    )
+    root["evidence"].extend([*cables, *metrics, *(asdict(path) for path in paths)])
+    return start, capture_ids
+
+
+def test_oversized_gateway_retains_capture_metrics_topology_and_full_journal_after_restart():
+    hist = AtlasHistory()
+    state, capture_ids = _capture_site(NOW, 4000)
+    hist.reconcile(state, CAPTURE_SCOPES, NOW, 30, GATEWAY)
+    prior = _populated(hist, NOW - timedelta(days=1))
+    # RC16 fitted whole owner records. This record alone is larger than its entire budget.
+    assert len(json.dumps({GATEWAY: hist.nodes[GATEWAY]})) > MAX_STORAGE_BYTES
+    saved = hist.payload()
+    assert len(json.dumps({"version": 1, "minor_version": 1, "key": "netorbit.fixture.atlas", "data": saved},
+                          indent=2).encode()) <= MAX_STORAGE_BYTES
+    root = saved["nodes"][GATEWAY]
+    assert root["collections"]["zabbix_items"]["status"] == "success"
+    report = saved["snapshot_retention"]
+    assert report["status"] == "partial" and report["omitted"]["other"] > 0
+    assert "capture" not in report["omitted"] and "topology" not in report["omitted"]
+
+    def check_rows(rows, freshness):
+        assert {r["context"].get("item_id") for r in rows if r["freshness"] == freshness} >= capture_ids
+        assert {r["context"].get("source_item_id") for r in rows if r["freshness"] == freshness} >= capture_ids
+        assert sum(r["relationship_type"] == "monitor_cabling" for r in rows) == 2
+        assert sum(r["relationship_type"] == "virtual_bridge_membership" and r["freshness"] == freshness for r in rows) == 2
+
+    check_rows(root["evidence"], "current")
+    restored = AtlasHistory.load(json.loads(json.dumps(saved)))
+    assert restored.omissions == report["omitted"] and restored.changes == prior
+    assert restored.nodes[GATEWAY]["evidence"] == root["evidence"]  # Includes more than 512 rows.
+    later = NOW + timedelta(minutes=1)
+    cold = _site(later, fortinet=None, snmp=None, unifi=None, metrics=0)
+    cold[GATEWAY]["collections"] = cold[GATEWAY]["evidence"] = None
+    # Manual TAP cabling is rebuilt from configuration while the collector is still cold.
+    cold[GATEWAY]["evidence"] = [row for row in state[GATEWAY]["evidence"] if row["relationship_type"] == "monitor_cabling"]
+    result = restored.reconcile(cold, CAPTURE_SCOPES, later, 30, GATEWAY, record_changes=False)
+    check_rows(result[GATEWAY]["evidence"], "stale")
+    state, _ = _capture_site(later, 3700)
+    restored.reconcile(state, CAPTURE_SCOPES, later, 30, GATEWAY)
+    assert restored.changes == prior
+    after = later + timedelta(minutes=1)
+    state[SWITCH]["evidence"][-1]["remote_device"] = "hub:replacement-ap"
+    restored.reconcile(state, CAPTURE_SCOPES, after, 30, GATEWAY)
+    assert restored.changes[:-2] == prior[2:]
+    assert {change["action"] for change in restored.changes[-2:]} == {"added", "removed"}
+
+
+def test_snapshot_selection_is_deterministic_and_discloses_capture_omission(monkeypatch):
+    state, capture_ids = _capture_site(NOW, 80)
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 40)
+    history = AtlasHistory(redaction_salt="a" * 64)
+    history.reconcile(state, SITE_SCOPES, NOW, 30, GATEWAY)
+    saved = history.payload()
+    rows = saved["nodes"][GATEWAY]["evidence"]
+    assert {row["context"].get("item_id") for row in rows} >= capture_ids
+    assert saved["snapshot_retention"]["omitted"].keys() == {"other"}
+    reordered = {key: {**node, "evidence": list(reversed(node["evidence"] or ()))}
+                 for key, node in reversed(list(state.items()))}
+    same = AtlasHistory(redaction_salt="a" * 64)
+    same.reconcile(reordered, SITE_SCOPES, NOW, 30, GATEWAY)
+    assert same.payload() == saved
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 19)
+    same.reconcile(reordered, SITE_SCOPES, NOW, 30, GATEWAY)
+    clipped = same.payload()
+    assert clipped["snapshot_retention"]["omitted"]["capture"] > 0
+    assert clipped["nodes"][GATEWAY]["collections"]["zabbix_items"]["status"] == "success"
+    assert same.changes == []
 
 
 def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal(monkeypatch):
@@ -286,7 +407,8 @@ def test_upgrade_from_a_bounded_snapshot_starts_a_baseline_instead_of_recording_
     legacy.pop("baseline")
     prior = _populated(hist, NOW - timedelta(days=1))
     legacy["changes"] = prior
-    assert not hist.nodes[SWITCH]["evidence"]
+    legacy.pop("snapshot_retention")
+    legacy["nodes"][SWITCH]["evidence"] = []  # Legacy owner-order clipping.
     monkeypatch.setattr(history_store, "MAX_EVIDENCE", 4096)
     upgraded = AtlasHistory.load(legacy)
     later = NOW + timedelta(minutes=1)

@@ -65,7 +65,8 @@ class NetOrbitNodeSensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity):
     _attr_translation_key = "node"
     _attr_has_entity_name = True
     # The port list of a big switch is long and changes with every link flap; history doesn't need it.
-    _unrecorded_attributes = frozenset({"ports", "interfaces", "relationship_evidence", "topology_collections", "connectivity"})
+    _unrecorded_attributes = frozenset({"ports", "interfaces", "relationship_evidence", "topology_collections", "connectivity",
+                                        "snapshot_retention"})
 
     def __init__(self, coordinator: NetOrbitCoordinator, key: str) -> None:
         super().__init__(coordinator)
@@ -132,6 +133,7 @@ class NetOrbitNodeSensor(CoordinatorEntity[NetOrbitCoordinator], SensorEntity):
             "connectivity": node.connectivity,
             "relationship_evidence": node.relationship_evidence,
             "topology_collections": node.topology_collections,
+            "snapshot_retention": node.snapshot_retention,
         }
 
     @callback

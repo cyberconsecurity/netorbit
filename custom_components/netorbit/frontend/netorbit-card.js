@@ -3711,7 +3711,17 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
   const index = netorbitAtlasIndex(entities, names);
   if (view === "overview") return noSitePanel(index);
   if (view === "physical") return noIdentityPanel(index);
-  if (view === "monitoring") return noCapturePanel(index, noCollectorCoverage(entities)) + noCorelightPanel(index, true);
+  if (view === "monitoring") {
+    const owner = entities.find((state) => state.attributes.snapshot_retention);
+    const snapshot = owner && owner.attributes.snapshot_retention;
+    const labels = { topology: "topology records", capture: "capture records", other: "other evidence records",
+      nodes: "nodes", interfaces: "interfaces", collections: "collection status records" };
+    const omissions = Object.entries((snapshot && snapshot.omitted) || {}).filter(([key, count]) => labels[key] && Number.isInteger(count) && count > 0);
+    const retention = omissions.length ? `<details class="atlas-panel" data-keep="snapshot-retention"><summary>Snapshot retention · evidence omitted</summary>
+      <p>Storage limits affect evidence available after a restart. Live collector status is reported separately.</p>
+      <ul>${omissions.map(([key, count]) => `<li>${noEsc(`${count.toLocaleString()} ${labels[key]}`)}</li>`).join("")}</ul></details>` : "";
+    return noCapturePanel(index, noCollectorCoverage(entities)) + retention + noCorelightPanel(index, true);
+  }
   if (view === "performance") return (filters.category === "application" ? noCorelightPanel(index) : noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index));
   const collections = noCollectorCoverage(entities);
   if (view === "logical") {

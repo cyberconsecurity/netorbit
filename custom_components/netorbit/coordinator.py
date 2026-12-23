@@ -222,6 +222,7 @@ class Node:
     port_speed: int | None = None  # that port's link speed in Mb/s, when the switch reports it
     relationship_evidence: list[dict[str, Any]] | None = None
     topology_collections: dict[str, Any] | None = None
+    snapshot_retention: dict[str, Any] | None = None
     interfaces: list[dict[str, Any]] | None = None
     topology_role: str | None = None
     endpoint_type: str | None = None
@@ -312,6 +313,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         )
         self._atlas = AtlasHistory()
         self._atlas_checkpoint: datetime | None = None
+        self._atlas_snapshot_retention: dict[str, Any] | None = None
         self._seen: dict[str, dict[str, Any]] = {}
         self._legacy_mac_keys: dict[str, str] = {}
         self._initialized = False
@@ -387,6 +389,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         # first sweep is still running.
         self._topology = Topology(hub_parent=dict(data.get("hub_parent") or {}))
         self._atlas = AtlasHistory.load(await self._atlas_store.async_load())
+        if self._atlas.omissions is not None:
+            self._atlas_snapshot_retention = self._atlas.retention_report(self._atlas.omissions)
         self._privileged = await self._detect_privileges()
 
     async def _detect_privileges(self) -> bool | None:
@@ -1885,7 +1889,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.topology_collections = item["collections"]
         if record and (self._atlas_checkpoint is None or (now - self._atlas_checkpoint).total_seconds() >= 60):
             self._atlas_checkpoint = now
-            self._atlas_store.async_delay_save(self._atlas.payload, 10)
+            snapshot = self._atlas.payload()
+            self._atlas_snapshot_retention = snapshot["snapshot_retention"]
+            self._atlas_store.async_delay_save(lambda: snapshot, 10)
+        nodes[f"hub:{ROOT_HUB_ID}"].snapshot_retention = self._atlas_snapshot_retention
 
     def _attach_ports(self, nodes: dict[str, Node]) -> None:
         """Keep the port view and the layout's legacy node-to-port associations."""
