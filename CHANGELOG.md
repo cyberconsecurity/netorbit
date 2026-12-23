@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a UTMStack 11 adapter to the Corelight receiver probe. It reads current receipt through the Elasticsearch log search, because UTMStack 11 has no Log Analyzer SQL API.
+
 ## 2026.12.0rc17
 
 - Keep the RC16 Atlas journal retention budget within the 4 MiB snapshot limit. Save compact JSON and preserve essential topology, capture measurements and learned reachability ahead of bulk telemetry.

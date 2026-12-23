@@ -176,6 +176,35 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual((result["probe_state"], result["latency_s"]), ("fresh", 20))
         self.assertEqual(result["last_received"], NOW - 10)
 
+    def test_utmstack_v11_search_reads_indexed_receipt_and_nested_stream(self):
+        settings = dict(self.settings, adapter="utmstack-v11", data_type="syslog",
+                        sensor_field="dataSource", sensor="192.0.2.20", source_field="event.zeekPath", source="http")
+        document = {"dataType": "syslog", "dataSource": "192.0.2.20", "raw": "private fixture",
+                    "event": {"zeekPath": "http"}, "deviceTime": "2030-01-01T00:10:00.123456Z",
+                    "@timestamp": "2030-01-01T00:10:20.123456789Z"}
+
+        def query(method, url, headers, body=None, expect=dict):
+            self.assertEqual((method, expect), ("POST", list))
+            self.assertTrue(url.startswith(self.settings["origin"] + "/api/elasticsearch/search?"))
+            self.assertIn("indexPattern=v11-log-%2A", url)
+            self.assertIn("sort=%40timestamp%2Cdesc", url)
+            self.assertEqual(headers, {"Utm-Api-Key": "fixture"})
+            self.assertEqual([f["field"] for f in body], ["dataType", "dataSource", "event.zeekPath", "@timestamp"])
+            self.assertEqual(body[3]["operator"], "IS_BETWEEN")
+            return [dict(document)]
+
+        result = receiver.probe("utmstack", settings, NOW, query)
+        self.assertEqual((result["probe_state"], result["latency_s"], result["last_received"]), ("fresh", 20, NOW - 10))
+        self.assertNotIn("private fixture", json.dumps(result))
+        other = {**document, "event": {"zeekPath": "conn"}}
+        mismatch = receiver.probe("utmstack", settings, NOW, lambda *_, **__: [other])
+        self.assertEqual(mismatch["probe_state"], "unsupported_configuration")
+        empty = receiver.probe("utmstack", settings, NOW, lambda *_, **__: [])
+        self.assertEqual(empty["probe_state"], "no_recent_events")
+        for invalid in ({"ingestion_field": "deviceTime"}, {"source_field": "dataType"}, {"adapter": ["utmstack-v11"]}):
+            self.assertEqual(receiver.probe("utmstack", {**settings, **invalid}, NOW, query)["probe_state"],
+                             "unsupported_configuration")
+
     def test_missing_credentials_no_events_authentication_and_api_failure(self):
         config = dict(self.settings, adapter="utmstack-v12", data_type="corelight")
         for expected, details in (

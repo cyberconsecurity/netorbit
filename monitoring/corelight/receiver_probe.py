@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import (
     HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener,
 )
@@ -66,7 +66,7 @@ def origin(value):
     raise ProbeError("unsupported_configuration")
 
 
-def request_json(opener, method, url, headers, body=None):
+def request_json(opener, method, url, headers, body=None, expect=dict):
     request = Request(url, data=json.dumps(body).encode() if body is not None else None,
                       headers={"Accept": "application/json", "Content-Type": "application/json", **headers},
                       method=method)
@@ -77,7 +77,7 @@ def request_json(opener, method, url, headers, body=None):
             payload = response.read(32769)
         if len(payload) <= 32768:
             value = json.loads(payload)
-            if isinstance(value, dict):
+            if isinstance(value, expect):
                 return value
     except HTTPError as error:
         status = error.code
@@ -200,14 +200,55 @@ def epoch(value, unit):
     raise ProbeError("unsupported_configuration")
 
 
-ADAPTERS = {"humio": ("logscale", logscale), "utmstack": ("utmstack-v12", utmstack)}
+def document_field(document, name):
+    """Read a flat or nested indexed field without evaluating anything from configuration."""
+    if name in document:
+        return document[name]
+    value = document
+    for part in name.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def utmstack_v11(config, request, base, token, now):
+    # UTMStack 11 has no Log Analyzer SQL API. Its Elasticsearch search returns indexed log documents,
+    # where @timestamp is receipt and deviceTime is the source event time.
+    sensor, sensor_field = setting(config, "sensor"), setting(config, "sensor_field", FIELD)
+    data_type = setting(config, "data_type")
+    source, source_field = setting(config, "source"), setting(config, "source_field", FIELD)
+    if source_field == sensor_field or "dataType" in (sensor_field, source_field) or config.get(
+            "ingestion_field", "@timestamp") != "@timestamp":
+        raise ProbeError("unsupported_configuration")
+    stamp = "%Y-%m-%dT%H:%M:%SZ"
+    filters = [
+        {"field": "dataType", "operator": "IS", "value": data_type},
+        {"field": sensor_field, "operator": "IS", "value": sensor},
+        {"field": source_field, "operator": "IS", "value": source},
+        {"field": "@timestamp", "operator": "IS_BETWEEN",
+         "value": [time.strftime(stamp, time.gmtime(now - 86400)), time.strftime(stamp, time.gmtime(now))]},
+    ]
+    params = urlencode({"page": 1, "size": 1, "top": 1, "indexPattern": "v11-log-*", "sort": "@timestamp,desc"})
+    row = one_row(request("POST", f"{base}/api/elasticsearch/search?{params}", {"Utm-Api-Key": token}, filters,
+                          expect=list))
+    if row is None:
+        return None
+    document = row.get("_source", row)
+    if not isinstance(document, dict) or document_field(document, sensor_field) != sensor or document_field(
+            document, source_field) != source or document.get("dataType") != data_type:
+        raise ProbeError("unsupported_configuration")
+    return epoch(document.get("deviceTime"), "utc"), epoch(document.get("@timestamp"), "utc")
+
+
+ADAPTERS = {"humio": {"logscale": logscale}, "utmstack": {"utmstack-v12": utmstack, "utmstack-v11": utmstack_v11}}
 
 
 def probe(name, config, now, request=None):
     try:
-        adapter_name, read = ADAPTERS[name]
-        if not isinstance(config, dict) or config.get("adapter") != adapter_name:
+        if not isinstance(config, dict) or config.get("adapter") not in ADAPTERS[name]:
             raise ProbeError("unsupported_configuration")
+        read = ADAPTERS[name][config["adapter"]]
         token = config.get("credential")
         if not token:
             raise ProbeError("missing_credentials")
@@ -218,8 +259,8 @@ def probe(name, config, now, request=None):
             context = ssl.create_default_context(cafile=config.get("ca_file"))
             opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
 
-            def request(method, url, headers, body=None):
-                return request_json(opener, method, url, headers, body)
+            def request(method, url, headers, body=None, expect=dict):
+                return request_json(opener, method, url, headers, body, expect)
 
         freshness = config.get("freshness_s", 900)
         latency_limit = config.get("latency_s", 120)
