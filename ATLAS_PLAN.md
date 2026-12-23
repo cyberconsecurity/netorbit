@@ -31,6 +31,6 @@ The Zabbix 8.0 sensor package extends Phase 6 with read-only Corelight Software 
 
 Track CL-035 through CL-039 under the Corelight maintenance checkpoint in [ATLAS_STATUS.md](ATLAS_STATUS.md#corelight-collector-maintenance). Validate archive discovery and timestamp reconciliation, current gzip handling, bounded diagnostics, delayed telemetry, and the history-preserving upgrade and rollback before an approved live acceptance window.
 
-## RC6 and next step
+## Current state and next step
 
-RC6 covers shared identities, readable diagrams, isolated UniFi entries and threat-centered Security. The next action is live acceptance with the [RC6 guide](docs/ATLAS_RC6.md). Behavioral baselines and the Communications layer are outside RC6.
+See [Current state](ATLAS_STATUS.md#current-state) at the top of the status file.
