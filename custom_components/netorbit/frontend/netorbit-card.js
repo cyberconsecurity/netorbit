@@ -3714,12 +3714,16 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
   if (view === "monitoring") {
     const owner = entities.find((state) => state.attributes.snapshot_retention);
     const snapshot = owner && owner.attributes.snapshot_retention;
-    const labels = { topology: "topology records", capture: "capture records", other: "other evidence records",
+    const labels = { topology: "topology records", capture: "capture records", reachability: "learned reachability records", other: "other evidence records",
       nodes: "nodes", interfaces: "interfaces", collections: "collection status records" };
-    const omissions = Object.entries((snapshot && snapshot.omitted) || {}).filter(([key, count]) => labels[key] && Number.isInteger(count) && count > 0);
-    const retention = omissions.length ? `<details class="atlas-panel" data-keep="snapshot-retention"><summary>Snapshot retention · evidence omitted</summary>
-      <p>Storage limits affect evidence available after a restart. Live collector status is reported separately.</p>
-      <ul>${omissions.map(([key, count]) => `<li>${noEsc(`${count.toLocaleString()} ${labels[key]}`)}</li>`).join("")}</ul></details>` : "";
+    const omissionList = (counts) => Object.entries(counts || {}).filter(([key, count]) => labels[key] && Number.isInteger(count) && count > 0)
+      .map(([key, count]) => `<li>${noEsc(`${count.toLocaleString()} ${labels[key]}`)}</li>`).join("");
+    const omissions = omissionList(snapshot && snapshot.omitted);
+    const previous = omissionList(snapshot && snapshot.previous_omitted);
+    const retention = omissions || previous ? `<details class="atlas-panel" data-keep="snapshot-retention">
+      <summary>Snapshot retention · ${omissions ? "evidence omitted" : "prior omissions"}</summary>
+      ${omissions ? `<p>Evidence omitted from the current snapshot</p><ul>${omissions}</ul>` : ""}
+      ${previous ? `<p>Evidence omitted by the prior snapshot was unavailable to carry forward after restart. Later reads can restore it.</p><ul>${previous}</ul>` : ""}</details>` : "";
     return noCapturePanel(index, noCollectorCoverage(entities)) + retention + noCorelightPanel(index, true);
   }
   if (view === "performance") return (filters.category === "application" ? noCorelightPanel(index) : noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index));

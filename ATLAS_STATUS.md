@@ -365,3 +365,17 @@ The LEV-005 follow-up confirmed eight enabled and supported capture items on one
 Atlas now retains node identities, collection status, essential topology and capture evidence, including the associated source measurements, before lower-priority telemetry. Selection is deterministic and the serialized snapshot stays within 4 MiB. Monitoring reports omitted records separately from live collector availability. The existing entities and live evidence ownership are preserved, and the confirmed-facts baseline and bounded journal remain independent of snapshot selection.
 
 The synthetic eight-item case reproduced the gateway omission on RC16 and passed with the fix. Focused validation passed 33 Python tests. Consolidated regression passed 488 Python tests with 7 skips, 41 Corelight checks and 84 frontend tests. Chromium smoke-tested all eight views with synthetic data and verified the expandable retention panel at 420 px. The 512-entry journal survived restart and monitoring turnover, and a real topology change caused only the expected evictions. The change is ready for review. Production remains on accepted RC16.
+
+### Independent review corrections
+
+The Atlas store now writes compact JSON with the RC16 journal budget and remains within 4 MiB including the Home Assistant envelope. Each priority gives devices turns, including virtual devices whose evidence is stored by the shared gateway. Essential topology and capture are retained ahead of learned MAC and IP reachability, which is retained ahead of bulk telemetry. Evidence is normalized before sorting. Current omissions and prior checkpoint omissions that limited restart carry-forward are reported separately.
+
+| VLANs per entry in a 512-entry test journal | RC16 retained | `630b8e6` retained | Corrected after restart | Corrected snapshot bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 32 | 512 | 512 | 512 | 4,193,809 |
+| 64 | 446 | 349 | 446 | 4,193,603 |
+| 100 | 358 | 252 | 358 | 4,193,525 |
+
+Across nine local runs with 1,500 or 4,000 bulk gateway rows, median synchronous snapshot packing fell from 39.8 to 8.1 ms and from 81.0 to 10.3 ms, respectively. Reconciliation measured 62.4 to 59.8 ms and 143.8 to 142.8 ms. Home Assistant now encodes and writes the prepared snapshot in its storage executor. Synthetic pressure probes verified exact omission counts with ASCII, accented and astral text. They retained all 200 learned reachability records, compared with six at `630b8e6`.
+
+Focused validation passed 42 Python tests and two frontend checks. Consolidated regression passed 497 Python tests with 7 skips, 41 Corelight tests with 3 passing subtests, and 84 frontend tests.

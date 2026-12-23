@@ -1538,15 +1538,20 @@ test("Capture details separate missing ingress, application processing and recei
   assert.doesNotMatch(html, /No RX in this sample|Receiver receipt reported|Unrelated positive processing|Packet loss/);
 });
 
-test("Monitoring exposes snapshot omissions separately from successful live collection", () => {
+test("Monitoring separates current omissions, prior carry-forward gaps and live collection", () => {
   const states = [atlasState("hub:gateway", "Fixture gateway", {
     topology_collections: { zabbix_items: { status: "success", reasons: [] } },
-    snapshot_retention: { status: "partial", omitted: { capture: 2, other: 40 } },
+    snapshot_retention: { status: "partial", omitted: { capture: 2, other: 40 }, previous_omitted: { reachability: 5 } },
   })];
   const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
   assert.match(html, /Collector availability[\s\S]*Zabbix items success[\s\S]*Snapshot retention · evidence omitted/);
-  assert.match(html, /2 capture records[\s\S]*40 other evidence records/);
+  assert.match(html, /Evidence omitted from the current snapshot[\s\S]*2 capture records[\s\S]*40 other evidence records/);
+  assert.match(html, /prior snapshot was unavailable to carry forward after restart[\s\S]*5 learned reachability records/);
   assert.doesNotMatch(html, /Zabbix items partial|Packet loss|RX observed/);
+  states[0].attributes.snapshot_retention.omitted = {};
+  const historical = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
+  assert.match(historical, /Snapshot retention · prior omissions[\s\S]*5 learned reachability records/);
+  assert.doesNotMatch(historical, /Evidence omitted from the current snapshot/);
 });
 
 test("One sensor receipt appears once when two TAP outputs share the sensor", () => {

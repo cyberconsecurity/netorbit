@@ -92,7 +92,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .detect import NETWORK_VENDORS, Evidence, classify, gaming_endpoint, pretty_vendor, smart_home_switch
-from .history import AtlasHistory, DEFAULT_RETENTION_DAYS, HISTORY_VERSION, MAX_RETENTION_DAYS
+from .history import AtlasHistory, AtlasStorageEncoder, DEFAULT_RETENTION_DAYS, HISTORY_VERSION, MAX_RETENTION_DAYS
 from .logic import (
     compute_status,
     fallback_name,
@@ -310,6 +310,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._atlas_store: Store[dict[str, Any]] = Store(
             hass, HISTORY_VERSION, f"{DOMAIN}.{entry.entry_id}.atlas", private=True, atomic_writes=True,
+            encoder=AtlasStorageEncoder, serialize_in_event_loop=False,
         )
         self._atlas = AtlasHistory()
         self._atlas_checkpoint: datetime | None = None

@@ -6,10 +6,12 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 import json
 
+import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.json import prepare_save_json
 
 from custom_components.netorbit import history as history_store
-from custom_components.netorbit.history import AtlasHistory, MAX_CHANGES, MAX_STORAGE_BYTES
+from custom_components.netorbit.history import AtlasHistory, AtlasStorageEncoder, MAX_CHANGES, MAX_STORAGE_BYTES
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory, LldpNeighbor
 from custom_components.netorbit.tap import capture_paths
 from custom_components.netorbit.topology import CollectionStatus, ObservationSnapshot
@@ -179,6 +181,12 @@ def _populated(hist, when, count=MAX_CHANGES):
     return list(hist.changes)
 
 
+def _encode_snapshot(payload):
+    wrapper = {"version": 1, "minor_version": 1, "key": "netorbit.01JABCDEFGHJKMNPQRSTVWXYZ0.atlas", "data": payload}
+    _, encoded = prepare_save_json(wrapper, encoder=AtlasStorageEncoder)
+    return encoded.encode() if isinstance(encoded, str) else encoded
+
+
 def _capture_site(when, background):
     """Two TAP receives, two Proxmox bridges and the eight numeric items collected by Zabbix."""
     start = _site(when, metrics=0)
@@ -241,8 +249,7 @@ def test_oversized_gateway_retains_capture_metrics_topology_and_full_journal_aft
     # RC16 fitted whole owner records. This record alone is larger than its entire budget.
     assert len(json.dumps({GATEWAY: hist.nodes[GATEWAY]})) > MAX_STORAGE_BYTES
     saved = hist.payload()
-    assert len(json.dumps({"version": 1, "minor_version": 1, "key": "netorbit.fixture.atlas", "data": saved},
-                          indent=2).encode()) <= MAX_STORAGE_BYTES
+    assert len(_encode_snapshot(saved)) <= MAX_STORAGE_BYTES
     root = saved["nodes"][GATEWAY]
     assert root["collections"]["zabbix_items"]["status"] == "success"
     report = saved["snapshot_retention"]
@@ -276,6 +283,115 @@ def test_oversized_gateway_retains_capture_metrics_topology_and_full_journal_aft
     assert {change["action"] for change in restored.changes[-2:]} == {"added", "removed"}
 
 
+@pytest.mark.parametrize(("vlans", "retained"), [(32, 512), (64, 446), (100, 358)])
+def test_vlan_journal_preserves_rc16_compact_retention_across_restart(vlans, retained):
+    state, _ = _capture_site(NOW, 4000)
+    hist = AtlasHistory()
+    hist.reconcile(state, CAPTURE_SCOPES, NOW, 30, GATEWAY)
+    relation = {"source": "fortiswitch_port_config", "relationship_type": "interface_configuration",
+                "classification": "confirmed", "local_device": "hub:fixture-switch", "local_interface": "port24",
+                "remote_device": None, "remote_interface": None, "native_vlan": 1}
+    hist.changes = [{"category": "vlan", "owner": "hub:fixture-switch", "action": "changed",
+                     "observed_at": (NOW + timedelta(seconds=i)).isoformat(),
+                     "before": {**relation, "allowed_vlans": list(range(1, vlans + 1))},
+                     "after": {**relation, "allowed_vlans": list(range(2, vlans + 2))}} for i in range(MAX_CHANGES)]
+    # Match the exact RC16 boundary (the compact journal must be strictly below one eighth of the budget).
+    expected = hist.changes[-retained:]
+    used = sum(len(json.dumps(change, ensure_ascii=True)) + 1 for change in expected)
+    assert used < MAX_STORAGE_BYTES // 8
+    if retained < MAX_CHANGES:
+        assert used + len(json.dumps(hist.changes[-retained - 1], ensure_ascii=True)) + 1 >= MAX_STORAGE_BYTES // 8
+    encoded = _encode_snapshot(hist.payload())
+    assert len(encoded) <= MAX_STORAGE_BYTES
+    restored = AtlasHistory.load(json.loads(encoded)["data"])
+    assert restored.changes == restored.payload()["changes"] == expected
+
+
+@pytest.mark.parametrize("cutoff", ["count", "bytes"])
+@pytest.mark.parametrize("shared", [False, True], ids=["separate-owner", "shared-owner"])
+def test_reachability_and_capture_precede_bulk_metrics_with_owner_fairness(monkeypatch, cutoff, shared):
+    stamp = NOW.isoformat()
+    other = "hub:second-switch"
+    state = _state(rows=[_row("peer")])
+    state[other] = {**state[HUB], "evidence": []}
+    state[HUB]["evidence"] += [
+        _ev("zabbix_items", "monitoring_metric", HUB, "eth1", stamp, item_id="99", value=100, units="bps"),
+        _ev("zabbix_items", "capture_telemetry", HUB, "eth1", stamp, stage="interface_ingress", source_item_id="99"),
+    ]
+    for owner in (HUB, other):
+        state[owner]["evidence"] += [
+            _ev("fortigate_arp", "ip_reachability", owner, "lan1", stamp, "fixture-endpoint", ip="192.0.2.40"),
+            _ev("snmp_fdb", "mac_reachability", owner, "lan1", stamp, "fixture-endpoint", fdb_id=1),
+            *(_ev("zabbix_items", "monitoring_metric", owner, "eth0", stamp, item_id=str(i + 100), name="x" * 400)
+              for i in range(80)),
+        ]
+    if shared:
+        state[HUB]["evidence"].extend(state[other]["evidence"])
+        state[other]["evidence"] = []
+    limit = MAX_STORAGE_BYTES if cutoff == "count" else 12_000
+    monkeypatch.setattr(history_store, "MAX_STORAGE_BYTES", limit)
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 19 if cutoff == "count" else 4096)
+    hist = AtlasHistory(redaction_salt="a" * 64)
+    hist.reconcile(state, SITE_SCOPES, NOW, 30, HUB)
+    saved = hist.payload()
+    assert len(_encode_snapshot(saved)) <= limit
+    counts = []
+    retained = [r for node in saved["nodes"].values() for r in node["evidence"]]
+    for owner in (HUB, other):
+        rows = [r for r in retained if r["local_device"] == owner]
+        assert {r["relationship_type"] for r in rows} >= {"ip_reachability", "mac_reachability"}
+        counts.append(sum(bool(r["context"].get("name")) for r in rows))
+        if owner == HUB:
+            assert {r["context"].get("item_id") for r in rows} >= {"99"}
+            assert any(r["relationship_type"] == "capture_telemetry" for r in rows)
+    assert min(counts) > 0 and abs(counts[0] - counts[1]) <= 1
+    assert saved["snapshot_retention"]["omitted"] == {"other": 160 - sum(counts)}
+    reversed_state = {key: {**node, "evidence": list(reversed(node["evidence"]))} for key, node in reversed(list(state.items()))}
+    again = AtlasHistory(redaction_salt="a" * 64)
+    again.reconcile(reversed_state, SITE_SCOPES, NOW, 30, HUB)
+    assert again.payload() == saved
+
+
+def test_non_json_evidence_is_normalized_before_ranking_and_reload():
+    hist = AtlasHistory()
+    stamp = NOW.isoformat()
+    observation = _ev("zabbix_items", "monitoring_metric", HUB, "eth1", stamp,
+                      item_id=NOW, sample={"time": NOW, "rate": float("nan"), "valid": 0})
+    state = _state(rows=[_row("peer"), observation])
+    state[HUB]["collections"]["zabbix_items"] = _status("success", stamp)
+    result = hist.reconcile(state, SITE_SCOPES, NOW, 30, HUB)
+    assert result[HUB]["evidence"][-1]["context"]["item_id"] == NOW
+    saved = hist.payload()
+    assert saved["nodes"][HUB]["evidence"][-1]["context"] == {
+        "item_id": None, "sample": {"time": None, "rate": None, "valid": 0},
+    }
+    restored = AtlasHistory.load(saved)
+    restored.reconcile(state, SITE_SCOPES, NOW, 30, HUB)
+    assert restored.changes == []
+    assert restored.payload() == saved
+
+
+def test_restart_distinguishes_current_omissions_from_unavailable_carry_forward(monkeypatch):
+    monkeypatch.setattr(history_store, "MAX_EVIDENCE", 4)
+    state = _state(rows=[_row("peer"), *(_ev("zabbix_items", "monitoring_metric", HUB, "eth1", NOW.isoformat(), item_id=str(i))
+                                       for i in range(6))])
+    state[HUB]["collections"]["zabbix_items"] = _status("success", NOW.isoformat())
+    hist = AtlasHistory()
+    hist.reconcile(state, SITE_SCOPES, NOW, 30, HUB)
+    same_snapshot = hist.payload()
+    assert same_snapshot["snapshot_retention"] == {"status": "partial", "omitted": {"other": 3}, "previous_omitted": {}}
+    restored = AtlasHistory.load(same_snapshot)
+    later = NOW + timedelta(minutes=1)
+    cold = _state(status=None, time=later)
+    restored.reconcile(cold, SITE_SCOPES, later, 30, HUB, record_changes=False)
+    assert restored.payload() == same_snapshot
+    restored.reconcile(cold, SITE_SCOPES, later, 30, HUB)
+    current_snapshot = restored.payload()
+    assert current_snapshot["snapshot_retention"] == {"status": "complete", "omitted": {}, "previous_omitted": {"other": 3}}
+    assert AtlasHistory.load(current_snapshot).payload() == current_snapshot
+    assert restored.changes == []
+
+
 def test_snapshot_selection_is_deterministic_and_discloses_capture_omission(monkeypatch):
     state, capture_ids = _capture_site(NOW, 80)
     monkeypatch.setattr(history_store, "MAX_EVIDENCE", 40)
@@ -284,7 +400,7 @@ def test_snapshot_selection_is_deterministic_and_discloses_capture_omission(monk
     saved = history.payload()
     rows = saved["nodes"][GATEWAY]["evidence"]
     assert {row["context"].get("item_id") for row in rows} >= capture_ids
-    assert saved["snapshot_retention"]["omitted"].keys() == {"other"}
+    assert saved["snapshot_retention"]["omitted"].keys() == {"reachability", "other"}
     reordered = {key: {**node, "evidence": list(reversed(node["evidence"] or ()))}
                  for key, node in reversed(list(state.items()))}
     same = AtlasHistory(redaction_salt="a" * 64)
@@ -299,7 +415,7 @@ def test_snapshot_selection_is_deterministic_and_discloses_capture_omission(monk
 
 
 def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal(monkeypatch):
-    # Small enough that the monitoring rows ahead of the switch decide how much of it is stored.
+    # The evidence cap clips the changing monitoring volume while keeping switch topology and reachability.
     monkeypatch.setattr(history_store, "MAX_EVIDENCE", 70)
     hist = AtlasHistory()
     def network(when, *, cold=False, **kwargs):
@@ -330,8 +446,7 @@ def test_observation_turnover_restart_and_partial_collection_keep_a_full_journal
         # Monitoring volume and event pages rotate, and learned tables age entries in and out.
         poll(metrics=40 + 9 * (i % 3), events=100 * i, arp=ENDPOINTS[i % 2::2],
              fdb={mac: n for mac, n in FDB.items() if mac != ENDPOINTS[i % 4]})
-    # The stored snapshot omitted different switch rows as the volume changed.
-    assert len(stored_switch) > 1
+    assert stored_switch == {12}  # Eight port rows, three learned MACs and one LLDP adjacency.
     # Partial and failed collection does not report absence.
     poll(unifi="partial", unifi_ports=range(1, 4))
     poll(snmp="failed", fortinet="failed", last=NOW.isoformat())
@@ -507,6 +622,8 @@ async def test_topology_store_is_private_and_restarts_with_stale_evidence(hass: 
     coord = entry.runtime_data
     await coord._atlas_store.async_save(coord._atlas.payload())
     assert coord._atlas_store._private and coord._atlas_store._atomic_writes
+    assert not coord._atlas_store._serialize_in_event_loop
+    assert coord._atlas_store._encoder is AtlasStorageEncoder
     assert f"netorbit.{entry.entry_id}.atlas" in hass_storage
 
     fake_net.interfaces[host] = None
