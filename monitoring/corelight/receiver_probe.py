@@ -266,7 +266,14 @@ def probe(name, config, now, request=None):
         latency_limit = config.get("latency_s", 120)
         if any(type(value) is not int or not 1 <= value <= 86400 for value in (freshness, latency_limit)):
             raise ProbeError("unsupported_configuration")
-        result = read(config, request, base, token, now)
+        try:
+            result = read(config, request, base, token, now)
+        except ProbeError as error:
+            # One retry absorbs a transient receiver error without hiding a persistent one.
+            if str(error) != "api_failure":
+                raise
+            time.sleep(1)
+            result = read(config, request, base, token, now)
         if result is None:
             return {"probe_state": "no_recent_events", "last_check": int(now)}
         event_at, received_at = result

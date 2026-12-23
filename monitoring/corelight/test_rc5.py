@@ -205,6 +205,27 @@ class ReceiverTest(unittest.TestCase):
             self.assertEqual(receiver.probe("utmstack", {**settings, **invalid}, NOW, query)["probe_state"],
                              "unsupported_configuration")
 
+    def test_one_retry_absorbs_a_transient_receiver_failure(self):
+        settings = dict(self.settings, adapter="utmstack-v11", data_type="syslog",
+                        sensor_field="dataSource", sensor="192.0.2.20", source_field="event.zeekPath", source="http")
+        document = {"dataType": "syslog", "dataSource": "192.0.2.20", "event": {"zeekPath": "http"},
+                    "deviceTime": "2030-01-01T00:10:00Z", "@timestamp": "2030-01-01T00:10:20Z"}
+        for failures, expected, calls in ((["api_failure"], "fresh", 2),
+                                          (["api_failure", "api_failure"], "api_failure", 2),
+                                          (["authentication_failure"], "authentication_failure", 1)):
+            pending, seen = list(failures), []
+
+            def query(*_, **__):
+                seen.append(1)
+                if pending:
+                    raise receiver.ProbeError(pending.pop(0))
+                return [document]
+
+            with patch.object(receiver.time, "sleep") as pause:
+                self.assertEqual(receiver.probe("utmstack", settings, NOW, query)["probe_state"], expected)
+            self.assertEqual(len(seen), calls)
+            self.assertEqual(pause.call_count, int(failures[0] == "api_failure"))
+
     def test_missing_credentials_no_events_authentication_and_api_failure(self):
         config = dict(self.settings, adapter="utmstack-v12", data_type="corelight")
         for expected, details in (

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Retry a failed receiver read once, so a transient receiver error does not mark receipt stale for a full probe interval.
 - Add a UTMStack 11 adapter to the Corelight receiver probe. It reads current receipt through the Elasticsearch log search, because UTMStack 11 has no Log Analyzer SQL API.
 
 ## 2026.12.0rc17
