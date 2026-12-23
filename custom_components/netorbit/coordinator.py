@@ -168,6 +168,8 @@ from .zabbix import (
     ZabbixSnapshot,
     collect_zabbix,
     item_history,
+    reported_interfaces,
+    zabbix_id,
     zabbix_connection,
     zabbix_evidence,
     zabbix_get,
@@ -2846,6 +2848,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 if nodes[key].topology_role == "endpoint":
                     pairs.setdefault(key, set()).update(virtual)
         redirects = {key: next(iter(peers)) for key, peers in pairs.items() if len(peers) == 1}
+        # A device bound to a Zabbix host by the administrator, with no interface inventory
+        # from another collector, uses the interface table it reported to Zabbix.
+        bound = defaultdict(set)
+        for key, node in nodes.items():
+            if host := zabbix_id(node.fields.get("Zabbix host ID", "").strip()):
+                bound[host].add(key)
+        reported = None
+        for host, keys in bound.items():
+            key = next(iter(keys))
+            if len(keys) == 1 and key in entries and not entries[key]["interfaces"]:
+                if reported is None:
+                    reported = reported_interfaces(self._zabbix.items, dt_util.utcnow())
+                entries[key]["interfaces"] = [dict(row) for row in reported.get(host, ())]
         return entries, redirects
 
     @staticmethod

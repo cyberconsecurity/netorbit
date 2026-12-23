@@ -376,6 +376,50 @@ def _interface_names(metric: dict) -> tuple[str, ...]:
     return tuple(value.strip() for value in match.groups() if value and value.strip()) if match else ()
 
 
+def reported_interfaces(items: ObservationSnapshot, now: datetime) -> dict[str, list[dict]]:
+    """Interface tables a device reported to Zabbix through its SNMP interface items.
+
+    Each row pairs the ifIndex in an item key with the port name Zabbix's interface template
+    put in front of the item name. An index or a name reported inconsistently is left out
+    rather than guessed. Rows are current while one of their items was sampled recently.
+    """
+    failed = items.status is not None and items.status.status == "failed"
+    claims: dict[str, dict[int, set[tuple[str, str | None]]]] = {}
+    samples: dict[tuple[str, int], list] = {}
+    for metric in items.data or ():
+        labels = _interface_names(metric)
+        if not metric["metric"].startswith("net.if.") or metric["if_index"] is None or not labels or not metric["supported"]:
+            continue
+        host, index = metric["host_id"], metric["if_index"]
+        claims.setdefault(host, {}).setdefault(index, set()).add((labels[0], labels[1] if len(labels) > 1 else None))
+        samples.setdefault((host, index), []).append(metric)
+    result = {}
+    for host, indexes in claims.items():
+        named = {
+            index: (min(name for name, _ in names), aliases.pop() if len(aliases := {alias for _, alias in names}) == 1 else None)
+            for index, names in indexes.items() if len({name.casefold() for name, _ in names}) == 1
+        }
+        counts: dict[str, int] = {}
+        for name, _alias in named.values():
+            counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+        rows = []
+        for index, (name, alias) in sorted(named.items()):
+            if counts[name.casefold()] != 1:
+                continue
+            current = not failed and any(
+                metric["sample_at"] and (now - datetime.fromisoformat(metric["sample_at"])).total_seconds()
+                <= max(900, (metric["sampling_interval_s"] or 0) * 3) for metric in samples[(host, index)]
+            )
+            status = next((metric["value"] for metric in samples[(host, index)] if metric["metric"] == "net.if.status"
+                           and metric["value"] in (1, 2, 7) and current), None)
+            rows.append({"name": name, "alias": alias or None, "if_index": index, "if_index_source": "zabbix",
+                         "source": "zabbix_interfaces", "freshness": "current" if current else "stale",
+                         **({"oper_status": int(status)} if status is not None else {})})
+        if rows:
+            result[host] = rows
+    return result
+
+
 def _interface_measurement(metric: dict) -> dict:
     name = metric["metric"]
     if kind := _INTERFACE_MEASUREMENTS.get(name):

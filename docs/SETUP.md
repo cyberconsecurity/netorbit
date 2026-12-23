@@ -175,7 +175,7 @@ When Performance names a Zabbix method that the role does not allow, a Zabbix ad
 
 Without `history.get`, current values still work but trends do not. Without `event.get`, recent recoveries and Zabbix-tagged detections that have cleared are missing. Without `map.get`, only the map links are missing. NetOrbit reports each of these separately and keeps the other reads running.
 
-Performance lists monitored hosts it could not place, with the reason. Choose a device there to save its **Zabbix host ID**. If Zabbix and the device use different port names, set the device's **Zabbix interfaces** field, for example `ens18 = port1, ens19 = port2`.
+Performance lists monitored hosts it could not place, with the reason. Choose a device there to save its **Zabbix host ID**. If Zabbix and the device use different port names, set the device's **Zabbix interfaces** field, for example `ens18 = port1, ens19 = port2`. A device bound by a single **Zabbix host ID** that no other collector inventories, such as a remote firewall, takes its port names from the host's Zabbix SNMP interface items. Its **SPAN source** and **SPAN destination** then resolve to those ports.
 
 ### UTMStack security alerts
 

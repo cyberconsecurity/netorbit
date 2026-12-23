@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 2026.12.0rc18
+
+- Resolve the interfaces of a device bound to one Zabbix host by `Zabbix host ID` from the interface table it reports through Zabbix's SNMP interface items, when no other collector inventories it. Manual SPAN ports on such a device now resolve, so path tracing excludes the monitor port, and its interface metrics attach to named ports. An index or name reported inconsistently is left out.
 - Retry a failed receiver read once, so a transient receiver error does not mark receipt stale for a full probe interval.
 - Add a UTMStack 11 adapter to the Corelight receiver probe. It reads current receipt through the Elasticsearch log search, because UTMStack 11 has no Log Analyzer SQL API.
 

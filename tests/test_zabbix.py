@@ -13,8 +13,10 @@ from homeassistant.core import HomeAssistant
 from custom_components.netorbit.diagnostics import async_get_config_entry_diagnostics
 from custom_components.netorbit.snmp import InterfaceInfo, InterfaceInventory
 from custom_components.netorbit.zabbix import (
-    MAX_HOSTS, ZabbixSnapshot, collect_zabbix, item_history, zabbix_connection, zabbix_evidence, zabbix_get,
+    MAX_HOSTS, ZabbixSnapshot, _metric, collect_zabbix, item_history, reported_interfaces, zabbix_connection,
+    zabbix_evidence, zabbix_get,
 )
+from custom_components.netorbit.topology import CollectionStatus, ObservationSnapshot
 
 from .test_auto_and_tools import SW_MAC, _network
 from .test_integration import _entry, _node_states, _setup
@@ -373,3 +375,78 @@ def test_maintenance_problem_classification_preserves_open_state():
     performance = _problem({**problem, "name": "Ingress discards",
                             "tags": [tag("scope", "performance")]})
     assert performance["category"] == "performance" and "detection" not in performance
+
+
+def _interface_items(host, clock, rows):
+    return [{"hostid": host, "itemid": str(900 + number), "key_": key, "name": name, "lastclock": str(clock),
+             "lastvalue": value, "value_type": "3", "state": "0", "units": "", "delay": "1m"}
+            for number, (key, name, value) in enumerate(rows)]
+
+
+def test_reported_interfaces_pair_index_and_name_and_drop_conflicts():
+    now = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    fresh, old = int(now.timestamp()) - 60, int(now.timestamp()) - 7200
+    raw = _interface_items("2300", fresh, [
+        ("net.if.status[ifOperStatus.4]", "Interface site-lan(): Operational status", "1"),
+        ("net.if.in[ifHCInOctets.4]", "Interface site-lan(): Bits received", "10"),
+        ("net.if.in[ifHCInOctets.5]", "Interface monitor1(Mirror port): Bits received", "10"),
+        # The same index named two ways, and one name on two indexes, are both left out.
+        ("net.if.in[ifHCInOctets.6]", "Interface uplink-a(): Bits received", "10"),
+        ("net.if.out[ifHCOutOctets.6]", "Interface uplink-b(): Bits sent", "10"),
+        ("net.if.in[ifHCInOctets.7]", "Interface spare(): Bits received", "10"),
+        ("net.if.in[ifHCInOctets.8]", "Interface spare(): Bits received", "10"),
+        # A label without an index in the key, and a non-interface item, add nothing.
+        ("net.if.in[eth9]", "Interface eth9(): Bits received", "10"),
+        ("system.uptime", "Interface wan9(): Uptime", "10"),
+    ]) + _interface_items("2301", old, [("net.if.in[ifHCInOctets.3]", "Interface wan1(): Bits received", "10")])
+    items = [metric for row in raw if (metric := _metric(row))]
+    snapshot = ObservationSnapshot(items, CollectionStatus("success", now.isoformat(), now.isoformat(), ()))
+    assert reported_interfaces(snapshot, now) == {
+        "2300": [
+            {"name": "site-lan", "alias": None, "if_index": 4, "if_index_source": "zabbix",
+             "source": "zabbix_interfaces", "freshness": "current", "oper_status": 1},
+            {"name": "monitor1", "alias": "Mirror port", "if_index": 5, "if_index_source": "zabbix",
+             "source": "zabbix_interfaces", "freshness": "current"},
+        ],
+        "2301": [{"name": "wan1", "alias": None, "if_index": 3, "if_index_source": "zabbix",
+                  "source": "zabbix_interfaces", "freshness": "stale"}],
+    }
+    failed = ObservationSnapshot(items, CollectionStatus("failed", now.isoformat(), now.isoformat(), ()))
+    assert {row["freshness"] for rows in reported_interfaces(failed, now).values() for row in rows} == {"stale"}
+
+
+async def test_manual_span_resolves_ports_from_the_bound_zabbix_host(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
+    remote = {"id": "branch", "name": "Fixture branch", "type": "router", "host": "198.51.100.1",
+              "fields": {"Topology role": "remote gateway", "Zabbix host ID": "2300",
+                         "SPAN source": "site-lan", "SPAN destination": "monitor1", "SPAN direction": "both",
+                         "SPAN verified at": stamp}}
+    entry = _entry("auto", hubs=[remote], zabbix={"url": URL, "token": TOKEN, "interval": 60})
+    clock = int(datetime.now(UTC).timestamp())
+    payloads = {
+        "host.get": [{"hostid": "2300", "host": "fixture-branch", "status": "0", "interfaces": [
+            {"interfaceid": "71", "ip": "198.51.100.1", "useip": "1", "available": "1", "type": "2"}]}],
+        "item.get": _interface_items("2300", clock, [
+            ("net.if.in[ifHCInOctets.4]", "Interface site-lan(): Bits received", "10"),
+            ("net.if.in[ifHCInOctets.5]", "Interface monitor1(): Bits received", "10"),
+        ]),
+    }
+
+    async def get(_session, _config, method, params):
+        if method == "item.get" and params["filter"]["value_type"] == [1]:
+            return []
+        return payloads.get(method, [])
+
+    with patch("custom_components.netorbit.coordinator.zabbix_get", side_effect=get):
+        await _setup(hass, entry)
+    nodes = {state.attributes["node_key"]: {**state.attributes, "name": state.attributes["label"]}
+             for state in _node_states(hass).values()}
+    rows = [row for node in nodes.values() for row in node.get("relationship_evidence") or ()]
+    [span] = [row for row in rows if row["relationship_type"] == "span_observation"]
+    assert (span["local_interface"], span["remote_interface"]) == ("site-lan", "monitor1")
+    assert (span["context"]["local_interface_resolution"], span["context"]["remote_interface_resolution"]) == (
+        "resolved", "resolved")
+    metrics = {row["context"]["key"]: row for row in rows if row["relationship_type"] == "monitoring_metric"}
+    assert metrics["net.if.in[ifHCInOctets.5]"]["local_interface"] == "monitor1"
+    assert metrics["net.if.in[ifHCInOctets.5]"]["context"]["interface_resolution"] == "resolved"
