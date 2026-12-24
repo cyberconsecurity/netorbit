@@ -7,7 +7,7 @@
 - **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, deployed on December 24 and **operationally accepted on December 24.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. Release `73bf732`.
 - **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
-- **Unreleased on the branch:** the owner's sleeping-devices card change (`5812b0b`). It is not packaged or deployed.
+- **Unreleased on the branch:** the owner's sleeping-devices card change (`5812b0b`) and physical-hosts card change (`6549e66`). Neither is packaged or deployed. RC21 is on hold because the live replay of the physical-hosts change did not pass.
 - **Rollback:**
   - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
@@ -43,6 +43,7 @@
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
   - The Atlas store saves a node's state before the monitoring promotion, so it shows the branch gateway as not seen while its entity is online. Save the promoted state too.
   - Count a fresh FortiGate ARP entry as presence, under the same setting, for laptops that block ping and otherwise show as not seen.
+  - Physical draws each Proxmox host twice on live data: once as the cluster node with its guests, and once as the switch-learned device. Proxmox reports no host address or interface MAC, so nothing joins them. The monitoring host matched to each node does carry the management address that the firewall ARP table and the switch port resolve. Join through that address.
   - Overview doesn't place the branch access point, camera or sensor host under the branch site, although Physical does. This is recorded only.
   - Operations: the HQ firewall still holds an old DHCP reservation for the branch printer at the address the office IoT switch now uses. If that printer returns to HQ, the two could conflict over the address. This is recorded only; no change is planned.
 
@@ -685,3 +686,19 @@ The owner's patch that shows a device allowed to sleep as gray **Asleep or off**
 ### RC20 accepted (December 24)
 
 The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. RC20 is operationally accepted and is now the last accepted release. Its restore point is full backup `e61a4cd5`. The RC18 and RC19 rollback material is kept. The branch-site imports and the device cleanup are complete.
+
+### Physical-hosts patch (December 24)
+
+The owner's patch that draws Proxmox hosts and map-placed devices in Physical is committed under Unreleased.
+
+- **Card tests:** 93 pass. The new test fails without the change.
+- **Python tests:** 504 pass, 7 skipped.
+- **Browser checks:** the Chromium and WebKit preview checks pass.
+
+A live replay through the patched card compared the Physical view with RC20:
+
+- **Links:** no existing link changed. The patch adds 14 guest links and 7 placement links.
+- **Conflicts:** none, before or after.
+- **Map-placed devices:** each is drawn behind its access point.
+- **Bottom row:** shrinks from nine items to two: a manual access-point hub with no evidence, and one addressless device.
+- **Proxmox hosts:** this check failed. Each host shows its guests but has no link to a switch port, and is also drawn a second time as the device the switch learned. RC21 was not prepared.
