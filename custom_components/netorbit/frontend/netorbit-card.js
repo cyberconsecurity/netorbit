@@ -4981,7 +4981,12 @@ class NetOrbitCard extends HTMLElement {
     // Group devices by type when nothing knows where they connect.
     const wantGroups = cfg.group_by_type !== false && (!summary || summary.attributes.group_by_type !== false);
     const loners = devices.filter((d) => d.kind === "device" && d.link === root && d.placement !== "manual");
-    if (wantGroups && loners.length >= 8) {
+    const placed = devices.filter((d) => d.kind === "device" && d.link !== root).length;
+    if (wantGroups && loners.length >= 2 && placed >= 2 * loners.length) {
+      // Most of this network is placed, so the rest are exceptions. Their type says nothing about where they are.
+      hubs.__grp_unplaced = { key: "__grp_unplaced", label: "Location unknown", kind: "group", parent: root, status: "group", icon: "mdi:map-marker-question-outline", count: loners.length };
+      loners.forEach((d) => (d.link = "__grp_unplaced"));
+    } else if (wantGroups && loners.length >= 8) {
       const byGroup = {};
       loners.forEach((d) => (byGroup[noGroupFor(d.icon)] = (byGroup[noGroupFor(d.icon)] || []).concat(d)));
       // Single devices stay on the router; a group of one is just noise.
@@ -5475,7 +5480,7 @@ class NetOrbitCard extends HTMLElement {
     ${Object.values(hubs).some((h) => h.ports && h.ports.length) ? `<span>Tap a switch to see its ports</span>` : ""}
     <span><i class="dot" style="background:#a78bfa"></i>Allowed to sleep</span>
     ${nSug ? `<span><i class="dot" style="background:${NO_SUGGEST.color}"></i>Might be a hub, tap to confirm</span>` : ""}
-    ${grouped ? `<span>Grouped by type until NetOrbit knows where they connect</span>` : ""}
+    ${hubs.__grp_unplaced ? `<span>Location unknown: nothing has reported where these connect</span>` : grouped ? `<span>Grouped by type until NetOrbit knows where they connect</span>` : ""}
     ${hanging ? `<span>${hanging} device${hanging === 1 ? "" : "s"} on the router: no switch or access point reports a closer connection yet</span>` : ""}
     ${cfg.zoom !== false ? `<span>Pinch, double-tap or Ctrl/Cmd+scroll to zoom</span>` : ""}
     <span>${model.focus ? "Long-press the grey hub to go up a level" : "Long-press a hub to show just its branch"}</span>

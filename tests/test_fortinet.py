@@ -5,6 +5,7 @@ The payloads mirror FortiOS 7.4 responses, with made-up serials and documentatio
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -602,3 +603,49 @@ def test_fortiswitch_rate_intervals_and_discontinuities():
     assert reading({"rx_bytes": 900}, 20, disconnected, marker=5).rates == {}
     assert reading({"rx_bytes": 1}, 2, reading({"rx_bytes": counter_max}, 0, marker=None),
                    marker=None).transitions == {"rx_bytes": "reset"}
+
+
+async def test_a_device_in_the_current_firewall_arp_table_is_online_and_keeps_its_place(hass: HomeAssistant, fake_net) -> None:
+    """A laptop whose own firewall drops pings. The FortiGate still hears it answer ARP."""
+    _lab(fake_net)
+    fake_net.alive |= {WIFI_ROUTER_IP, PHONE_IP}
+    hub = {"id": "wifi_router", "name": "Wi-Fi Router", "type": "access_point", "host": WIFI_ROUTER_IP, "parent": "gateway"}
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN, extra_subnets=["203.0.113.0/24"])
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "hubs": entry.options.get("hubs", []) + [hub]})
+
+    def phone():
+        return next(n for n in _node_states(hass).values() if (n.attributes.get("mac") or "").lower() == PHONE_MAC)
+
+    with _fortigate():
+        await _run(hass, entry)
+        coord = entry.runtime_data
+        coord.request_sweep()
+        await coord.async_refresh()
+        fake_net.alive.discard(PHONE_IP)
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert phone().state == "online"
+        # The same setting that covers UniFi and Zabbix turns it off.
+        coord.opts["controller_presence"] = False
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert phone().state == "recent"
+        coord.opts["controller_presence"] = True
+        # An old read says nothing about now.
+        read_at, macs = coord._fgt_arp_present
+        coord._fgt_arp_present = (read_at - timedelta(hours=1), macs)
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+        assert phone().state == "recent"
+
+        # Off for a month: still drawn where it was. Seen elsewhere long after that placement: not.
+        key = phone().attributes["node_key"]
+        month = datetime.now(UTC) - timedelta(days=30)
+        coord._fgt_arp = {}  # the firewall no longer places it
+        coord._seen[key].update(last_seen=month.isoformat(), auto={"hub": "wifi_router", "source": "fortigate", "at": month.isoformat()})
+        coord.async_rebuild()
+        assert phone().attributes["link"] == "hub:wifi_router"
+        coord._seen[key]["last_seen"] = datetime.now(UTC).isoformat()
+        coord.async_rebuild()
+        assert phone().attributes["link"] == "hub:gateway"

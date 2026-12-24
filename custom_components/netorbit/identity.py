@@ -33,6 +33,27 @@ def guest_aliases(rows: Iterable[dict], endpoints: dict[str, list[str]]) -> dict
     return {key: next(iter(guests)) for key, guests in found.items() if len(guests) == 1}
 
 
+def host_aliases(rows: Iterable[dict], endpoints: dict[str, list[str]]) -> dict[str, tuple[str, str]]:
+    """{map device: (Proxmox host, address)} where one host reports an address that one endpoint uses now.
+
+    endpoints: {address: [map device keys]}
+    """
+    claims: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        if row["freshness"] != "current" or row["relationship_type"] not in ("virtual_host", "virtual_host_interface"):
+            continue
+        context = row["context"]
+        for value in (context.get("ip"), *(context.get("addresses") or ())):
+            if value:
+                claims[str(value).split("/", 1)[0]].add(row["local_device"])
+    found: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for address, hosts in claims.items():
+        keys = endpoints.get(address, ())
+        if len(keys) == len(hosts) == 1:
+            found[keys[0]].add((next(iter(hosts)), address))
+    return {key: min(matches) for key, matches in found.items() if len({host for host, _ in matches}) == 1}
+
+
 def parse_interface_map(text: str | None) -> dict[str, str]:
     """Operator mapping written as "monitored name = port name", separated by commas or semicolons."""
     out = {}

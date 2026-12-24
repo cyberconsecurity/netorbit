@@ -790,6 +790,20 @@ function cardWith(config, states) {
   return c;
 }
 
+test("the few devices without a place share one group when the rest of the map is placed", () => {
+  const st = (key, attrs) => ({ entity_id: `sensor.${key}`, state: "online", attributes: { netorbit: true, kind: "device", node_key: key, link: "hub:gateway", label: key, ...attrs } });
+  const network = (placed) => [
+    st("hub:gateway", { kind: "hub", link: null }), st("hub:sw", { kind: "hub" }),
+    ...Array.from({ length: placed }, (_, i) => st(`d${i}`, { link: "hub:sw", placement: "snmp" })),
+    st("laptop", { icon: "mdi:laptop" }), st("bulb", { icon: "mdi:lightbulb" }), st("chosen", { placement: "manual" }),
+  ];
+  const model = cardWith({}, network(6))._model(), link = (key, m = model) => m.devices.find((d) => d.key === key).link;
+  assert.deepStrictEqual([link("laptop"), link("bulb"), link("chosen")], ["__grp_unplaced", "__grp_unplaced", "hub:gateway"]);
+  assert.strictEqual(model.hubs.__grp_unplaced.label, "Location unknown");
+  assert.strictEqual(link("laptop", cardWith({ group_by_type: false }, network(6))._model()), "hub:gateway");
+  assert.strictEqual(link("laptop", cardWith({}, network(1))._model()), "hub:gateway", "a mostly unplaced network keeps its layout");
+});
+
 test("a device allowed to sleep is gray, not offline, while it does not answer", () => {
   const st = (key, state, attrs = {}) => ({ entity_id: `sensor.${key}`, state, attributes: { netorbit: true, kind: "device", node_key: key, link: "hub:gateway", label: key, ...attrs } });
   const states = [

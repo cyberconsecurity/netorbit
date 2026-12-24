@@ -483,3 +483,28 @@ async def test_zabbix_options_persist_and_clear_shared_trust(hass: HomeAssistant
     flow = await form()
     await hass.config_entries.options.async_configure(flow["flow_id"], {**inputs, "use_system_ca": True})
     assert entry.options["zabbix"] == settings
+
+
+@pytest.mark.parametrize(("second_host_address", "matched"), [("192.0.2.77/24", True), ("192.0.2.12/24", False)])
+async def test_host_is_the_device_that_uses_its_bridge_address(hass: HomeAssistant, fake_net, second_host_address, matched) -> None:
+    """Proxmox gives the bridge address but no MAC. Two hosts that claim one address prove nothing."""
+    _network(fake_net)
+    entry = _entry("auto", proxmox_clusters={"lab": {
+        "url": "https://192.0.2.200:8006", "token_id": TOKEN_ID, "token_secret": TOKEN_SECRET}})
+    payloads = {
+        "/nodes": [{"node": "pve1", "status": "online"}, {"node": "pve2", "status": "online"}],
+        "/cluster/resources?type=vm": [],
+        "/nodes/pve1/network": [{"iface": "vmbr0", "type": "bridge", "bridge_ports": "eno1", "cidr": "192.0.2.12/24"}],
+        "/nodes/pve2/network": [{"iface": "vmbr0", "type": "bridge", "bridge_ports": "eno1", "cidr": second_host_address}],
+    }
+
+    async def get(_session, _connection, path):
+        return payloads.get(path)
+
+    with patch("custom_components.netorbit.coordinator.proxmox_get", side_effect=get):
+        await _setup(hass, entry)
+    rows = _node_states(hass)["Router"].attributes["relationship_evidence"]
+    nas = next(n.attributes["node_key"] for n in _node_states(hass).values() if n.attributes.get("ip") == "192.0.2.12")
+    targets = [(row["remote_device"], row["classification"]) for row in rows
+               if row["relationship_type"] == "identity_match" and row["local_device"] == nas]
+    assert targets == ([("proxmox:lab:node:pve1", "inferred")] if matched else [])

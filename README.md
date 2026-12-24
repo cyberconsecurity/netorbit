@@ -235,7 +235,7 @@ SNMP is how managed switches share their MAC address tables. NetOrbit only ever 
 | `show_ip` | `false` | Show hub IPs under their names instead of the hub type. Off by default so screenshots are safe to share. |
 | `show_legend` | `true` | Show the legend at the bottom. |
 | `show_internet` | `true` | Show the Internet node above the router (needs the internet check turned on in the integration's settings). |
-| `group_by_type` | `true` | Group unplaced devices by type. |
+| `group_by_type` | `true` | Group unplaced devices by type. Where most of the map is placed, the rest share one **Location unknown** group. |
 | `hide_sleepy_offline` | `false` | Hide sleep-allowed devices while they're offline. |
 | `max_devices` | `80` | Above this many devices, each hub shows its problem devices first and folds the rest into a "+N more" bubble. |
 | `zoom` | `true` | Pinch, double-tap, Ctrl/Cmd+scroll or the + and − buttons zoom the map; drag to look around while zoomed in. `false` for a fixed map. |
@@ -301,7 +301,7 @@ Import either from **Settings > Automations & scenes > Blueprints > Import bluep
 ## Requirements and limits
 
 - Home Assistant needs to be on the same network as your devices, with host networking. Home Assistant OS and supervised installs are. Docker installs need `network_mode: host`.
-- Presence is based on ping. Devices that block ping show as not seen even when connected. With the UniFi Network integration set up, NetOrbit also counts a device the controller saw in the last 5 minutes as online (*Settings > Count devices your Wi-Fi or monitoring system sees as online*, on by default). With Zabbix set up, a device that Zabbix reaches counts too, under the same setting. Otherwise mark such devices as allowed to sleep, or ignore them.
+- Presence is based on ping. Devices that block ping show as not seen even when connected. With the UniFi Network integration set up, NetOrbit also counts a device the controller saw in the last 5 minutes as online (*Settings > Count devices your Wi-Fi or monitoring system sees as online*, on by default). With Zabbix set up, a device that Zabbix reaches counts too, and so does one in the FortiGate's current ARP table, under the same setting. Otherwise mark such devices as allowed to sleep, or ignore them.
 - Phones and laptops often use a private MAC address per network. Those are ignored by default since they can change, and they roam between access points anyway.
 - If an access point and wired devices share one switch port through an unmanaged switch, the switch can't tell them apart, so those wired devices may be drawn under the access point. Move them by hand if it matters to you.
 - Placements from pasted lists are a snapshot. TVs, cameras and smart home gear stay put, so that's fine for them.

@@ -106,7 +106,7 @@ from .logic import (
     short_hostname,
     subnet_hosts,
 )
-from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
+from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, host_aliases, parse_interface_map, reconcile_identities
 from .paths import connectivity, inline_adjacencies, monitored_devices
 from .physical import PhysicalEndpoints, controller_interface, fixed_port_number, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
@@ -354,6 +354,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._fgt_ports: dict[int, dict[str, Any]] = {}  # the FortiGate's own physical ports
         self._fgt_neighbors: list[dict[str, Any]] = []  # LLDP neighbours heard on them
         self._fgt_arp: dict[str, tuple[str, str | None]] = {}  # IP -> (MAC, FortiGate interface)
+        self._fgt_arp_present: tuple[datetime | None, set[str]] = (None, set())  # last good read and its MACs
         self._fgt_arp_path: str | None = None  # the ARP endpoint this FortiGate answered on
         self._fgt_arp_warned = False
         self._topology = Topology()
@@ -824,6 +825,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._port_info.pop(hub_id, None)
         self._forti, self._forti_hubs = {}, {}
         self._fgt_ports, self._fgt_neighbors, self._fgt_arp = {}, [], {}
+        self._fgt_arp_present = (None, set())
         self._forti_reads.clear()
         self._forti_counters.clear()
         self._forti_logical_reads.clear()
@@ -991,6 +993,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         if arp is None and not self._fgt_arp_warned:
             _LOGGER.warning("NetOrbit: couldn't read the FortiGate's ARP table")
             self._fgt_arp_warned = True
+        if arp is not None:
+            self._fgt_arp_present = (dt_util.utcnow(), {mac.lower() for _, mac, _ in fortigate_arp_rows(arp)})
         now = dt_util.utcnow().isoformat()
         if scopes == tuple(self.opts[CONF_FGT_VDOMS]):
             self._forti_logical_reads = {
@@ -1096,8 +1100,13 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._commit(opts)
 
     def _controller_alive(self, pinged: set[str]) -> list[tuple[str, str | None]]:
-        """Devices and hubs that didn't answer the ping but the UniFi controller reports as connected."""
-        online = unifi_online_macs(self.hass)
+        """Devices and hubs that didn't answer the ping but the UniFi controller reports as connected, or that the
+        FortiGate has in its latest ARP table: it drops a device that stops answering ARP within minutes."""
+        online = set(unifi_online_macs(self.hass))
+        read_at, macs = self._fgt_arp_present
+        limit = max(timedelta(minutes=10), 2 * timedelta(seconds=self.opts[CONF_DISCOVERY_INTERVAL]))
+        if read_at is not None and timedelta(0) <= dt_util.utcnow() - read_at <= limit:
+            online |= macs
         if not online:
             return []
         out: list[tuple[str, str | None]] = []
@@ -1556,7 +1565,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             rec["auto"] = {"hub": ap_hub, "source": PLACE_SNMP, "at": now.isoformat()}
             return ap_hub, PLACE_SNMP
         auto = rec.get("auto")
-        if auto and auto.get("at") and now - datetime.fromisoformat(auto["at"]) < AUTO_PLACEMENT_TTL:
+        # A device that is gone stays where it was last placed. Only one seen since then, elsewhere, loses the old place.
+        seen = min(now, datetime.fromisoformat(rec["last_seen"])) if rec.get("last_seen") else now
+        if auto and auto.get("at") and seen - datetime.fromisoformat(auto["at"]) < AUTO_PLACEMENT_TTL:
             return auto.get("hub"), auto.get("source", PLACE_SNMP)
         return None, PLACE_NONE
 
@@ -2457,6 +2468,20 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             known.setdefault(firewall, {"label": "Configured FortiGate", "managed": True, "names": entry["aliases"],
                                         "macs": entry.get("macs"), "managed_ips": entry.get("managed_ips", ())})
         rows = reconcile_identities(known, evidence, {**guest_aliases(root.relationship_evidence or (), self._endpoint_macs(nodes)), **redirects})
+        # Proxmox often reports a host's bridge address without a MAC. That address names the device the switch learned.
+        by_address: dict[str, list[str]] = {}
+        for key, node in nodes.items():
+            if node.kind in ("hub", "device") and node.ip:
+                by_address.setdefault(node.ip, []).append(key)
+        matched = {row.local_device for row in rows}
+        rows.extend(
+            RelationshipEvidence(
+                key, None, None, "identity_match", IDENTITY_SOURCE, None, "current", "inferred", host, None,
+                {"layer": "identity", "basis": "unique Proxmox host address", "address": address, "label": nodes[key].name},
+            )
+            for key, (host, address) in host_aliases(root.relationship_evidence or (), by_address).items()
+            if key not in matched and nodes[key].topology_role == "endpoint"
+        )
         if rows:
             root.relationship_evidence = [*(root.relationship_evidence or []), *(asdict(row) for row in rows)]
             stamp = dt_util.utcnow().isoformat()
