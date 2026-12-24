@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
-from heapq import heappop, heappush
+from heapq import heapify, heappop, heappush
 from ipaddress import ip_address, ip_interface, ip_network
 from itertools import count
 import re
@@ -387,6 +387,72 @@ def downstream(devices: dict[str, dict], start: str, limit: int = 100, *, eviden
         result.append(key)
         pending.extend(sorted(children.get(key, ())))
     return result
+
+
+def measured_parents(roles: dict[str, str | None], evidence: list[dict], root: str) -> dict[str, tuple[str, bool]]:
+    """{hub key: (parent hub key, verified)} from cables, neighbor reports and controller uplinks.
+
+    Walks outward from the gateway and from each remote gateway, so an undirected cable gets its direction from
+    where the network enters. Verified cables beat reports, and current reports beat stale ones. verified is True when
+    a recorded cable makes the last connection.
+    """
+    leaves = {"isp", "endpoint"}
+    edges: dict[str, list[tuple[str, tuple[int, int, int]]]] = defaultdict(list)
+
+    def usable(row: dict) -> bool:
+        context = row.get("context") or {}
+        return (row.get("classification") in ("confirmed", "inferred") and row.get("freshness") in ("current", "stale")
+                and context.get("layer") not in ("monitoring", "unknown") and not context.get("passive_capture_observation")
+                and not context.get("competes_with_verified_cabling") and not context.get("address_disputed"))
+
+    def connect(parent: str, child: str, cost: tuple[int, int, int]) -> None:
+        if parent != child and parent in roles and child in roles and "isp" not in (roles[parent], roles[child]):
+            edges[parent].append((child, cost))
+
+    for row in evidence:
+        kind, local, remote = row.get("relationship_type"), row.get("local_device"), row.get("remote_device")
+        if kind not in ("physical_cabling", "protocol_adjacency", "controller_uplink") or not local or not remote or not usable(row):
+            continue
+        cost = (int(row["freshness"] == "stale"), int(kind != "physical_cabling"), 1)
+        connect(remote, local, cost)
+        if kind != "controller_uplink":  # A controller already says which end is the child.
+            connect(local, remote, cost)
+    for (local, _port), chains in _inline_connections(evidence).items():
+        for (remote, _peer_port), _tap, _first, _second in chains:
+            connect(local, remote, (0, 0, 1))
+            connect(remote, local, (0, 0, 1))
+
+    seeds = [root, *sorted(key for key, role in roles.items() if role == "remote_gateway" and key != root)]
+    found: dict[str, tuple[str, bool]] = {}
+    done: set[str] = set()
+    queue = [((0, 0, 0), key, "", False) for key in seeds if key in roles]
+    heapify(queue)
+    while queue:
+        cost, key, parent, verified = heappop(queue)
+        if key in done:
+            continue
+        done.add(key)
+        if parent:
+            found[key] = (parent, verified)
+        if roles.get(key) in leaves:
+            continue
+        for child, step in edges[key]:
+            if child not in done:
+                heappush(queue, (tuple(a + b for a, b in zip(cost, step, strict=True)), child, key, step[:2] == (0, 0)))
+    return found
+
+
+def cabled_hubs(roles: dict[str, str | None], evidence: list[dict]) -> dict[str, str]:
+    """{device key: hub key} for each device whose recorded cable ends on exactly one hub."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for row in evidence:
+        if (row.get("relationship_type") != "physical_cabling" or row.get("classification") != "confirmed"
+                or row.get("freshness") != "current"):
+            continue
+        for device, hub in ((row.get("local_device"), row.get("remote_device")), (row.get("remote_device"), row.get("local_device"))):
+            if device and device not in roles and roles.get(hub, "endpoint") not in ("isp", "endpoint"):
+                found[device].add(hub)
+    return {device: next(iter(hubs)) for device, hubs in found.items() if len(hubs) == 1}
 
 
 def monitored_devices(evidence: list[dict]) -> set[str]:

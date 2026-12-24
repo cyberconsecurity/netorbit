@@ -3933,8 +3933,18 @@ const NO_PLACEMENT = {
   controller: "Reported by your Wi-Fi system",
   snmp: "Seen in a switch's MAC table",
   fortigate: "Reported by FortiGate",
+  cable: "Recorded cable",
   none: "Not known yet",
 };
+
+/** The provider's router belongs between the Internet and the gateway, not below it. Only a provider with nothing
+ * of its own on the map moves, and only when the map shows the Internet. */
+function noProvider(model) {
+  if (!model.internet) return null;
+  const found = Object.values(model.hubs).filter((h) => h.topology_role === "isp" && h.key !== model.root && h.parent === model.root);
+  const busy = (key) => Object.values(model.hubs).some((h) => h.parent === key) || model.devices.some((d) => d.link === key);
+  return found.length === 1 && !busy(found[0].key) ? found[0] : null;
+}
 
 // Groups used when nothing reports which hub a device uses.
 const NO_GROUPS = [
@@ -3956,6 +3966,12 @@ function noGroupFor(icon) {
 function netorbitDraw(model, cfg, opts) {
   cfg = cfg || {};
   opts = opts || {};
+  const provider = opts.layout === "tree" ? noProvider(model) : null;
+  if (provider) {
+    const below = Object.assign({}, model.hubs);
+    delete below[provider.key];
+    model = Object.assign({}, model, { hubs: below });
+  }
   const { hubs, devices, root } = model;
   const L = opts.layout === "balloon" ? netorbitBalloonLayout(model, { aspect: opts.aspect })
     : opts.layout === "tree" ? netorbitTreeLayout(model, { aspect: opts.aspect })
@@ -3994,7 +4010,12 @@ function netorbitDraw(model, cfg, opts) {
     const gap = (a) => Math.min(Math.PI, ...out.map((b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))));
     const clear = [-90, -125, -55].map((d) => (d * Math.PI) / 180).find((x) => gap(x) > 0.35);
     const a = clear === undefined ? -Math.PI / 2 : clear;
-    pos.internet = { x: +(C.x + 62 * Math.cos(a)).toFixed(1), y: +(C.y + 62 * Math.sin(a)).toFixed(1) };
+    const far = provider ? 114 : 62;
+    pos.internet = { x: +(C.x + far * Math.cos(a)).toFixed(1), y: +(C.y + far * Math.sin(a)).toFixed(1) };
+    if (provider) {
+      pos[provider.key] = { x: +(C.x + 62 * Math.cos(a)).toFixed(1), y: +(C.y + 62 * Math.sin(a)).toFixed(1) };
+      L.view = Object.assign({}, L.view, { y: L.view.y - 52, h: L.view.h + 52 });
+    }
   }
   // No icon may cover another, in any layout: push apart anything that touches. The router stays put, hubs give
   // way less than devices.
@@ -4002,6 +4023,7 @@ function netorbitDraw(model, cfg, opts) {
   Object.values(hubs).forEach((h) => discs.push({ k: h.key, r: h.key === root ? 32 : h.kind === "group" ? 19 : 25, w: h.key === root ? 0 : 3 }));
   devices.forEach((d) => discs.push({ k: d.key, r: 15, w: 1 }));
   if (inet) discs.push({ k: "internet", r: 16, w: 2 });
+  if (provider) discs.push({ k: provider.key, r: 16, w: 2 });
   netorbitSeparate(pos, discs, 6, L.balloon || L.tree ? null : C);
 
   let links = "";
@@ -4053,6 +4075,7 @@ function netorbitDraw(model, cfg, opts) {
   const placedLabels = rootBelow ? [{ x0: C.x - 45, y0: C.y + 32 + 5, x1: C.x + 45, y1: C.y + 32 + 30 }] : [];
   // There the Internet node and its label (to its right) count as taken too, so the router's label goes elsewhere.
   if (!rootBelow && pos.internet) placedLabels.push({ x0: pos.internet.x - 20, y0: pos.internet.y - 20, x1: pos.internet.x + 100, y1: pos.internet.y + 14 });
+  if (provider) placedLabels.push({ x0: pos[provider.key].x - 20, y0: pos[provider.key].y - 20, x1: pos[provider.key].x + 200, y1: pos[provider.key].y + 14 });
   Object.values(hubs).forEach((h) => {
     const p = pos[h.key];
     if (!p) return;
@@ -4066,7 +4089,7 @@ function netorbitDraw(model, cfg, opts) {
       ? `${devices.filter((d) => d.kind === "new").length} waiting`
       : isUp ? "Up a level"
       : isGroup ? `${h.count} devices`
-      : (cfg.show_ip && h.ip) ? h.ip : (NO_HUB_TYPE[h.hub_type] || "");
+      : (cfg.show_ip && h.ip) ? h.ip : h.topology_role === "isp" ? "Internet provider" : (NO_HUB_TYPE[h.hub_type] || "");
     if (String(sub).toLowerCase() === String(h.label).toLowerCase()) sub = "";
     // Label below, above, right or left: the first side whose text box doesn't touch another
     // label, a hub or a nearby device. Otherwise the side that overlaps least.
@@ -4169,6 +4192,14 @@ function netorbitDraw(model, cfg, opts) {
       color: d.suggested ? NO_SUGGEST.light : ({ recent: "#fde68a", stale: "#fecaca", offline: "#fed7aa", gone: "#fecaca", new: "#e9d5ff" }[d.status] || "#cbd5e1") });
   });
 
+  if (provider) {
+    const p = pos[provider.key], c = col(provider.status), text = noTrunc(provider.label, 26);
+    gfx += `<g class="node hub" data-key="${noEsc(provider.key)}">` +
+      `<circle cx="${p.x}" cy="${p.y}" r="16" class="disc" stroke="${c}"/>` + iconFO(p, 16, provider.icon, c) + `</g>`;
+    labels += `<g class="hlabels" data-k="${noEsc(provider.key)}" pointer-events="none"><text x="${p.x + 24}" y="${p.y + 5}" class="hlab ilab" style="text-anchor:start">${noEsc(text)}</text></g>`;
+    scene.nodes.push({ k: provider.key, x: p.x, y: p.y, r: 16, color: c, icon: provider.icon, hub: true, halo: false });
+    scene.hubLabels.push({ k: provider.key, x: p.x + 24, y: p.y + 5, text, anchor: "start", inet: true });
+  }
   if (inet) {
     const ip = pos.internet, c = col(inet.status);
     gfx += `<g class="node inet ${inet.status}" data-key="internet">` +

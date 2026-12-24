@@ -79,6 +79,7 @@ from .const import (
     INTERNET_KEY,
     INTERNET_TARGETS,
     MODE_AUTO,
+    PLACE_CABLE,
     PLACE_CONTROLLER,
     PLACE_MANUAL,
     PLACE_NONE,
@@ -107,7 +108,7 @@ from .logic import (
     subnet_hosts,
 )
 from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, host_aliases, parse_interface_map, reconcile_identities
-from .paths import connectivity, inline_adjacencies, monitored_devices
+from .paths import cabled_hubs, connectivity, inline_adjacencies, measured_parents, monitored_devices
 from .physical import PhysicalEndpoints, controller_interface, fixed_port_number, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
@@ -1803,6 +1804,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                        and nodes[f"hub:{h['id']}"].topology_role not in ("isp", "remote_site", "remote_gateway")}
         if addressless:
             self._rollup_hubs(nodes, addressless)
+            self._mark_connected_switches(nodes, addressless, now)
         # Nothing can observe a provider or remote site that has no address, so its state is unknown, not offline.
         for hub in self.opts[CONF_HUBS]:
             node = nodes[f"hub:{hub['id']}"]
@@ -1829,6 +1831,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             )
         if self._update_atlas_history(nodes, now) and addressless:
             self._rollup_hubs(nodes, addressless)
+            self._mark_connected_switches(nodes, addressless, now)
 
         new_devices = []
         if self.opts[CONF_MODE] != MODE_AUTO:
@@ -1902,6 +1905,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         for key, node in nodes.items():
             if node.kind in ("hub", "device") and node.status != STATUS_ONLINE and endpoints.redirects.get(key, key) in monitored:
                 node.status, node.last_seen, promoted = STATUS_ONLINE, now.isoformat(), True
+        # The journal compares the settings placement above. What is drawn follows the evidence.
+        promoted = self._place_from_evidence(nodes, projected, endpoints.redirects) or promoted
         for key, item in result.items():
             node = nodes[key]
             node.connectivity = connection_states.get(endpoints.redirects.get(key, key))
@@ -1921,6 +1926,50 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._atlas_store.async_delay_save(lambda: snapshot, 10)
         nodes[f"hub:{ROOT_HUB_ID}"].snapshot_retention = self._atlas_snapshot_retention
         return promoted
+
+    def _place_from_evidence(self, nodes: dict[str, Node], evidence: list[dict], redirects: dict[str, str]) -> bool:
+        """Draw each hub and device where cables and uplink reports put it. Returns whether anything moved.
+
+        A person's placement stands, except that a cable they recorded corrects the parent they set for a hub.
+        """
+        hubs = {node.key: node for node in nodes.values() if node.kind == "hub"}
+        roles = {key: node.topology_role for key, node in hubs.items() if redirects.get(key, key) == key}
+        locked = {f"hub:{h['id']}" for h in self.opts[CONF_HUBS] if h.get("parent_locked")}
+        moved = False
+
+        def above(key: str) -> list[str]:
+            chain: list[str] = []
+            while key in hubs and key not in chain:
+                chain.append(key)
+                key = f"hub:{hubs[key].link}"
+            return chain
+
+        for key, (parent, verified) in measured_parents(roles, evidence, f"hub:{ROOT_HUB_ID}").items():
+            node = hubs[key]
+            if (key == f"hub:{ROOT_HUB_ID}" or node.link == parent.removeprefix("hub:") or key in locked and not verified
+                    or node.topology_role in ("remote_site", "remote_gateway") or key in above(parent)):
+                continue
+            node.link, moved = parent.removeprefix("hub:"), True
+
+        cabled = cabled_hubs(roles, evidence)
+        ports: dict[str, set[str]] = defaultdict(set)
+        for row in evidence:
+            if row["relationship_type"] == "controller_client_port" and row["freshness"] == "current" and row["local_device"] in roles:
+                ports[row["remote_device"]].add(row["local_device"])
+        for node in nodes.values():
+            if node.kind != "device" or node.placement == PLACE_MANUAL:
+                continue
+            key = redirects.get(node.key, node.key)
+            hub, placement = cabled.get(key), PLACE_CABLE
+            if hub is None and len(ports[key]) == 1:
+                # The controller names the switch nearest the client. Use it only to go further down the same branch.
+                candidate = next(iter(ports[key]))
+                if f"hub:{node.link}" in above(candidate)[1:]:
+                    hub, placement = candidate, PLACE_CONTROLLER
+            if hub is not None:
+                moved = moved or node.link != hub.removeprefix("hub:")
+                node.link, node.placement = hub.removeprefix("hub:"), placement
+        return moved
 
     def _attach_ports(self, nodes: dict[str, Node]) -> None:
         """Keep the port view and the layout's legacy node-to-port associations."""
@@ -3292,6 +3341,16 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             return None
         near = [n for n in hubs if n.mac and any(macs_close(n.mac.lower(), m) for m in macs)]
         return near[0] if len(near) == 1 else None
+
+    def _mark_connected_switches(self, nodes: dict[str, Node], addressless: dict[str, str], now: datetime) -> None:
+        """A managed FortiSwitch with no address and nothing online behind it is online while the FortiGate reports it connected."""
+        read = self._forti_reads.get(STATUS_PATH)
+        if read is None or read.status.status != "success":
+            return
+        for serial, hub_id in self._forti_hubs.items():
+            key, switch = f"hub:{hub_id}", self._forti.get(serial)
+            if key in addressless and switch is not None and switch.connected and nodes[key].status != STATUS_ONLINE:
+                nodes[key].status, nodes[key].last_seen = STATUS_ONLINE, now.isoformat()
 
     @staticmethod
     def _rollup_hubs(nodes: dict[str, Node], addressless: dict[str, str]) -> None:

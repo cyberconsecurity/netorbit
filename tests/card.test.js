@@ -1804,3 +1804,22 @@ test("Corelight badges require supported evidence and publication cadence is ind
   assert.match(html, /No value reported/);
   assert.doesNotMatch(html, /atlas-pill good">Collector reporting/);
 });
+
+test("the tree draws the provider between the Internet and the gateway, and a branch provider stays in its branch", () => {
+  const m = model([["r", null], ["isp", "r"], ["sw", "r"], ["branch", "r"], ["bisp", "branch"]], { sw: 3 });
+  for (const k of ["isp", "bisp"]) m.hubs[k].topology_role = "isp";
+  for (const h of Object.values(m.hubs)) h.kind = "hub";
+  m.internet = { key: "internet", status: "online" };
+  const D = netorbitDraw(m, {}, { layout: "tree", aspect: 1.7 });
+  const at = (k) => D.scene.nodes.find((n) => n.k === k);
+  assert.ok(at("internet").y < at("isp").y && at("isp").y < at("r").y, "Internet, provider, gateway from the top");
+  assert.strictEqual(D.scene.nodes.filter((n) => n.k === "isp").length, 1);
+  assert.ok(at("bisp").y > at("branch").y);
+  assert.ok(D.gfx.includes('data-key="isp"') || JSON.stringify(D).includes('data-key=\\"isp\\"'), "the provider can still be opened");
+  assert.strictEqual(D.scene.hubLabels.find((l) => l.k === "bisp").sub, "Internet provider");
+  assertNoOverlap(m, D, "provider");
+  // Without the Internet node, or with something behind it, the provider stays where the settings put it.
+  m.devices.push({ key: "x", link: "isp", label: "x" });
+  const E = netorbitDraw(m, {}, { layout: "tree", aspect: 1.7 });
+  assert.ok(E.scene.nodes.find((n) => n.k === "isp").y > E.scene.nodes.find((n) => n.k === "r").y);
+});

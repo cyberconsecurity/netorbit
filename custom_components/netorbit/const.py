@@ -87,6 +87,7 @@ PLACE_MANUAL: Final = "manual"
 PLACE_CONTROLLER: Final = "controller"
 PLACE_SNMP: Final = "snmp"
 PLACE_FORTI: Final = "fortigate"
+PLACE_CABLE: Final = "cable"
 PLACE_NONE: Final = "none"
 
 # Status values

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Overview places hubs where recorded cables, neighbor reports and controller uplinks put them, walking out from the gateway and each remote site, so a mesh access point sits under the access point it meshes to. A cable you record corrects a parent you locked.
+- A device with a recorded cable to one hub is drawn on that hub (**Recorded cable**). A device the controller places on a switch further down the same branch moves there.
+- In the tree layout, a provider router with nothing else attached is drawn between the Internet and the gateway.
+- A managed FortiSwitch with no address shows online while the FortiGate reports it connected.
+
 ## 2026.12.0rc21
 
 - A device in the FortiGate's current ARP table counts as online, so a laptop that blocks pings no longer shows offline. The same setting as for UniFi and Zabbix turns this off.
