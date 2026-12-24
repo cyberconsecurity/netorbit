@@ -804,7 +804,7 @@ const NO_ATLAS_VIEWS = {
 };
 const NO_ATLAS_GRAPHS = ["physical", "logical", "monitoring", "virtual", "wireless"];
 const NO_ATLAS_LABELS = {
-  protocol_adjacency: "Protocol adjacency", physical_cabling: "Verified cabling",
+  protocol_adjacency: "Protocol adjacency", physical_cabling: "Verified cabling", map_placement: "Placement on the map",
   mac_reachability: "MAC reachability", ip_reachability: "IP reachability", unknown: "Connectivity unknown",
   aggregate_membership: "Aggregate membership", interface_configuration: "Configured interface",
   zone_membership: "Zone membership", policy_relationship: "Firewall policy configuration", route: "Route", wan_next_hop: "Candidate WAN next hop",
@@ -1558,7 +1558,7 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
     const kind = row.relationship_type, layer = (row.context || {}).layer;
     if (!row.remote_device || layer === "monitoring" || !["controller_client_port", "mac_reachability"].includes(kind) || passive(row)) continue;
     const [local, localPort] = index.endpoint(row, "local"), [key, remotePort] = index.endpoint(row, "remote");
-    if (key === local || index.crossesSites(local, key) || kind === "mac_reachability" && !/endpoint$/i.test(index.role(key))) continue;
+    if (key === local || index.crossesSites(local, key) || kind === "mac_reachability" && !/endpoint$|^Proxmox host$/i.test(index.role(key))) continue;
     const from = device(local), to = device(key);
     const p = noGraphPort(from, localPort, { used: true }), q = noGraphPort(to, remotePort, { used: true });
     const type = layer === "wireless" ? "wireless_uplink" : "endpoint_reachability";
@@ -1566,6 +1566,31 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
     if (existing) existing.observations.push(row);
     else edges.push({ from, to, p, q, kind: type, directional: false, classification: row.classification === "conflicting" ? "conflicting" : "inferred",
       stale: row.freshness === "stale", observations: [row], passed: [] });
+  }
+  if (view === "physical") {
+    // A guest has no cable of its own. It is on the network through the Proxmox host it runs on.
+    for (const row of index.rows) {
+      if (row.relationship_type !== "guest_placement" || !row.remote_device || row.freshness !== "current" || (row.context || {}).status !== "running") continue;
+      const host = device(row.remote_device), guest = device(row.local_device);
+      if (host === guest || edges.some((edge) => edge.kind === "guest_host" && edge.to === guest)) continue;
+      edges.push({ from: host, to: guest, p: noGraphPort(host, "Guests", { used: true, bus: true }), q: noGraphPort(guest, "Host", { used: true, bus: true }),
+        kind: "guest_host", directional: false, classification: row.classification, stale: false, observations: [row], passed: [] });
+    }
+    // Nothing reports the port of these devices, but the map knows what they are behind, for example a router on its own firewall port.
+    const linked = new Set(edges.flatMap((edge) => edge.kind === "guest_host" ? [edge.to] : [edge.from, edge.to]));
+    for (const node of [...nodes.values()]) {
+      if (linked.has(node) || node.role !== "Proxmox host" && !(index.attachmentUnresolved(node.key) && (!node.role || /endpoint$/i.test(node.role)))) continue;
+      const state = [node.key].concat(index.members.get(node.key) || []).map((key) => index.states.get(key))
+        .find((item) => item && ["manual", "controller", "snmp", "fortigate"].includes(item.attributes.placement) && item.attributes.link);
+      const parent = state && index.canon(state.attributes.link);
+      if (!parent || parent === "hub:gateway" || parent === node.key || !index.states.has(parent) || index.crossesSites(parent, node.key)) continue;
+      const hub = device(parent), how = state.attributes.placement;
+      node.placed = hub.label;
+      edges.push({ from: hub, to: node, p: noGraphPort(hub, "Learned endpoints", { used: true, bus: true }), q: noGraphPort(node, "Port not reported", { used: true, bus: true }),
+        kind: "endpoint_reachability", directional: false, classification: "inferred", stale: false, passed: [],
+        observations: [{ relationship_type: "map_placement", local_device: parent, local_interface: null, remote_device: node.key, remote_interface: null,
+          source: "netorbit_map", classification: "inferred", freshness: "current", observed_at: null, context: { layer: "physical", placement: how } }] });
+    }
   }
   for (const key of management.keys()) {
     const node = nodes.get(key);
@@ -1727,20 +1752,22 @@ function noGroupLeaves(graph) {
   }
   for (const node of graph.nodes) {
     const edges = connections.get(node) || [];
-    if (!edges.length && node.health && graph.nodes.length > 32) noMap(branches, null, () => []).push(node);
+    const collect = (parent, kind) => noMap(branches, `${kind}:${parent ? parent.key : "standalone"}`, () => ({ parent, guests: kind === "guests", items: [] })).items.push(node);
+    if (!edges.length && node.health && graph.nodes.length > 32) collect(null, "group");
     if (!edges.length && graph.view === "physical" && node.attachmentUnresolved &&
-      (!node.role || /endpoint$/i.test(node.role))) noMap(branches, null, () => []).push(node);
-    if (edges.length && edges.every((edge) => edge.kind === "endpoint_reachability" && edge.to === node)) {
-      const preferred = edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || noNatural(a.from.key, b.from.key))[0];
-      noMap(branches, preferred.from, () => []).push(node);
+      (!node.role || /endpoint$/i.test(node.role))) collect(null, "group");
+    if (edges.length && edges.every((edge) => ["endpoint_reachability", "guest_host"].includes(edge.kind) && edge.to === node)) {
+      const guest = edges.find((edge) => edge.kind === "guest_host");
+      const preferred = guest || edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || noNatural(a.from.key, b.from.key))[0];
+      collect(preferred.from, guest ? "guests" : "group");
     }
   }
   const nodes = new Set(graph.nodes), edges = new Set(graph.edges);
-  for (const [parent, items] of branches) {
+  for (const [branch, { parent, guests, items }] of branches) {
     items.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.key, b.key));
-    const key = `${graph.view}:group:${parent ? parent.key : "standalone"}`;
-    const group = { key, label: parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
-      role: "Group", ports: new Map(), group: true, lines: [`${items.length} devices`], details: items.map((node) => node.label) };
+    const key = `${graph.view}:${branch}`;
+    const group = { key, label: guests ? "Virtual machines" : parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
+      role: "Group", ports: new Map(), group: true, lines: [guests ? `${items.length} running ${items.length === 1 ? "guest" : "guests"} · see Virtual` : `${items.length} ${items.length === 1 ? "device" : "devices"}`], details: items.map((node) => node.label) };
     nodes.add(group);
     const open = graph.expanded.has(key);
     if (!open) closed.add(key);
@@ -1750,8 +1777,8 @@ function noGroupLeaves(graph) {
       for (const node of items) nodes.delete(node);
     }
     if (parent) {
-      const port = noGraphPort(parent, group.label, { used: true, bus: true });
-      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, "Learned addresses"), kind: "endpoint_reachability",
+      const port = noGraphPort(parent, guests ? "Guests" : group.label, { used: true, bus: true });
+      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, guests ? "Host" : "Learned addresses"), kind: guests ? "guest_host" : "endpoint_reachability",
         classification: "inferred", observations: reachability.flatMap((edge) => edge.observations), passed: [] });
     }
   }
@@ -1984,6 +2011,10 @@ function noPhysicalFacts(index, node) {
     node.attachmentUnresolved = false;
     node.remoteSite = site;
     node.lines.push(`Remote site ${site} · see Logical`);
+  }
+  if (node.placed) {
+    node.attachmentUnresolved = false;
+    node.lines.push(`Behind ${node.placed} · port not reported`);
   }
   if (node.attachmentUnresolved) node.lines.push(NO_ATTACHMENT_UNRESOLVED);
   if (wireless && !index.crossesSites(node.key, wireless.remote_device)) node.lines.push(`Wireless uplink to ${index.label(wireless.remote_device)}`);
@@ -2408,6 +2439,7 @@ const NO_GRAPH_EDGE = {
   logical_group: ["bridge-edge", "Topology group"],
   wireless_uplink: ["uplink", "Wireless mesh uplink"],
   endpoint_reachability: ["adjacency", "Learned endpoint reachability"],
+  guest_host: ["guest-edge", "Runs on this Proxmox host"],
   security_detection: ["security-flow", "Observed communication →"],
 };
 
@@ -2608,7 +2640,7 @@ function noLayeredLayout(graph) {
   const alone = graph.nodes.filter((node) => !boxes.has(node) && !neighbors.get(node).length).sort((a, b) => weight(a) - weight(b) || noNatural(a.label, b.label));
   if (alone.length) {
     const perRow = Math.max(3, Math.min(8, Math.floor((Math.max(width, graph.viewportWidth || 0) - 24) / (NO_GRAPH_WIDTH + 22)) || 3));
-    captions.push({ x: 24, y: top - 12, text: "Virtual machines, remote sites and devices with no reported cable, neighbor or uplink" });
+    captions.push({ x: 24, y: top - 12, text: "Devices with no reported cable, neighbor, uplink or map placement" });
     for (let i = 0; i < alone.length; i += perRow) {
       const line = alone.slice(i, i + perRow), part = { nodes: line, edges: graph.edges.filter((edge) => line.includes(edge.from)) };
       const col = new Map(line.map((node, j) => [node, j])), sides = noPortSides(part, (node) => col.get(node));
@@ -2801,7 +2833,7 @@ function netorbitEvidenceSvg(graph, view) {
       <text class="atlas-node-info" x="${frame.x + 16}" y="${frame.y + 42}">${noEsc(frame.text)}</text>
       ${graph.searching ? "" : noGroupToggle(frame.x + frame.w - 40, frame.y + 10, closed, `${closed ? "Expand" : "Collapse"} ${frame.title}`, lane.key)}</g>`;
   }).join("");
-  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "tap_forwarding"], performance: [], wireless: ["wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
+  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "guest_host", "tap_forwarding"], performance: [], wireless: ["wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
     monitoring: ["physical_cabling", "monitor_copy", "monitor_cabling", "capture_path"],
     logical: ["logical_interface", "logical_hardware_switch", "logical_zone", "logical_route", "logical_segment", "logical_policy", "logical_dependency", "logical_vpn"], security: ["security_detection"] }[view] || [];
   const present = new Set(graph.edges.map((edge) => edge.kind));

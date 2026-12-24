@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Physical draws Proxmox hosts on the switch ports that learned them, with their running guests behind them, and puts a device with no reported port behind the hub where the map already places it.
 - A device allowed to sleep is gray and counted as **Asleep or off** while it does not answer, instead of red and offline.
 
 ## 2026.12.0rc20

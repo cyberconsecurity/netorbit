@@ -1388,6 +1388,37 @@ test("A verified cable keeps the role the controller reports for the far device"
   }
 });
 
+test("Physical puts guests on their Proxmox host and devices behind the hub the map found", () => {
+  const waiting = { connectivity: "reachable_attachment_unresolved" }, host = "proxmox:lab:node:host1", guest = (id) => `proxmox:lab:guest:qemu:${id}`;
+  const runs = (id, status, name) => atlasRow("guest_placement", guest(id), null, host, null, { layer: "virtual", name, host: "host1", kind: "qemu", vmid: id, status });
+  const lab = (learned, placement) => [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [
+      atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:core", "Port 1"), atlasRow("physical_cabling", "hub:gateway", "lan3", "hub:router", null),
+      atlasRow("virtual_host", host, null, null, null, { layer: "virtual", name: "host1" }), runs(1, "running", "Guest one"), runs(2, "running", "Guest two"), runs(3, "stopped", "Guest off"),
+      atlasRow("identity_match", "00:00:5e:00:53:70", null, host, null, { layer: "identity" })] }),
+    atlasState("hub:core", "Core", { topology_role: "switch", relationship_evidence: learned ? [atlasRow("mac_reachability", "hub:core", "Port 7", "00:00:5e:00:53:70", null)] : [] }),
+    atlasState("hub:router", "House router", { topology_role: "access_point" }),
+    atlasState("00:00:5e:00:53:70", "Host one", { kind: "device", link: "hub:core", placement: "snmp" }),
+    atlasState("00:00:5e:00:53:71", "Tablet", { kind: "device", link: "hub:router", placement, ...waiting }),
+    atlasState("00:00:5e:00:53:72", "Nowhere", { kind: "device", link: "hub:gateway", placement: "none", ...waiting }),
+  ];
+  const draw = (learned, placement, open = []) => NO.netorbitEvidenceGraph(lab(learned, placement), "physical", {}, undefined, new Set(open));
+  const pairs = (graph) => graph.edges.map((edge) => `${edge.from.label}>${edge.to.label}`).sort();
+  for (const learned of [true, false]) {
+    const graph = draw(learned, "fortigate"), hostNode = graph.nodes.find((node) => node.key === host);
+    assert.equal(hostNode.role, "Proxmox host");
+    assert.deepEqual(pairs(graph), ["Core>" + hostNode.label, "Gateway>Core", "Gateway>House router", hostNode.label + ">Virtual machines", "House router>Learned endpoints"].sort(), `learned ${learned}`);
+    assert.match(graph.nodes.find((node) => node.label === "Virtual machines").lines[0], /^2 running guests/);
+  }
+  const open = draw(true, "fortigate", ["physical:guests:" + host, "physical:group:hub:router"]);
+  assert.ok(open.nodes.some((node) => node.label === "Guest one") && !open.nodes.some((node) => node.label === "Guest off"));
+  assert.match(open.nodes.find((node) => node.label === "Tablet").lines.join(" | "), /Behind House router/);
+  // Without a placement, a device is not given one.
+  const unplaced = draw(true, "none");
+  assert.ok(!pairs(unplaced).includes("House router>Learned endpoints"));
+  assert.equal(unplaced.nodes.find((node) => node.key === "physical:group:standalone").lines[0], "2 devices");
+});
+
 test("Atlas draws one device and one link when several sources report them", () => {
   const unifi = "unifi:00:00:5e:00:53:10";
   const entities = [
