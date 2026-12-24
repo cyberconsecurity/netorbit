@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show an access point or switch port named by its MAC address once when sources spell the address differently.
+- Wireless follows the wired links between switches back to the gateway, instead of reporting no link for a switch that has one. A disputed uplink is drawn as conflicting.
+- Physical draws mesh uplinks, names the Proxmox host a guest runs on, and marks devices at another verified site.
+- Match a switch port advertised as `local Port 9` to its fixed port `0/9`, which removes false conflicts between the two names.
+
 ## 2026.12.0rc18
 
 - Resolve the interfaces of a device bound to one Zabbix host by `Zabbix host ID` from the interface table it reports through Zabbix's SNMP interface items, when no other collector inventories it. Manual SPAN ports on such a device now resolve, so path tracing excludes the monitor port, and its interface metrics attach to named ports. An index or name reported inconsistently is left out.

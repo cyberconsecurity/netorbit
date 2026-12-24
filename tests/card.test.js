@@ -1233,6 +1233,79 @@ const atlasRow = (relationship_type, local_device, local_interface, remote_devic
 });
 const atlasState = (node_key, label, attributes = {}) => ({ entity_id: `sensor.${node_key}`, state: "online", attributes: { node_key, label, kind: "hub", ...attributes } });
 
+test("Atlas draws a MAC-named access point port once whatever its spelling", () => {
+  const entities = [
+    atlasState("hub:sw", "Switch", { topology_role: "switch", relationship_evidence: [
+      atlasRow("protocol_adjacency", "hub:sw", "0/3", "hub:ap", "00:00:5e:00:53:0a", { remote_interface_resolution: "unresolved" }),
+      atlasRow("protocol_adjacency", "hub:sw", "0/3", "hub:ap", "00:00:5E:00:53:0A"),
+      atlasRow("protocol_adjacency", "hub:sw", "0/3", "hub:ap", "0000.5E00.530A"),
+      atlasRow("protocol_adjacency", "hub:sw", "0/4", "hub:ap", "00:00:5e:00:53:0b"),
+    ] }),
+    atlasState("hub:ap", "AP", { topology_role: "access_point" }),
+  ];
+  for (const view of ["wireless", "physical"]) {
+    const ap = NO.netorbitEvidenceGraph(entities, view).nodes.find((node) => node.key === "hub:ap");
+    assert.deepEqual([...ap.ports.keys()].sort(), ["00:00:5e:00:53:0a", "00:00:5e:00:53:0b"], view);
+  }
+});
+
+test("Wireless follows the wired links between switches back to the gateway", () => {
+  const link = (a, ap, b, bp, extra) => atlasRow("protocol_adjacency", a, ap, b, bp, {}, extra);
+  const lab = (extra) => [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [link("hub:gateway", "lan1", "hub:core", "0/1")] }),
+    atlasState("hub:core", "Core", { topology_role: "switch", relationship_evidence: [
+      link("hub:core", "0/4", "hub:edge", "Port 1", extra), link("hub:core", "0/7", "hub:other", "Port 1")] }),
+    atlasState("hub:edge", "Edge", { topology_role: "switch", relationship_evidence: [link("hub:edge", "Port 3", "hub:ap", "Port 1")] }),
+    atlasState("hub:other", "No access point here", { topology_role: "switch" }),
+    atlasState("hub:ap", "AP", { topology_role: "access_point" }),
+  ];
+  const pairs = (graph) => graph.edges.map((edge) => [edge.from.key, edge.to.key].join(">")).sort();
+  assert.deepEqual(pairs(NO.netorbitEvidenceGraph(lab(), "wireless")), ["hub:core>hub:edge", "hub:edge>hub:ap", "hub:gateway>hub:core"]);
+  const disputed = NO.netorbitEvidenceGraph(lab({ classification: "conflicting" }), "wireless");
+  assert.equal(disputed.edges.find((edge) => edge.to.key === "hub:edge").classification, "conflicting");
+  // Without evidence of the uplink nothing is drawn in its place.
+  const cut = lab(); cut[1].attributes.relationship_evidence.shift();
+  assert.deepEqual(pairs(NO.netorbitEvidenceGraph(cut, "wireless")), ["hub:edge>hub:ap"]);
+});
+
+test("Physical places mesh access points and says where guests and remote sites are", () => {
+  const site = (key, name) => atlasRow("site_membership", key, null, `site:${name}`, null, { layer: "logical" });
+  const guest = "proxmox:lab:guest:qemu:7", waiting = { connectivity: "reachable_attachment_unresolved" };
+  const entities = [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [
+      site("hub:gateway", "hq"), site("hub:branch", "branch"),
+      atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:ap", "Port 1"),
+      atlasRow("guest_placement", guest, null, "proxmox:lab:node:host1", null, { layer: "virtual", name: "Fixture VM", host: "host1", kind: "qemu", vmid: 7 }),
+      atlasRow("identity_match", "00:00:5e:00:53:77", null, guest, null, { layer: "identity" })] }),
+    atlasState("hub:ap", "AP", { topology_role: "access_point" }),
+    atlasState("hub:mesh", "Mesh AP", { topology_role: "access_point", relationship_evidence: [
+      atlasRow("controller_uplink", "hub:mesh", null, "hub:ap", null, { layer: "wireless" })] }),
+    atlasState("hub:branch", "Branch", { topology_role: "remote_gateway", ...waiting }),
+    atlasState("00:00:5e:00:53:77", "Fixture VM", { kind: "device", ...waiting }),
+    atlasState("hub:lost", "Unplaced", { topology_role: "access_point", ...waiting }),
+  ];
+  const graph = NO.netorbitEvidenceGraph(entities, "physical");
+  const lines = (label) => graph.nodes.find((node) => node.label === label).lines.join(" | ");
+  assert.deepEqual(graph.edges.filter((edge) => edge.kind === "wireless_uplink").map((edge) => [edge.from.key, edge.to.key]), [["hub:ap", "hub:mesh"]]);
+  assert.match(lines("Fixture VM"), /Runs on host1/);
+  assert.match(lines("Branch"), /Remote site branch/);
+  assert.match(lines("Unplaced"), /attachment unresolved/);
+  assert.doesNotMatch(lines("Fixture VM") + lines("Branch"), /attachment unresolved/);
+});
+
+test("A switch's own local Port 9 is its fixed port 0/9", () => {
+  const entities = [
+    atlasState("hub:core", "Core", { topology_role: "switch", interfaces: [{ name: "0/9", if_index: 9, if_type: 6, physical: true }],
+      relationship_evidence: [atlasRow("protocol_adjacency", "hub:core", "0/9", "hub:ap", "Port 1")] }),
+    atlasState("hub:ap", "AP", { topology_role: "access_point", relationship_evidence: [
+      atlasRow("protocol_adjacency", "hub:ap", "Port 1", "hub:core", "local Port 9")] }),
+  ];
+  for (const view of ["physical", "wireless"]) {
+    const { edges } = NO.netorbitEvidenceGraph(entities, view);
+    assert.deepEqual(edges.map((edge) => [edge.p.key, edge.q.key, edge.classification]), [["0/9", "Port 1", "confirmed"]], view);
+  }
+});
+
 test("Atlas draws one device and one link when several sources report them", () => {
   const unifi = "unifi:00:00:5e:00:53:10";
   const entities = [

@@ -505,3 +505,11 @@ def test_virtual_scanner_reaches_remote_segment_through_forwarding_bridge_only()
     hops = paths[0]["hops"]
     assert [hop["source_interface"] for hop in hops] == ["net0", "vmbr0", "eno1", "port1", "iot"]
     assert all(hop["relationship"] not in ("capture_path", "monitor_cabling") for hop in hops)
+
+
+def test_switch_advertised_local_port_matches_its_fixed_slot():
+    inventory = PhysicalEndpoints({"switch": {"interfaces": [
+        {"name": "0/9", "if_index": 9, "if_type": 6, "description": "Fixture uplink"}, {"name": "1/9", "if_index": 59, "if_type": 6},
+    ]}})
+    assert inventory.interface("switch", "local Port 9") == ("0/9", "resolved")
+    assert inventory.interface("switch", "local Port 8") == ("local Port 8", "unresolved")

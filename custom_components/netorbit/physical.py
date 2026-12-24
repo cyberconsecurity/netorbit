@@ -7,7 +7,8 @@ from typing import Any
 
 from .snmp import parse_mac
 
-_NUMBERED_PORT = re.compile(r"port\s*(\d+)", re.IGNORECASE)
+# UniFi switches advertise their own Port 9 as "local Port 9".
+_NUMBERED_PORT = re.compile(r"(?:local\s+)?port\s*(\d+)", re.IGNORECASE)
 _LOCAL_SLOT = re.compile(r"0/(\d+)")
 
 

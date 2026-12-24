@@ -902,6 +902,10 @@ function noMeasure(value, units) {
 
 const NO_ATLAS_INDEX = new WeakMap();
 
+/** Sources spell the same MAC-named port with different case and separators. */
+const noMacPort = (value) => value == null || !/^(?:(?:[0-9a-f]{2}([:-]))(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})$/i.test(value) ? value
+  : value.toLowerCase().replace(/[^0-9a-f]/g, "").match(/../g).join(":");
+
 /** One identity, one name and one port name per device, shared by every Atlas view. */
 function netorbitAtlasIndex(entities, names = () => null) {
   const saved = NO_ATLAS_INDEX.get(entities);
@@ -1027,13 +1031,13 @@ function netorbitAtlasIndex(entities, names = () => null) {
     }
     return [...records.values()];
   });
-  const port = (key, value) => {
+  const reportedPort = (key, value) => {
     if (value == null) return null;
     const text = String(value), index = /^(?:(.+):)?if-index:(\d+)$/.exec(text);
     const verified = portClaims.get(JSON.stringify([key, text.trim().toLowerCase()]));
     if (verified) return verified.size === 1 ? String([...verified][0]) : text;
     const fold = (value) => {
-      const name = String(value).trim().toLowerCase(), number = /^port\s*(\d+)$/.exec(name);
+      const name = String(value).trim().toLowerCase(), number = /^(?:local\s+)?port\s*(\d+)$/.exec(name);
       const mac = name.replace(/^0x|[:.\- ]/g, "");
       return number ? `port ${Number(number[1])}` : /^[0-9a-f]{12}$/.test(mac) ? mac : name;
     };
@@ -1051,13 +1055,14 @@ function netorbitAtlasIndex(entities, names = () => null) {
     const matches = new Set(candidates.map((i) => i.name).filter(Boolean));
     return matches.size === 1 ? String([...matches][0]) : index && !index[1] ? `ifIndex ${index[2]}` : text;
   };
+  const port = (key, value) => noMacPort(reportedPort(key, value));
   const endpoint = (row, side) => {
     const c = row.context || {}, canonical = c.canonical_endpoints || {};
     const key = row[`${side}_device`], name = row[`${side}_interface`];
     const resolution = c[`${side}_interface_resolution`];
-    return [canon(key), canonical[`${side}_interface`] != null ? String(canonical[`${side}_interface`])
+    return [canon(key), canonical[`${side}_interface`] != null ? noMacPort(String(canonical[`${side}_interface`]))
       : resolution === "ambiguous" || resolution === "unresolved" || (side === "local" && c.interface_resolution === "ambiguous")
-        ? name == null ? null : String(name) : port(key, name)];
+        ? name == null ? null : noMacPort(String(name)) : port(key, name)];
   };
   const role = (key) => {
     const state = find(key), home = canon(key);
@@ -1524,6 +1529,17 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
     edges.push({ from: node, to: node, p: noGraphPort(node, row.local_interface, { used: true }), q: noGraphPort(node, row.remote_interface, { used: true }),
       kind: "tap_forwarding", directional: true, classification: row.classification, stale: row.freshness === "stale", observations: [row], passed: [] });
   }
+  if (view === "physical") for (const row of index.rows) {
+    // A mesh access point has no cable. Its radio uplink still places it on the network.
+    if (row.relationship_type !== "controller_uplink" || !row.remote_device || row.context.layer !== "wireless"
+      || index.crossesSites(row.local_device, row.remote_device)) continue;
+    const from = device(row.remote_device), to = device(row.local_device);
+    if (from === to) continue;
+    const prior = edges.find((edge) => edge.kind === "wireless_uplink" && edge.from === from && edge.to === to);
+    if (prior) { prior.observations.push(row); if (row.freshness !== "stale") prior.stale = false; continue; }
+    edges.push({ from, to, p: noGraphPort(from, "Mesh", { used: true, bus: true }), q: noGraphPort(to, "Mesh uplink", { used: true, bus: true }),
+      kind: "wireless_uplink", directional: false, classification: row.classification, stale: row.freshness === "stale", observations: [row], passed: [] });
+  }
   for (const [key, state] of index.states) {
     const a = state.attributes;
     if (key === "hub:gateway" || index.attachmentUnresolved(key) || a.topology_role !== "endpoint" &&
@@ -1600,6 +1616,32 @@ function noWirelessGraph(index, filters, expanded) {
         ports[reverse ? 1 : 0], ports[reverse ? 0 : 1]);
     }
   }
+  // Follow the wired links between switches, from the one behind each access point to the gateway.
+  if (edges.size) {
+    const trunk = (key) => ["Switch", "Firewall", "Router", "Gateway"].includes(index.role(key)) || key === "hub:gateway";
+    const wired = new Map();
+    for (const row of index.rows) {
+      const c = row.context, kind = row.relationship_type;
+      if (!(kind in NO_LINK_RANK) || !row.remote_device || (c.layer || "physical") !== "physical" || index.crossesSites(row.local_device, row.remote_device)) continue;
+      const a = index.canon(row.local_device), b = index.canon(row.remote_device);
+      if (a === b || !trunk(a) || !trunk(b)) continue;
+      const [near, far] = [index.endpoint(row, "local")[1], index.endpoint(row, "remote")[1]];
+      noMap(wired, a, () => []).push({ peer: b, row, own: near, other: far });
+      noMap(wired, b, () => []).push({ peer: a, row, own: far, other: near });
+    }
+    for (const list of wired.values()) list.sort((x, y) => rank(x.row) - rank(y.row));
+    const toward = new Map([["hub:gateway", null]]), queue = ["hub:gateway"];
+    for (let i = 0; i < queue.length; i++) for (const { peer } of wired.get(queue[i]) || []) {
+      if (!toward.has(peer)) { toward.set(peer, queue[i]); queue.push(peer); }
+    }
+    const placed = new Set();
+    for (const start of [...nodes.keys()]) for (let key = start; toward.get(key) && !placed.has(key); key = toward.get(key)) {
+      placed.add(key);
+      for (const link of wired.get(key)) if (link.peer === toward.get(key)) {
+        add(device(link.peer), device(key), link.row.relationship_type, link.row, link.other, link.own);
+      }
+    }
+  }
   const groups = new Map();
   for (const [key, row] of clients) {
     const c = row.context, ap = device(row.remote_device);
@@ -1623,8 +1665,9 @@ function noWirelessGraph(index, filters, expanded) {
   const used = new Set([...edges.values()].flatMap((edge) => [edge.p, edge.q]));
   for (const node of nodes.values()) for (const [key, port] of node.ports) if (port.used && !used.has(port)) node.ports.delete(key);
   for (const node of nodes.values()) {
-    const site = index.site(node.key);
+    const site = index.site(node.key), home = index.site("hub:gateway");
     if (site) node.lines.unshift(`Site ${site}`);
+    if (site && home && site !== home) node.remoteSite = site;
   }
   return { view: "wireless", nodes: [...nodes.values()], edges: [...edges.values()], collapsed,
     truncated: [...groups].some(([ap, members]) => !collapsed.has(ap.key) && members.length > 30) };
@@ -1887,6 +1930,16 @@ function noPhysicalFacts(index, node) {
   const line = [node.address, inventory.length ? `${up} of ${inventory.length} ports up` : ""].filter(Boolean).join(" · ");
   node.attachmentUnresolved = index.attachmentUnresolved(node.key);
   node.lines = [line || "No address reported"];
+  const guest = index.rows.find((row) => row.relationship_type === "guest_placement" && row.freshness === "current" && index.canon(row.local_device) === index.canon(node.key));
+  const home = index.site("hub:gateway"), site = index.site(node.key);
+  if (guest && guest.context.host) {
+    node.attachmentUnresolved = false;
+    node.lines.push(`Runs on ${guest.context.host} · see Virtual`);
+  } else if (home && site && home !== site) {
+    node.attachmentUnresolved = false;
+    node.remoteSite = site;
+    node.lines.push(`Remote site ${site} · see Logical`);
+  }
   if (node.attachmentUnresolved) node.lines.push(NO_ATTACHMENT_UNRESOLVED);
   if (wireless && !index.crossesSites(node.key, wireless.remote_device)) node.lines.push(`Wireless uplink to ${index.label(wireless.remote_device)}`);
   if (offline) node.details.push("Disconnected from its controller");
@@ -2504,13 +2557,13 @@ function noLayeredLayout(graph) {
       const shift = (top + bottom - first - last) / 2;
       for (const node of list) ys.set(node, ys.get(node) + shift);
     }
-    if (root.key !== "hub:gateway" && boxes.size) captions.push({ x: 24, y: top - 14, text: "No reported link to the gateway" });
+    if (root.key !== "hub:gateway" && boxes.size) captions.push({ x: 24, y: top - 14, text: root.remoteSite ? `Remote site ${root.remoteSite}` : "No reported link to the gateway" });
     merge(noRouteColumns(part, colOf, sides, ys, { width: 200 }), part.edges);
   }
   const alone = graph.nodes.filter((node) => !boxes.has(node) && !neighbors.get(node).length).sort((a, b) => weight(a) - weight(b) || noNatural(a.label, b.label));
   if (alone.length) {
     const perRow = Math.max(3, Math.min(8, Math.floor((Math.max(width, graph.viewportWidth || 0) - 24) / (NO_GRAPH_WIDTH + 22)) || 3));
-    captions.push({ x: 24, y: top - 12, text: "No cable, neighbor or uplink reported for these devices" });
+    captions.push({ x: 24, y: top - 12, text: "Virtual machines, remote sites and devices with no reported cable, neighbor or uplink" });
     for (let i = 0; i < alone.length; i += perRow) {
       const line = alone.slice(i, i + perRow), part = { nodes: line, edges: graph.edges.filter((edge) => line.includes(edge.from)) };
       const col = new Map(line.map((node, j) => [node, j])), sides = noPortSides(part, (node) => col.get(node));
