@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc21
+
 - A device in the FortiGate's current ARP table counts as online, so a laptop that blocks pings no longer shows offline. The same setting as for UniFi and Zabbix turns this off.
 - A device that is off keeps the place on the map where it was last seen, instead of losing it after seven days.
 - Where most devices are placed, the rest share one **Location unknown** group on the Overview instead of being split by type.
