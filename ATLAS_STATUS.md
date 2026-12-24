@@ -12,7 +12,6 @@
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
   - The RC19 owner view check.
-  - The owner cable import. It is prepared but needs an owner action in Home Assistant; see the RC19 section.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
@@ -21,10 +20,9 @@
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
   - Check all views on RC19, with backend and card both at `2026.12.0rc19`.
-  - Run the cable import.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** After the view check and the cable import, record RC19 as operationally accepted.
+- **Next step:** After the view check, record RC19 as operationally accepted.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination is deduced from traffic, not checked by eye.
@@ -587,3 +585,13 @@ Collector evidence stayed current. The only failing sources are the "Default" Un
 **Comparison with backup `0246deca`.** Done one record at a time: all 165 NetOrbit entity records, the config entry and all 14 Lovelace files are identical.
 
 **Cable import.** The import needs a Home Assistant action, and the development session holds no Home Assistant token. The owner runs it from the prepared private steps. The settings were snapshotted first and are unchanged since the replay.
+
+### Owner cable import (December 24)
+
+The owner ran the import at 13:50 UTC. The result was checked after the 14:01 UTC discovery cycle:
+
+- **Settings:** only the four hubs named in the import changed, each exactly as imported. No hub was added or removed, and no other option changed.
+- **Store:** three manual cable records, all confirmed: the HQ gateway to the alien AP, the branch gateway to its access switch, and the HQ core switch to the downstream flex switch, whose own port is left blank. No existing evidence row changed classification. The backend's conflicting rows are the same as before the import and are not related to cabling.
+- **Card Physical view, over live data:** all three devices sit where the owner placed them, and the branch AP sits behind its switch. Conflicting edges fell from 8 to 6, with none new.
+- **Store totals:** 164 nodes, 1,291 facts, 0 pending owners.
+- **Rollback:** the prepared private rollback import.
