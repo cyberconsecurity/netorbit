@@ -190,7 +190,7 @@ Under the integration's **Configure** menu:
 
 **Prefer DNS and Bonjour names** (off by default) puts the name your network gives a device first, before what other integrations call it, and uses it for hubs NetOrbit named itself, such as *Router*. Anything you renamed yourself keeps your name.
 
-**Allowed to sleep** is for TVs, consoles and anything else that's off a lot. They still show their status but never fire the stale event.
+**Allowed to sleep** is for TVs, consoles and anything else that's off a lot. While they do not answer they are gray and counted as "Asleep or off" instead of offline, and they never fire the stale event.
 
 **Hubs with no IP**, such as an unmanaged switch or an access point in bridge mode, can't be pinged, so they take their status from what's behind them: green if anything behind them is online, yellow if something was seen recently, red only when nothing behind them has been seen for the "not seen" window, and grey when nothing is behind them yet or when the only devices behind them are sleeping and off.
 

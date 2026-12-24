@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A device allowed to sleep is gray and counted as **Asleep or off** while it does not answer, instead of red and offline.
+
 ## 2026.12.0rc20
 
 - Overview counts a device as online when Zabbix reaches it, even if Home Assistant's own ping gets no reply. **Settings > Count devices your Wi-Fi or monitoring system sees as online** turns this off.

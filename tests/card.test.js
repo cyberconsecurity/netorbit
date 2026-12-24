@@ -790,6 +790,22 @@ function cardWith(config, states) {
   return c;
 }
 
+test("a device allowed to sleep is gray, not offline, while it does not answer", () => {
+  const st = (key, state, attrs = {}) => ({ entity_id: `sensor.${key}`, state, attributes: { netorbit: true, kind: "device", node_key: key, link: "hub:gateway", label: key, ...attrs } });
+  const states = [
+    st("hub:gateway", "online", { kind: "hub", link: null }),
+    st("tv", "stale", { sleepy: true }), st("laptop", "recent", { sleepy: true }), st("console", "online", { sleepy: true }), st("camera", "stale"),
+  ];
+  for (const config of [{}, { offline_colors: false }]) {
+    const model = cardWith(config, states)._model();
+    const status = Object.fromEntries(model.devices.map((d) => [d.key, d.status]));
+    assert.deepStrictEqual(status, { tv: "asleep", laptop: "asleep", console: "online", camera: config.offline_colors === false ? "stale" : "gone" });
+    const { counts } = NO.netorbitDraw(model, { show_ip: false }, { layout: "tree", aspect: 1.4 });
+    assert.deepStrictEqual([counts.online, counts.asleep, (counts.gone || 0) + (counts.stale || 0) + (counts.offline || 0)], [1, 2, 1]);
+  }
+  assert.deepStrictEqual(cardWith({ hide_sleepy_offline: true }, states)._model().devices.map((d) => d.key), ["console", "camera"]);
+});
+
 test("the card draws non-answering devices red, then orange, and the classic colors when asked", () => {
   const st = (id, attrs, state) => ({ entity_id: id, state, attributes: Object.assign({ netorbit: true }, attrs) });
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();

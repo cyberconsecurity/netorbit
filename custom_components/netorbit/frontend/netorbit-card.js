@@ -13,6 +13,8 @@ const NO_STATUS = {
   // netorbitLiveStatus.
   offline: { color: "#fb923c", label: "Offline" },
   gone: { color: "#ef4444", label: "Offline 1 h+" },
+  // A device allowed to sleep that isn't answering. It may be off, asleep or ignoring pings: no cause for alarm.
+  asleep: { color: "#64748b", label: "Asleep or off" },
   new: { color: "#c084fc", label: "New" },
   unknown: { color: "#64748b", label: "Unknown" },
 };
@@ -4147,7 +4149,7 @@ function netorbitDraw(model, cfg, opts) {
     scene.hubLabels.push({ k: "internet", x: ip.x + 24, y: ip.y + 5, text, anchor: "start", inet: true, color: inet.status === "stale" ? c : null });
   }
 
-  const counts = { online: 0, recent: 0, stale: 0, offline: 0, gone: 0, new: 0 };
+  const counts = { online: 0, recent: 0, stale: 0, offline: 0, gone: 0, asleep: 0, new: 0 };
   devices.forEach((d) => {
     if (d.kind === "more") { d.members.forEach((m) => { if (counts[m.status] !== undefined) counts[m.status]++; }); return; }
     if (counts[d.status] !== undefined && !String(d.key).startsWith("sug:")) counts[d.status]++;
@@ -4394,7 +4396,7 @@ function noShareFrame(D) {
 }
 
 function noShareCounts(smodel) {
-  const counts = { online: 0, recent: 0, stale: 0, offline: 0, gone: 0 };
+  const counts = { online: 0, recent: 0, stale: 0, offline: 0, gone: 0, asleep: 0 };
   smodel.devices.forEach((d) => {
     (d.kind === "more" ? d.members : [d]).forEach((m) => { if (counts[m.status] !== undefined) counts[m.status]++; });
   });
@@ -4897,7 +4899,8 @@ class NetOrbitCard extends HTMLElement {
         ports: Array.isArray(a.ports) ? a.ports : null, port: a.port == null ? null : a.port,
         port_name: a.port_name || null, port_speed: a.port_speed || null,
       };
-      if (offline) n.status = netorbitLiveStatus(n.status, n.last_seen, n.first_seen, now, cfg.offline_minutes);
+      if (n.sleepy && n.kind === "device" && ["recent", "stale"].includes(n.status)) n.status = "asleep";
+      else if (offline) n.status = netorbitLiveStatus(n.status, n.last_seen, n.first_seen, now, cfg.offline_minutes);
       // A device just dropped on a hub is drawn there right away, with a "saving" ring, until
       // Home Assistant reports the new placement (or 10 s pass and the old one stands).
       const opt = this._optimistic && this._optimistic.get(n.key);
@@ -5387,7 +5390,7 @@ class NetOrbitCard extends HTMLElement {
 <ha-card class="${mode === "reveal" ? "revealing" : ""}">
   <div class="head">
     <div class="title"><ha-icon icon="mdi:orbit"></ha-icon>${noEsc(cfg.title)}</div>
-    ${takeover ? scanChip : `${chip("online")}${offline ? chip("offline") + chip("gone") : chip("recent") + chip("stale")}${counts.new ? chip("new") : ""}
+    ${takeover ? scanChip : `${chip("online")}${offline ? chip("offline") + chip("gone") : chip("recent") + chip("stale")}${counts.asleep ? chip("asleep") : ""}${counts.new ? chip("new") : ""}
     ${nSug ? `<span class="chip sug"><i style="background:${NO_SUGGEST.color}"></i>${nSug} possible hub${nSug > 1 ? "s" : ""}</span>` : ""}
     ${layoutSeg}
     ${atlasControls}
