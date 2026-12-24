@@ -7,9 +7,9 @@
 - **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, deployed on December 24 and **operationally accepted on December 24.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. Release `73bf732`.
 - **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
-- **Prepared, not deployed:** `2026.12.0rc21`, release `abc3474`. It contains the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches. The release tests, the live replay and the RC20 → RC21 → RC20 → RC21 isolated cycle passed. The package and its RC20 rollback material are in the private release directory. Deployment needs owner approval.
+- **Prepared, deploy rolled back:** `2026.12.0rc21`, release `abc3474`. It contains the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches. It was deployed on December 24 at 18:30 UTC and rolled back to RC20 at about 18:36 UTC under the owner's automatic-rollback rule. One post-cutover check failed: one NetOrbit entity was removed. The cause is older behaviour that RC20 shares (see the RC21 deploy attempt section). A redeploy needs owner approval.
 - **Rollback:**
-  - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20.
+  - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
   - The completed branch-site imports and device cleanup can also be undone from `e61a4cd5`, which was taken before both. The device cleanup also has a private undo action.
   - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
@@ -29,7 +29,7 @@
 - **Owner actions:**
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** Owner decision on deploying RC21, and on the prepared private branch-site placement draft (not run).
+- **Next step:** Owner decision on redeploying RC21 as it is, or after a fix for the hub-address item below. The branch-site placement draft waits for RC21 and its new backup (not run).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -37,6 +37,8 @@
   - The UniFi controller behind the "Default" entry is down for maintenance.
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
 - **Backlog (not blocking):**
+  - A hub keeps a configured address after the hub has gone. A live device that later gets that address by DHCP is dropped from the map and loses its entity. Seen on December 24 with the "Fortinet access point 9F:48" hub. The rule should only apply while the hub itself is seen at that address.
+  - The post-cutover entity check treats any entity removed by discovery as a failure. It should tell a node removed by discovery apart from a registry loss.
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
@@ -729,3 +731,15 @@ That bridge-address match replaces the address join proposed earlier. The earlie
 The installed, served and compiled versions matched each step, and the log check found no NetOrbit problems. RC21 is not deployed.
 
 A private branch-site placement draft and its undo file are prepared and have not been run.
+
+## RC21 deploy attempt, rolled back (20261224T182742Z)
+
+- Owner approval on December 24: deploy RC21 with the guarded procedure, rolling back automatically if any check fails.
+- The release was verified and staged. Pre-cutover full backup `eede9cc5`: full, HA 2026.12.3, recorder included, payload checked. The helper deploy exited 0.
+- Checks after cutover:
+  - Passed: manifest, Core, 38 installed files, served card rc21, config entry, 14 dashboards, and the Atlas store (4,193,478 bytes, facts 1457 → 1459, journal append-and-trim). No NetOrbit errors.
+  - Failed: entity IDs, 167 → 166.
+- Rolled back with `HAOS-CUTOVER.sh rollback 20261224T182742Z eede9cc5 <entry>` (exit 0). RC20 is restored: files match RC20-FILES, served card rc20, config entry and dashboards identical, no NetOrbit errors.
+- Cause, read only: a phone on the IoT Wi-Fi received, by DHCP, an address that a hub not seen since December 14 still has configured. Discovery drops any device whose address belongs to a hub. Under RC20 the journal shows the phone added at 18:21. Under RC21 it shows it removed at 18:31, after its address settled. RC20 has the same code, and the entity stays absent after the rollback. This is not an RC21 regression. Recorded in the backlog.
+- Kept: the failed RC21 copy on HAOS and the private receipts in `local/validation/rc21-cutover-20261224T182742Z/`.
+
