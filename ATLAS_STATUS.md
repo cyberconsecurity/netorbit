@@ -23,7 +23,7 @@
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Review and run the prepared private device-cleanup action, and move the game console from a hub to a device.
+  - Move the game console from a hub to a device. The prepared private steps are ready; the device cleanup itself was applied and checked on December 24.
   - Check all views on RC20.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
