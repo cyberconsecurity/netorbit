@@ -4,33 +4,36 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, **deployed on December 24, awaiting the owner view check.** Release `73bf732`.
+- **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, deployed on December 24 and **operationally accepted on December 24.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. Release `73bf732`.
 - **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
-- **Last accepted release:** `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
+- **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
+- **Unreleased on the branch:** the owner's sleeping-devices card change (`5812b0b`). It is not packaged or deployed.
 - **Rollback:**
+  - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
-  - The undo point for the branch-site record imports is RC20 full backup `e61a4cd5`.
+  - The completed branch-site imports and device cleanup can also be undone from `e61a4cd5`, which was taken before both. The device cleanup also has a private undo action.
   - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
+  - RC18 and RC19 rollback material is kept, as above.
   - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
-  - The RC20 owner view check.
-  - The owner decisions from the private Overview offline audit.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The RC20 owner view check passed, and RC20 is accepted.
+  - The branch-site record imports (both drafts) are complete and were checked on December 24.
+  - The device cleanup from the private Overview offline audit is complete and was checked on December 24.
   - The CC-102 temporary-directory alert. The test Python environment has moved out of `/tmp`.
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Move the game console from a hub to a device. The prepared private steps are ready; the device cleanup itself was applied and checked on December 24.
-  - Check all views on RC20.
+  - Move the game console from a hub to a device. The prepared private steps are ready.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** After the owner's view check, record RC20 as accepted.
+- **Next step:** None is scheduled. The open owner actions above remain, and the sleeping-devices change waits for a future release.
 - **Known limits:**
   - TAP output D1 is uncabled.
-  - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24. The record is drafted and not yet imported. LEV-001 stays closed.
+  - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
   - The SPAN exclusion proof is synthetic.
   - The UniFi controller behind the "Default" entry is down for maintenance.
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
@@ -40,6 +43,7 @@
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
   - The Atlas store saves a node's state before the monitoring promotion, so it shows the branch gateway as not seen while its entity is online. Save the promoted state too.
   - Count a fresh FortiGate ARP entry as presence, under the same setting, for laptops that block ping and otherwise show as not seen.
+  - Overview doesn't place the branch access point, camera or sensor host under the branch site, although Physical does. This is recorded only.
   - Operations: the HQ firewall still holds an old DHCP reservation for the branch printer at the address the office IoT switch now uses. If that printer returns to HQ, the two could conflict over the address. This is recorded only; no change is planned.
 
 | Milestone | State | Commit and validation |
@@ -677,3 +681,7 @@ The owner's patch that shows a device allowed to sleep as gray **Asleep or off**
 - **Python tests:** 504 pass, 7 skipped.
 - **Browser checks:** the Chromium and WebKit preview checks pass.
 - **Read-only check of a smart bulb that went not seen:** neither the firewall nor the controller has seen it answer since the previous afternoon. No change was made.
+
+### RC20 accepted (December 24)
+
+The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. RC20 is operationally accepted and is now the last accepted release. Its restore point is full backup `e61a4cd5`. The RC18 and RC19 rollback material is kept. The branch-site imports and the device cleanup are complete.
