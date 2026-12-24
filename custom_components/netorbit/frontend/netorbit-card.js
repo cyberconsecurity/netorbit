@@ -1512,7 +1512,10 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
       if (peer.stale || peer.kind !== kind || peer.classification === "unknown") continue;
       const shared = peer.from === edge.from && peer.to === edge.to ? [peer.p, peer.q]
         : peer.to === edge.from && peer.from === edge.to ? [peer.q, peer.p] : [];
-      if (shared.length && (same(shared[0].key, p.key) || same(shared[1].key, q.key))) {
+      const [near, far] = shared.length ? [same(shared[0].key, p.key), same(shared[1].key, q.key)] : [];
+      // A hardware address is another name for the port, not a second port.
+      const renamed = near && noIsMacPort(shared[1].key) !== noIsMacPort(q.key) || far && noIsMacPort(shared[0].key) !== noIsMacPort(p.key);
+      if ((near || far) && !renamed) {
         edge.classification = peer.classification = "conflicting";
       }
     }
@@ -1521,6 +1524,8 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
       for (const side of ends) if (side.port != null) cabled.set(JSON.stringify([side.node.key, side.port.toLowerCase()]), edge);
     }
   }
+  const cables = noFoldMacPorts(edges);
+  edges.splice(0, edges.length, ...cables);
   for (const row of index.rows) {
     if (row.relationship_type !== "tap_forwarding") continue;
     const node = pairOf.get(JSON.stringify([row.local_device, row.local_interface]));
@@ -1567,6 +1572,39 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
   if (view === "physical") noLinkPerformance(edges, noPerformance(index).devices);
   const graph = noFilterGraph(entities, "physical", filters, names, { view: "physical", nodes: [...nodes.values()], edges, expanded });
   return view === "performance" ? graph : noGroupLeaves(graph);
+}
+
+const noIsMacPort = (key) => /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(key == null ? "" : key);
+
+/** A device can report one port by name in one source and by its hardware address in another. Two links that share
+    a port on the same pair of devices are then one cable, drawn once under the port's name. */
+function noFoldMacPorts(edges) {
+  const kinds = ["physical_cabling", "protocol_adjacency", "controller_uplink"], kept = new Set(edges);
+  const view = (edge, from) => edge.from === from ? [edge.p, edge.q] : [edge.q, edge.p];
+  const fold = (edge, into) => {
+    kept.delete(edge);
+    into.observations.push(...edge.observations);
+    into.stale = into.stale && edge.stale;
+    if (edge.kind === "physical_cabling" && into.kind !== "physical_cabling") Object.assign(into, { kind: edge.kind, classification: edge.classification });
+    else if (edge.classification === "conflicting" && into.kind !== "physical_cabling") into.classification = "conflicting";
+  };
+  const links = edges.filter((edge) => kinds.includes(edge.kind) && edge.from !== edge.to);
+  const between = (edge) => links.filter((o) => o !== edge && kept.has(o) && [o.from, o.to].includes(edge.from) && [o.from, o.to].includes(edge.to));
+  // One end named by address, then both ends.
+  for (const both of [false, true]) for (const edge of links) {
+    const macs = [edge.p, edge.q].map((port) => noIsMacPort(port.key));
+    if (!kept.has(edge) || !macs.some(Boolean) || both && !macs.every(Boolean)) continue;
+    const same = between(edge).filter((o) => {
+      const other = view(o, edge.from);
+      if (both) return other.every((port) => !noIsMacPort(port.key));
+      return [0, 1].some((i) => macs[i] && !noIsMacPort(other[i].key) && other[i].key != null && other[1 - i] === [edge.p, edge.q][1 - i]);
+    });
+    if (same.length === 1) fold(edge, same[0]);
+  }
+  for (const edge of edges) if (!kept.has(edge)) for (const [node, port] of [[edge.from, edge.p], [edge.to, edge.q]]) {
+    if (![...kept].some((o) => o.p === port || o.q === port)) for (const [key, value] of node.ports) if (value === port) node.ports.delete(key);
+  }
+  return kept;
 }
 
 function noWirelessGraph(index, filters, expanded) {
@@ -1618,7 +1656,7 @@ function noWirelessGraph(index, filters, expanded) {
   }
   // Follow the wired links between switches, from the one behind each access point to the gateway.
   if (edges.size) {
-    const trunk = (key) => ["Switch", "Firewall", "Router", "Gateway"].includes(index.role(key)) || key === "hub:gateway";
+    const trunk = (key) => ["Switch", "Firewall", "Router", "Gateway", "Remote gateway"].includes(index.role(key)) || key === "hub:gateway";
     const wired = new Map();
     for (const row of index.rows) {
       const c = row.context, kind = row.relationship_type;
@@ -1630,7 +1668,9 @@ function noWirelessGraph(index, filters, expanded) {
       noMap(wired, b, () => []).push({ peer: a, row, own: far, other: near });
     }
     for (const list of wired.values()) list.sort((x, y) => rank(x.row) - rank(y.row));
-    const toward = new Map([["hub:gateway", null]]), queue = ["hub:gateway"];
+    // Each site has its own gateway. The links of a remote site end at that one.
+    const queue = ["hub:gateway", ...[...wired.keys()].filter((key) => index.role(key) === "Remote gateway")];
+    const toward = new Map(queue.map((key) => [key, null]));
     for (let i = 0; i < queue.length; i++) for (const { peer } of wired.get(queue[i]) || []) {
       if (!toward.has(peer)) { toward.set(peer, queue[i]); queue.push(peer); }
     }
@@ -1662,6 +1702,8 @@ function noWirelessGraph(index, filters, expanded) {
       add(ap, client, "endpoint_reachability", row, c.ssid || "SSID unknown", c.band || "Radio unknown");
     }
   }
+  const cables = noFoldMacPorts([...edges.values()]);
+  for (const [key, edge] of edges) if (!cables.has(edge)) edges.delete(key);
   const used = new Set([...edges.values()].flatMap((edge) => [edge.p, edge.q]));
   for (const node of nodes.values()) for (const [key, port] of node.ports) if (port.used && !used.has(port)) node.ports.delete(key);
   for (const node of nodes.values()) {
@@ -2493,7 +2535,7 @@ function noLayeredLayout(graph) {
     neighbors.get(edge.from).push({ peer: edge.to, port: edge.p });
     neighbors.get(edge.to).push({ peer: edge.from, port: edge.q });
   }
-  const order = { Firewall: 0, Router: 1, Gateway: 0, Switch: 2, "Access point": 3, "TAP inline pair": 4 };
+  const order = { Firewall: 0, "Remote gateway": 0, Router: 1, Gateway: 0, Switch: 2, "Access point": 3, "TAP inline pair": 4 };
   const weight = (node) => node.key === "hub:gateway" ? -1 : order[node.role] == null ? 5 : order[node.role];
   const anchors = graph.nodes.slice().sort((a, b) => weight(a) - weight(b) || neighbors.get(b).length - neighbors.get(a).length || noNatural(a.label, b.label));
   const boxes = new Map(), routes = [], captions = [], seenAll = new Set();
@@ -2522,7 +2564,7 @@ function noLayeredLayout(graph) {
     const upstream = (child) => neighbors.get(root).some(({ peer, port }) => peer === child && /^(x?wan|ppp|internet|isp)/i.test(port.label)) || tree(child).some((node) => node.role === "ISP");
     const level = new Map([[root, 0]]);
     const assign = (node, depth, sign) => { level.set(node, depth * sign); for (const child of children.get(node)) assign(child, depth + 1, sign); };
-    const sign = new Map(children.get(root).map((child) => [child, root.key === "hub:gateway" && upstream(child) ? -1 : 1]));
+    const sign = new Map(children.get(root).map((child) => [child, (root.key === "hub:gateway" || root.role === "Remote gateway") && upstream(child) ? -1 : 1]));
     for (const child of children.get(root)) assign(child, 1, sign.get(child));
     for (const [node, depth] of level) node.rank = Math.abs(depth);
     const part = { nodes: [...parent.keys()], edges: graph.edges.filter((edge) => parent.has(edge.from)) };

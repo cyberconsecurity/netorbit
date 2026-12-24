@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A remote site is drawn from its provider through its own gateway to its switches and access points, instead of starting at a switch.
+- Treat a hardware address and a port name reported for the same end of one link as one port. This removes the false conflicts that RC19 showed on switch ports with an access point behind them.
+
 ## 2026.12.0rc19
 
 - Show an access point or switch port named by its MAC address once when sources spell the address differently.

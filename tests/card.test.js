@@ -1306,6 +1306,48 @@ test("A switch's own local Port 9 is its fixed port 0/9", () => {
   }
 });
 
+test("A port named by hardware address in one source is the named port in another", () => {
+  const mac = "00:00:5e:00:53:0a", lab = (rows) => [
+    atlasState("hub:core", "Core", { topology_role: "switch", relationship_evidence: rows }),
+    atlasState("hub:ap", "AP", { topology_role: "access_point" }),
+  ];
+  const lldp = (near, far) => atlasRow("protocol_adjacency", "hub:core", near, "hub:ap", far);
+  const seen = (rows, view) => NO.netorbitEvidenceGraph(lab(rows), view).edges.map((edge) => [edge.p.key, edge.q.key, edge.classification].join(" ")).sort();
+  const own = "00:00:5e:00:53:01";
+  for (const view of ["physical", "wireless"]) {
+    assert.deepEqual(seen([lldp("0/3", mac), lldp("0/3", "Port 1")], view), ["0/3 Port 1 confirmed"], view);
+    // Each end by address in turn, and both ends at once.
+    assert.deepEqual(seen([lldp(own, mac), lldp("Port 2", "Port 1"), lldp(own, "Port 1"), lldp("Port 2", mac)], view), ["Port 2 Port 1 confirmed"], view);
+    // Two cables stay two when the address could be either.
+    assert.equal(seen([lldp("0/3", "Port 1"), lldp("0/4", "Port 2"), lldp(own, mac)], view).length, 3, view);
+  }
+  // Two different named ports on one far port are still a real disagreement.
+  assert.deepEqual(seen([lldp("0/3", "Port 1"), lldp("0/3", "Port 2")], "physical"), ["0/3 Port 1 conflicting", "0/3 Port 2 conflicting"]);
+});
+
+test("A remote site runs from its provider through its own gateway", () => {
+  const cable = (a, ap, b, bp) => atlasRow("physical_cabling", a, ap, b, bp);
+  const entities = [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [
+      atlasRow("site_membership", "hub:gateway", null, "site:hq", null, { layer: "logical" }),
+      ...["hub:branch", "hub:branch_isp", "hub:branch_sw", "hub:branch_ap"].map((key) => atlasRow("site_membership", key, null, "site:branch", null, { layer: "logical" }))] }),
+    atlasState("hub:branch", "Branch", { topology_role: "remote_gateway", relationship_evidence: [
+      cable("hub:branch", "wan1", "hub:branch_isp", null), cable("hub:branch", "internal1", "hub:branch_sw", "Port 1")] }),
+    atlasState("hub:branch_isp", "Branch provider", { topology_role: "isp" }),
+    atlasState("hub:branch_sw", "Branch switch", { topology_role: "switch", relationship_evidence: [
+      atlasRow("protocol_adjacency", "hub:branch_sw", "Port 2", "hub:branch_ap", "Port 1"),
+      atlasRow("protocol_adjacency", "hub:branch_sw", "Port 3", "hub:branch_camera", "eth0")] }),
+    atlasState("hub:branch_ap", "Branch AP", { topology_role: "access_point" }),
+    atlasState("hub:branch_camera", "Branch camera", { topology_role: "endpoint" }),
+  ];
+  const graph = NO.netorbitEvidenceGraph(entities, "physical"), layout = NO.netorbitEvidenceLayout(graph);
+  const x = (key) => layout.boxes.get(graph.nodes.find((node) => node.key === key)).x;
+  assert.ok(x("hub:branch_isp") < x("hub:branch"));
+  assert.ok(x("hub:branch") < x("hub:branch_sw"));
+  assert.ok(x("hub:branch_sw") < x("hub:branch_ap"));
+  assert.equal(NO.netorbitEvidenceGraph(entities, "wireless").edges.map((edge) => [edge.from.key, edge.to.key].join(">")).sort().join(), "hub:branch>hub:branch_sw,hub:branch_sw>hub:branch_ap");
+});
+
 test("Atlas draws one device and one link when several sources report them", () => {
   const unifi = "unifi:00:00:5e:00:53:10";
   const entities = [
