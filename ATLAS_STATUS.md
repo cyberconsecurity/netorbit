@@ -7,7 +7,7 @@
 - **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, deployed on December 24 and **operationally accepted on December 24.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. Release `73bf732`.
 - **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
-- **Unreleased on the branch:** the owner's sleeping-devices card change (`5812b0b`) and physical-hosts card change (`6549e66`). Neither is packaged or deployed. RC21 is on hold because the live replay of the physical-hosts change did not pass.
+- **Prepared, not deployed:** `2026.12.0rc21`, release `abc3474`. It contains the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches. The release tests, the live replay and the RC20 → RC21 → RC20 → RC21 isolated cycle passed. The package and its RC20 rollback material are in the private release directory. Deployment needs owner approval.
 - **Rollback:**
   - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
@@ -27,10 +27,9 @@
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Move the game console from a hub to a device. The prepared private steps are ready.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** None is scheduled. The open owner actions above remain, and the sleeping-devices change waits for a future release.
+- **Next step:** Owner decision on deploying RC21, and on the prepared private branch-site placement draft (not run).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -42,8 +41,6 @@
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
   - The Atlas store saves a node's state before the monitoring promotion, so it shows the branch gateway as not seen while its entity is online. Save the promoted state too.
-  - Count a fresh FortiGate ARP entry as presence, under the same setting, for laptops that block ping and otherwise show as not seen.
-  - Physical draws each Proxmox host twice on live data: once as the cluster node with its guests, and once as the switch-learned device. Proxmox reports no host address or interface MAC, so nothing joins them. The monitoring host matched to each node does carry the management address that the firewall ARP table and the switch port resolve. Join through that address.
   - Overview doesn't place the branch access point, camera or sensor host under the branch site, although Physical does. This is recorded only.
   - Operations: the HQ firewall still holds an old DHCP reservation for the branch printer at the address the office IoT switch now uses. If that printer returns to HQ, the two could conflict over the address. This is recorded only; no change is planned.
 
@@ -702,3 +699,33 @@ A live replay through the patched card compared the Physical view with RC20:
 - **Map-placed devices:** each is drawn behind its access point.
 - **Bottom row:** shrinks from nine items to two: a manual access-point hub with no evidence, and one addressless device.
 - **Proxmox hosts:** this check failed. Each host shows its guests but has no link to a switch port, and is also drawn a second time as the device the switch learned. RC21 was not prepared.
+
+### RC21 prepared (December 24)
+
+The owner's Overview fixes patch is committed under Unreleased. It changes four things:
+
+- A device in the firewall's current ARP table counts as present.
+- A device that is off keeps its last automatic place.
+- On a mostly placed map, the few unplaced devices share one **Location unknown** group.
+- A Proxmox host is matched to the device the switch learned, through the host's bridge address.
+
+That bridge-address match replaces the address join proposed earlier. The earlier note that Proxmox reports no host address was wrong: the bridge interfaces do carry it.
+
+**Tests:** 507 Python tests pass with 7 skipped, plus 94 card tests and 43 Corelight tests. The Chromium and WebKit preview checks pass.
+
+**Live replay.** It ran after two full scans with every guest powered on, applying the patched backend rules to the live inputs and comparing the patched card with RC20.
+
+- **Physical:** each Proxmox host is drawn once, on its switch port, with its running guests. Only those two port links were re-keyed to the merged host. There are no conflicts.
+- **Overview:** the three laptops that block ping show online from the firewall ARP table. They are the only devices that rule turns online.
+- **Location unknown:** holds two devices.
+
+**Release.** RC21 (`abc3474`) is packaged with 38 files, the same set as RC20. The RC20 → RC21 → RC20 → RC21 cycle on an isolated Home Assistant 2026.12.3 kept:
+
+- the entity IDs
+- the settings
+- the dashboards
+- the Atlas store
+
+The installed, served and compiled versions matched each step, and the log check found no NetOrbit problems. RC21 is not deployed.
+
+A private branch-site placement draft and its undo file are prepared and have not been run.
