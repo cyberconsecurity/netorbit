@@ -4,15 +4,17 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc19` on Home Assistant 2026.12.3, deployed on December 24. **Not accepted:** the owner left it running until RC20 replaces it. Release `dbcc776`, with content commit `6f78afe`.
-- **Next release:** `2026.12.0rc20`, packaged and not deployed. Release `73bf732`; see the RC20 section.
+- **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, **deployed on December 24, awaiting the owner view check.** Release `73bf732`.
+- **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **Rollback:**
+  - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
+  - The undo point for the branch-site record imports is RC20 full backup `e61a4cd5`.
   - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
   - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
-  - Owner approval to deploy RC20.
+  - The RC20 owner view check.
   - The owner import of the prepared branch-site records, after RC20.
   - The owner decisions from the private Overview offline audit.
   - The HQ firewall performance operations item.
@@ -22,11 +24,11 @@
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Approve the RC20 deployment.
-  - After RC20, run the branch-site record import, then check all views.
+  - Run the branch-site imports A and then B; each result is checked after the next discovery cycle.
+  - Check all views on RC20.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** Deploy RC20 with the guarded procedure once the owner approves, then the view check and acceptance.
+- **Next step:** Check the owner's branch-site imports. After the owner's view check, record RC20 as accepted.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24. The record is drafted and not yet imported. LEV-001 stays closed.
@@ -37,6 +39,7 @@
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
+  - The Atlas store saves a node's state before the monitoring promotion, so it shows the branch gateway as not seen while its entity is online. Save the promoted state too.
   - Devices that answer the firewall's ARP but block ping show as not seen. Consider counting a fresh firewall ARP entry as presence, under the same setting.
 
 | Milestone | State | Commit and validation |
@@ -601,7 +604,7 @@ The owner ran the import at 13:50 UTC. The result was checked after the 14:01 UT
 - **Store totals:** 164 nodes, 1,291 facts, 0 pending owners.
 - **Rollback:** the prepared private rollback import.
 
-## Network Atlas 2026.12.0rc20 (packaged, not deployed)
+## Network Atlas 2026.12.0rc20
 
 The owner did not accept RC19. It stays in production until RC20 replaces it, and deployment waits for the owner's approval.
 
@@ -628,3 +631,25 @@ The owner did not accept RC19. It stays in production until RC20 replaces it, an
 
 In-memory replay over the live store shows no class changes on existing rows, no new conflicts, and no path through the SPAN port.
 
+### RC20 production cutover (December 24)
+
+The owner approved the cutover.
+
+**Preparation.** The release was verified and staged. Full backup `881d288d` was created, with the recorder included.
+
+**Cutover.** The guarded helper ran from 14:56 to 14:58 UTC. Rollback would have run if any automatic check failed; all passed:
+- manifest, Core, files against `RC20-FILES`, and the served card;
+- all 165 entity IDs;
+- the config entry and all 14 Lovelace files, identical;
+- the Atlas store;
+- no NetOrbit errors.
+
+**Discovery.** Three scheduled cycles, at 15:02, 15:07 and 15:12 UTC: store size about 4.19 MB, 1,286 to 1,291 facts, 0 pending owners, 0 NetOrbit errors.
+- The second cycle recorded 12 link removals. These were baseline facts last seen between 21:11 UTC on December 23 and 05:37 UTC on December 24 aging out: superseded mesh uplinks and older names for links that are still current. It also recorded an access point coming back online.
+
+**Comparison with backup `881d288d`.** All 165 entity records, the config entry and all 14 Lovelace files are identical.
+
+**Live checks.**
+- The branch gateway is online, and the HQ provider shows as unknown.
+- The served card shows no conflicting links on live data, including the three core-switch ports.
+- A full RC20 backup, `e61a4cd5`, is the undo point for the branch-site imports.
