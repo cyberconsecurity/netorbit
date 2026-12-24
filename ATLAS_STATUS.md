@@ -668,3 +668,12 @@ The owner imported both prepared drafts in a single settings write at 15:35 UTC.
   - Wireless starts at the branch gateway.
   - Neither view shows any conflict.
 - **Undo point:** RC20 full backup `e61a4cd5`, taken before both imports.
+
+### Sleeping devices patch (December 24)
+
+The owner's patch that shows a device allowed to sleep as gray **Asleep or off**, instead of not seen, is committed under Unreleased. It is not packaged or deployed, and production stays on RC20.
+
+- **Card tests:** 92 pass. The new test fails without the change.
+- **Python tests:** 504 pass, 7 skipped.
+- **Browser checks:** the Chromium and WebKit preview checks pass.
+- **Read-only check of a smart bulb that went not seen:** neither the firewall nor the controller has seen it answer since the previous afternoon. No change was made.
