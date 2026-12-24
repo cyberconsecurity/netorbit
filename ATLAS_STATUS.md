@@ -4,26 +4,27 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production and last accepted release:** NetOrbit `2026.12.0rc18` on Home Assistant 2026.12.3, operationally accepted on December 23. Release source `f2224c9`, published at `40a2280`, closed out at `1b392ca`.
+- **Production:** NetOrbit `2026.12.0rc19` on Home Assistant 2026.12.3, **deployed on December 24, awaiting the owner view check. Not yet accepted.** Release `dbcc776`, with content commit `6f78afe`.
+- **Last accepted release:** `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **Rollback:**
-  - To RC17: full HA backup `b90ee4b8`, plus the RC17 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc18-20261223T201252Z/`. Run `HAOS-CUTOVER.sh rollback 20261223T201252Z b90ee4b8 <entry>`. Package and receipts are in `local/releases/2026.12.0rc18/` and `local/validation/rc18-cutover-20261223T201252Z/`.
-  - Earlier: RC17's own rollback material is kept unchanged, including backup `a9d580de` and the RC16 archives.
-- **Next release:** `2026.12.0rc19` is packaged and tested but not staged or deployed; see the RC19 section below. Package: `local/releases/2026.12.0rc19/`.
+  - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
+  - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
+  - The RC19 owner view check.
+  - The owner cable import. It is prepared but needs an owner action in Home Assistant; see the RC19 section.
   - The HQ firewall performance operations item.
-  - Owner cable records: the import file is prepared, replayed and dry-run merged, but not imported.
-  - A private DMZ host review, with proposed fixes awaiting the owner.
+  - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
-  - The December 23 CC-102 temporary-directory alert was the development session's own test interpreter.
-  - The unhealthy UTMStack backend problems in Zabbix are stale: those containers no longer exist.
+  - The CC-102 temporary-directory alert. The test Python environment has moved out of `/tmp`.
+  - The stale UTMStack backend problems.
+  - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Approve or decline RC19 staging and cutover.
-  - Import the cable records using the prepared steps.
+  - Check all views on RC19, with backend and card both at `2026.12.0rc19`.
+  - Run the cable import.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
-  - Review the DMZ host proposals.
-  - Next time the HQ firewall slows down, run the read-only commands in its operations item before rebooting.
-- **Next step:** RC19 cutover with the existing guarded procedure, once the owner approves.
+  - Review the camera and VPN plan.
+- **Next step:** After the view check and the cable import, record RC19 as operationally accepted.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination is deduced from traffic, not checked by eye.
@@ -525,7 +526,7 @@ The owner rebooted the HQ firewall at 21:07 UTC on December 23 because of perfor
 - **Monitoring load:** can't be determined without CPU history. The request volume is modest. Zabbix polls the firewall with about 7 HTTP API requests and about 29 SNMP, ping or script checks a minute. NetOrbit makes about 15 REST reads per discovery cycle, roughly every 5.5 minutes. RC18 changed no FortiGate polling. The cutover at 20:13 and the Home Assistant restart at 20:36 each caused one full NetOrbit read at startup. Tunnel traffic in the owner's summaries was small.
 - **Next slowdown, before any reboot:** run the read-only commands `get system performance status`, `diagnose sys top 2 20 1`, `diagnose sys session stat`, `diagnose hardware sysinfo conserve` and `diagnose debug crashlog read`, and keep the output.
 
-## Network Atlas 2026.12.0rc19 (packaged, not deployed)
+## Network Atlas 2026.12.0rc19
 
 Content commit `6f78afe` applies the owner's Atlas view fixes:
 - MAC-named ports are drawn once, whatever their spelling.
@@ -556,3 +557,33 @@ The store is a bounded snapshot, so the replay covers the retained rows only.
 | `HAOS-CUTOVER.sh` | `573c28186ceb8cc49e98745eed1d8e28487f1f5409d5388619aabaa48edb564a` |
 
 The package is in `local/releases/2026.12.0rc19/`. Its cutover helper and guide are the RC18 ones moved up a version, with RC18 as the rollback baseline. It has not been staged on HAOS.
+
+### RC19 production cutover (December 24)
+
+The owner approved the cutover.
+
+**Preparation.** The release was verified against its checksums and staged on HAOS, where it was verified again. Full backup `0246deca` was created: full type, recorder included, 650,752,000 bytes. Its payload was checked for the recorder database, entity registry, NetOrbit store and integration.
+
+**Cutover.** The guarded helper ran from 00:58:42 to 01:00:38 UTC. It captured the Atlas checkpoint, verified the RC18 rollback archive and swapped RC19 into place.
+
+**Automatic checks.** Rollback would have run if any check failed; all passed:
+- installed manifest, Core, the 38 files against `RC19-FILES`, and the served card;
+- all 165 entity IDs;
+- the config entry, identical;
+- all 14 Lovelace files, identical;
+- the Atlas store: 4,193,253 bytes, facts 1,277 → 1,280, 0 pending owners, journal append-and-trim;
+- no NetOrbit errors.
+
+**Discovery.** Three scheduled cycles, at 01:05:12, 01:10:34 and 01:15:53 UTC:
+
+| Cycle | Store size | Facts | Pending owners | Journal | NetOrbit errors |
+| --- | --- | --- | --- | --- | --- |
+| 01:05:12 | 4,193,317 | 1,280 | 0 | 512, no appends or evictions | 0 |
+| 01:10:34 | 4,193,413 | 1,280 | 0 | 512, no appends or evictions | 0 |
+| 01:15:53 | 4,193,430 | 1,280 | 0 | 512, no appends or evictions | 0 |
+
+Collector evidence stayed current. The only failing sources are the "Default" UniFi entry under maintenance. The startup wrote 5 journal entries, which evicted the 5 oldest for capacity.
+
+**Comparison with backup `0246deca`.** Done one record at a time: all 165 NetOrbit entity records, the config entry and all 14 Lovelace files are identical.
+
+**Cable import.** The import needs a Home Assistant action, and the development session holds no Home Assistant token. The owner runs it from the prepared private steps. The settings were snapshotted first and are unchanged since the replay.
