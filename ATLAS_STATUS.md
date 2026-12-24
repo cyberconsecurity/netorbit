@@ -4,11 +4,12 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc20` on Home Assistant 2026.12.3, deployed on December 24 and **operationally accepted on December 24.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc20`. Release `73bf732`.
-- **Previous:** RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
+- **Production:** NetOrbit `2026.12.0rc21` on Home Assistant 2026.12.3, deployed on December 24 at 22:23 UTC (second attempt). **Waiting for the owner's view check, not accepted.** Release `abc3474`.
+- **Previous:** RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. The first RC21 attempt (18:30 UTC) was rolled back. RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
-- **Prepared, deploy rolled back:** `2026.12.0rc21`, release `abc3474`. It contains the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches. It was deployed on December 24 at 18:30 UTC and rolled back to RC20 at about 18:36 UTC under the owner's automatic-rollback rule. One post-cutover check failed: one NetOrbit entity was removed. The cause is older behaviour that RC20 shares (see the RC21 deploy attempt section). A redeploy needs owner approval.
+- **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
+  - RC21 to RC20: full HA backup `6eb9a45a`, plus the RC20 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc21-20261224T222258Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T222258Z 6eb9a45a <entry>`. RC21's own verified full backup `c348db93` is the restore point for RC21 and the branch-site placement. Receipts are in `local/validation/rc21-cutover-20261224T222258Z/`.
   - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
   - The completed branch-site imports and device cleanup can also be undone from `e61a4cd5`, which was taken before both. The device cleanup also has a private undo action.
@@ -23,13 +24,14 @@
   - The RC20 owner view check passed, and RC20 is accepted.
   - The branch-site record imports (both drafts) are complete and were checked on December 24.
   - The device cleanup from the private Overview offline audit is complete and was checked on December 24.
+  - The branch-site placement (AP-H2H, H2H-Control, H2H-Printer, H2H_Laptop) is in the settings, identical to the draft, and is in the RC21 backup.
   - The CC-102 temporary-directory alert. The test Python environment has moved out of `/tmp`.
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
+  - The "Fortinet access point 9F:48" hub was removed on December 24. Its MAC is now a stale device that NetOrbit names "Shield-1". Confirm whether it is a Shield-1 interface.
   - Review the camera and VPN plan.
-- **Next step:** Owner decision on redeploying RC21 as it is, or after a fix for the hub-address item below. The branch-site placement draft waits for RC21 and its new backup (not run).
+- **Next step:** Owner view check of RC21 on all eight views.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -37,6 +39,7 @@
   - The UniFi controller behind the "Default" entry is down for maintenance.
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
 - **Backlog (not blocking):**
+  - Overview draws hubs by their settings parent, so the branch ISP router appears below Shield-1, while Physical draws ISP → Shield-1 → Switch-Flex-H2H → AP-H2H. Overview could place ISP-role hubs upstream. The branch office camera is a cable endpoint only, and appears in Physical only.
   - A hub keeps a configured address after the hub has gone. A live device that later gets that address by DHCP is dropped from the map and loses its entity. Seen on December 24 with the "Fortinet access point 9F:48" hub. The rule should only apply while the hub itself is seen at that address.
   - The post-cutover entity check treats any entity removed by discovery as a failure. It should tell a node removed by discovery apart from a registry loss.
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
@@ -742,4 +745,23 @@ A private branch-site placement draft and its undo file are prepared and have no
 - Rolled back with `HAOS-CUTOVER.sh rollback 20261224T182742Z eede9cc5 <entry>` (exit 0). RC20 is restored: files match RC20-FILES, served card rc20, config entry and dashboards identical, no NetOrbit errors.
 - Cause, read only: a phone on the IoT Wi-Fi received, by DHCP, an address that a hub not seen since December 14 still has configured. Discovery drops any device whose address belongs to a hub. Under RC20 the journal shows the phone added at 18:21. Under RC21 it shows it removed at 18:31, after its address settled. RC20 has the same code, and the entity stays absent after the rollback. This is not an RC21 regression. Recorded in the backlog.
 - Kept: the failed RC21 copy on HAOS and the private receipts in `local/validation/rc21-cutover-20261224T182742Z/`.
+
+## RC21 deployed (20261224T222258Z), waiting for the owner's view check
+
+- Second attempt, approved by the owner with a new stamp and backup. A missing entity is accepted only with a normal discovery reason.
+- Before the attempt the owner removed the stale branch AP hub that held the phone's address. Nothing else in the settings changed.
+- Two scans, then the baseline: 168 entities, phone included. Full backup `6eb9a45a`. The helper deploy exited 0.
+- All checks passed: 168/168 entities kept, config entry and 14 dashboards identical, served card rc21, no NetOrbit errors.
+- Three cycles: facts 1472, pending 0, store about 4.19 MB.
+  - Cycle 1 journal: 42 interface entries, an AP's 21 interfaces reread with their names.
+  - Cycles 2 and 3: no changes.
+  - Entity records, config entry and dashboards identical to the pre-cutover backup.
+- Live checks:
+  - The three laptops are online and present in the gateway ARP table.
+  - PM1 and PM2 each appear once on their switch ports with 5 and 12 guests. 0 conflicts.
+  - 7 sleeping devices are drawn gray as asleep, and none is stale or offline.
+  - Location unknown holds the two predicted devices.
+  - Physical draws the branch as ISP → Shield-1 → Switch-Flex-H2H → AP-H2H, with the camera on the switch and H2H-Control on Shield-1.
+- The three switches added as manual hubs on December 24 are not duplicates.
+- RC21 full backup `c348db93` is verified.
 
