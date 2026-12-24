@@ -15,7 +15,6 @@
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
   - The RC20 owner view check.
-  - The owner import of the prepared branch-site records, after RC20.
   - The owner decisions from the private Overview offline audit.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
@@ -24,11 +23,11 @@
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Run the branch-site imports A and then B; each result is checked after the next discovery cycle.
+  - Review and run the prepared private device-cleanup action, and move the game console from a hub to a device.
   - Check all views on RC20.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** Check the owner's branch-site imports. After the owner's view check, record RC20 as accepted.
+- **Next step:** After the owner's view check, record RC20 as accepted.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24. The record is drafted and not yet imported. LEV-001 stays closed.
@@ -40,7 +39,8 @@
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
   - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
   - The Atlas store saves a node's state before the monitoring promotion, so it shows the branch gateway as not seen while its entity is online. Save the promoted state too.
-  - Devices that answer the firewall's ARP but block ping show as not seen. Consider counting a fresh firewall ARP entry as presence, under the same setting.
+  - Count a fresh FortiGate ARP entry as presence, under the same setting, for laptops that block ping and otherwise show as not seen.
+  - Operations: the HQ firewall still holds an old DHCP reservation for the branch printer at the address the office IoT switch now uses. If that printer returns to HQ, the two could conflict over the address. This is recorded only; no change is planned.
 
 | Milestone | State | Commit and validation |
 | --- | --- | --- |
@@ -653,3 +653,18 @@ The owner approved the cutover.
 - The branch gateway is online, and the HQ provider shows as unknown.
 - The served card shows no conflicting links on live data, including the three core-switch ports.
 - A full RC20 backup, `e61a4cd5`, is the undo point for the branch-site imports.
+
+### Branch-site records imported (December 24)
+
+The owner imported both prepared drafts in a single settings write at 15:35 UTC. The result was checked after the 15:39 UTC discovery cycle:
+
+- **Settings:** the two new hubs and the cable lists were applied exactly as drafted, and nothing else changed.
+- **Entities:** two new entities, one for each new hub. No existing entity is missing.
+- **Branch switch:** its hub took over the switch's UniFi identity. The twelve journal removals are the same links filed under the hub.
+- **Cable records:** all seven are confirmed. No existing evidence row changed class, and the only conflicting rows are two older ones that have nothing to do with cabling.
+- **Paths:** no forwarding path uses the SPAN destination port.
+- **Card views, over live data:**
+  - Physical runs from the provider to the branch gateway, its switch, then the access point and camera. The sensor host sits on the SPAN port.
+  - Wireless starts at the branch gateway.
+  - Neither view shows any conflict.
+- **Undo point:** RC20 full backup `e61a4cd5`, taken before both imports.
