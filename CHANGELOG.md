@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc22
+
 - Overview places hubs where recorded cables, neighbor reports and controller uplinks put them, walking out from the gateway and each remote site, so a mesh access point sits under the access point it meshes to. A cable you record corrects a parent you locked.
 - A device with a recorded cable to one hub is drawn on that hub (**Recorded cable**). A device the controller places on a switch further down the same branch moves there.
 - In the tree layout, a provider router with nothing else attached is drawn between the Internet and the gateway.
