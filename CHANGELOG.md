@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc20
+
 - Overview counts a device as online when Zabbix reaches it, even if Home Assistant's own ping gets no reply. **Settings > Count devices your Wi-Fi or monitoring system sees as online** turns this off.
 - A provider or remote site without an address shows an unknown state instead of offline.
 - A switch or access point named in a verified cable keeps the role its controller reports, so the Wireless view follows a remote site's access points through that switch to its gateway.
