@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc19
+
 - Show an access point or switch port named by its MAC address once when sources spell the address differently.
 - Wireless follows the wired links between switches back to the gateway, instead of reporting no link for a switch that has one. A disputed uplink is drawn as conflicting.
 - Physical draws mesh uplinks, names the Proxmox host a guest runs on, and marks devices at another verified site.
