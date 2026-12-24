@@ -450,3 +450,34 @@ async def test_manual_span_resolves_ports_from_the_bound_zabbix_host(hass: HomeA
     metrics = {row["context"]["key"]: row for row in rows if row["relationship_type"] == "monitoring_metric"}
     assert metrics["net.if.in[ifHCInOctets.5]"]["local_interface"] == "monitor1"
     assert metrics["net.if.in[ifHCInOctets.5]"]["context"]["interface_resolution"] == "resolved"
+
+
+@pytest.mark.parametrize(("ping", "available", "counted", "expected"), [
+    ("1", "0", True, "online"), ("0", "1", True, "online"), ("0", "2", True, "stale"), ("1", "1", False, "stale"),
+])
+async def test_device_the_monitoring_server_reaches_is_online(
+    hass: HomeAssistant, fake_net, ping, available, counted, expected,
+) -> None:
+    """Home Assistant's own ping gets no reply from the remote gateway in any of these cases."""
+    _network(fake_net)
+    remote = {"id": "branch", "name": "Fixture branch", "type": "router", "host": "198.51.100.1",
+              "fields": {"Topology role": "remote gateway", "Zabbix host ID": "2300"}}
+    provider = {"id": "provider", "name": "Fixture provider", "type": "other", "fields": {"Topology role": "ISP"}}
+    entry = _entry("auto", hubs=[remote, provider], zabbix={"url": URL, "token": TOKEN, "interval": 60},
+                   controller_presence=counted, stale_hours=0)
+    clock = str(int(datetime.now(UTC).timestamp()))
+    payloads = {
+        "host.get": [{"hostid": "2300", "host": "fixture-branch", "status": "0", "interfaces": [
+            {"interfaceid": "71", "ip": "198.51.100.1", "useip": "1", "available": available, "type": "2"}]}],
+        "item.get": [{"itemid": "9", "hostid": "2300", "key_": "icmpping", "name": "ICMP ping", "value_type": "3",
+                      "lastvalue": ping, "lastclock": clock, "units": "", "status": "0", "state": "0"}],
+    }
+
+    async def get(_session, _config, method, params):
+        return payloads.get(method, [])
+
+    with patch("custom_components.netorbit.coordinator.zabbix_get", side_effect=get):
+        await _setup(hass, entry)
+    states = {state.attributes["node_key"]: state.state for state in _node_states(hass).values()}
+    assert states["hub:branch"] == expected
+    assert states["hub:provider"] not in ("stale", "online")

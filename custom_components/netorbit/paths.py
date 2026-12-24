@@ -389,19 +389,29 @@ def downstream(devices: dict[str, dict], start: str, limit: int = 100, *, eviden
     return result
 
 
+def monitored_devices(evidence: list[dict]) -> set[str]:
+    """Devices the monitoring server reaches now, by its own ping or by a check that reports the host available."""
+    found = set()
+    for row in evidence:
+        if row.get("freshness") != "current" or row.get("classification") not in ("confirmed", "inferred"):
+            continue
+        context = row.get("context") or {}
+        if (row.get("relationship_type") == "monitoring_metric" and context.get("metric") == "icmpping"
+                and context.get("value") == 1 and context.get("supported") is True
+                or row.get("relationship_type") == "monitoring_host" and context.get("monitoring_enabled") is True
+                and any(item.get("availability") == "available" for item in context.get("interfaces", ()))):
+            found.add(row.get("local_device"))
+    return found
+
+
 def connectivity(devices: dict[str, dict], evidence: list[dict]) -> dict[str, str]:
     """Combine observed presence with current attachment evidence independently."""
-    attached, link_down, monitored = set(), set(), set()
+    attached, link_down, monitored = set(), set(), monitored_devices(evidence)
     for row in evidence:
         if row.get("freshness") != "current" or row.get("classification") not in ("confirmed", "inferred"):
             continue
         context = row.get("context") or {}
         local, remote = row.get("local_device"), row.get("remote_device")
-        if (row.get("relationship_type") == "monitoring_metric" and context.get("metric") == "icmpping"
-                and context.get("value") == 1 and context.get("supported") is True
-                or row.get("relationship_type") == "monitoring_host" and context.get("monitoring_enabled") is True
-                and any(item.get("availability") == "available" for item in context.get("interfaces", ()))):
-            monitored.add(local)
         if context.get("layer") == "monitoring" or context.get("competes_with_verified_cabling"):
             continue
         if remote and row.get("relationship_type") in (

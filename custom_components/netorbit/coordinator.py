@@ -107,7 +107,7 @@ from .logic import (
     subnet_hosts,
 )
 from .identity import SOURCE as IDENTITY_SOURCE, TopologyEndpoints, canonical_aliases, guest_aliases, parse_interface_map, reconcile_identities
-from .paths import connectivity, inline_adjacencies
+from .paths import connectivity, inline_adjacencies, monitored_devices
 from .physical import PhysicalEndpoints, controller_interface, fixed_port_number, identity
 from .security import detection_evidence, utmstack_detections, virtual_endpoints, zabbix_detections
 from .snmp import ForwardingTable, InterfaceInventory, LldpNeighbor, SnmpClient, is_grandstream, parse_mac
@@ -1792,6 +1792,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                        and nodes[f"hub:{h['id']}"].topology_role not in ("isp", "remote_site", "remote_gateway")}
         if addressless:
             self._rollup_hubs(nodes, addressless)
+        # Nothing can observe a provider or remote site that has no address, so its state is unknown, not offline.
+        for hub in self.opts[CONF_HUBS]:
+            node = nodes[f"hub:{hub['id']}"]
+            if not hub.get("host") and node.topology_role in ("isp", "remote_site", "remote_gateway") and node.status != STATUS_ONLINE:
+                node.status = ""
 
         self._attach_ports(nodes)
         self._attach_relationship_evidence(nodes, now)
@@ -1811,7 +1816,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 status=status, last_seen=self._internet_changed if self._internet_up else None,
                 source=INTERNET_KEY,
             )
-        self._update_atlas_history(nodes, now)
+        if self._update_atlas_history(nodes, now) and addressless:
+            self._rollup_hubs(nodes, addressless)
 
         new_devices = []
         if self.opts[CONF_MODE] != MODE_AUTO:
@@ -1839,7 +1845,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             topology_changes=self._atlas.changes[-100:],
         )
 
-    def _update_atlas_history(self, nodes: dict[str, Node], now: datetime) -> None:
+    def _update_atlas_history(self, nodes: dict[str, Node], now: datetime) -> bool:
+        """Reconcile the evidence. Returns whether monitoring showed a device online that did not answer the ping."""
         def digest(*parts: str) -> str:
             return sha256("\0".join(parts).encode()).hexdigest()
 
@@ -1878,6 +1885,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         }, projected)
         supporting = {id(row): list(pair) for pair, rows in inline_adjacencies(projected).items() for row in rows}
         inline_by_row = {id(raw): supporting[id(row)] for raw, row in zip(evidence, projected, strict=True) if id(row) in supporting}
+        # A device the monitoring server reaches is online, even where Home Assistant's own ping is blocked or not routed.
+        monitored = monitored_devices(projected) if self.opts.get(CONF_CONTROLLER_PRESENCE, True) else set()
+        promoted = False
+        for key, node in nodes.items():
+            if node.kind in ("hub", "device") and node.status != STATUS_ONLINE and endpoints.redirects.get(key, key) in monitored:
+                node.status, node.last_seen, promoted = STATUS_ONLINE, now.isoformat(), True
         for key, item in result.items():
             node = nodes[key]
             node.connectivity = connection_states.get(endpoints.redirects.get(key, key))
@@ -1896,6 +1909,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._atlas_snapshot_retention = snapshot["snapshot_retention"]
             self._atlas_store.async_delay_save(lambda: snapshot, 10)
         nodes[f"hub:{ROOT_HUB_ID}"].snapshot_retention = self._atlas_snapshot_retention
+        return promoted
 
     def _attach_ports(self, nodes: dict[str, Node]) -> None:
         """Keep the port view and the layout's legacy node-to-port associations."""
