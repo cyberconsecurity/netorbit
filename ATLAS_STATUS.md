@@ -2,16 +2,28 @@
 
 ## Current state
 
-*Updated 2026-12-23. Historical sections below are unchanged records.*
+*Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production and last accepted release:** NetOrbit `2026.12.0rc18` on Home Assistant 2026.12.3, operationally accepted on December 23. Release source `f2224c9`, published at `40a2280`. Acceptance records run through `df4ad60` and the close-out commit that follows it.
+- **Production and last accepted release:** NetOrbit `2026.12.0rc18` on Home Assistant 2026.12.3, operationally accepted on December 23. Release source `f2224c9`, published at `40a2280`, closed out at `1b392ca`.
 - **Rollback:**
   - To RC17: full HA backup `b90ee4b8`, plus the RC17 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc18-20261223T201252Z/`. Run `HAOS-CUTOVER.sh rollback 20261223T201252Z b90ee4b8 <entry>`. Package and receipts are in `local/releases/2026.12.0rc18/` and `local/validation/rc18-cutover-20261223T201252Z/`.
   - Earlier: RC17's own rollback material is kept unchanged, including backup `a9d580de` and the RC16 archives.
-- **Phase 112:** closed with the known limits below. LEV-001, LEV-002 and LEV-003 are closed, LEV-004 is closed with a residual limit, and LEV-005 is accepted.
-- **Open items:** the HQ firewall performance operations item. It does not block anything.
-- **Owner actions:** next time the HQ firewall slows down, run the read-only commands in the operations item before rebooting.
-- **Next step:** the next release, on the branch only. Take up the backlog below.
+- **Next release:** `2026.12.0rc19` is packaged and tested but not staged or deployed; see the RC19 section below. Package: `local/releases/2026.12.0rc19/`.
+- **Phase 112:** closed with the known limits below.
+- **Open items:**
+  - The HQ firewall performance operations item.
+  - Owner cable records: the import file is prepared, replayed and dry-run merged, but not imported.
+  - A private DMZ host review, with proposed fixes awaiting the owner.
+- **Closed operations items:**
+  - The December 23 CC-102 temporary-directory alert was the development session's own test interpreter.
+  - The unhealthy UTMStack backend problems in Zabbix are stale: those containers no longer exist.
+- **Owner actions:**
+  - Approve or decline RC19 staging and cutover.
+  - Import the cable records using the prepared steps.
+  - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
+  - Review the DMZ host proposals.
+  - Next time the HQ firewall slows down, run the read-only commands in its operations item before rebooting.
+- **Next step:** RC19 cutover with the existing guarded procedure, once the owner approves.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination is deduced from traffic, not checked by eye.
@@ -21,6 +33,7 @@
 - **Backlog (not blocking):**
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
+  - LLDP and UniFi can name a switch's own port by its MAC address. A verified cable that names the port, such as `Port 1`, is then counted as conflicting with those reports. Consider treating a remote port equal to the remote device's MAC as that device's reported port.
 
 | Milestone | State | Commit and validation |
 | --- | --- | --- |
@@ -511,3 +524,35 @@ The owner rebooted the HQ firewall at 21:07 UTC on December 23 because of perfor
 - **Metrics:** not available. The Atlas store retains no HQ firewall CPU, memory, session or throughput history, because those rows are bounded out. Charting the 24 hours before and after the reboot needs Zabbix history, which needs Zabbix API access or an owner export. That access is not available read-only. What was high, and when, is not determined.
 - **Monitoring load:** can't be determined without CPU history. The request volume is modest. Zabbix polls the firewall with about 7 HTTP API requests and about 29 SNMP, ping or script checks a minute. NetOrbit makes about 15 REST reads per discovery cycle, roughly every 5.5 minutes. RC18 changed no FortiGate polling. The cutover at 20:13 and the Home Assistant restart at 20:36 each caused one full NetOrbit read at startup. Tunnel traffic in the owner's summaries was small.
 - **Next slowdown, before any reboot:** run the read-only commands `get system performance status`, `diagnose sys top 2 20 1`, `diagnose sys session stat`, `diagnose hardware sysinfo conserve` and `diagnose debug crashlog read`, and keep the output.
+
+## Network Atlas 2026.12.0rc19 (packaged, not deployed)
+
+Content commit `6f78afe` applies the owner's Atlas view fixes:
+- MAC-named ports are drawn once, whatever their spelling.
+- Wireless follows wired switch links to the gateway.
+- Physical draws mesh uplinks, names a guest's Proxmox host and marks remote-site devices.
+- A switch's `local Port 9` matches `0/9`.
+
+The patch's five new tests fail on the RC18 source and pass with the patch. The version is prepared at `dbcc776`.
+
+**Validation.**
+- **Tests:** full pytest passed 500 with 7 skipped. Card tests passed 88. Corelight passed 43 with 3 subtests. The address check is unchanged at 43 pre-existing hits.
+- **Browsers:** Playwright 1.63.0 ran `interact.js` and `atlas-check.js` at 1920×1080 and 1366×768, passing in Chromium and WebKit.
+- **Isolated cycle:** a throwaway Home Assistant 2026.12.3 on an internal-only container network, with a made-up documentation subnet. The RC18 end-to-end harness passed in both engines. Then RC18 → RC19 → RC18 → RC19 from the release archives kept every entity ID, the config entry's options and data, the Lovelace files and the Atlas store. The installed manifest, served card and compiled backend matched each version. The log check found 0 NetOrbit problems.
+
+**Cable record replay.** The owner's three verified cables were added in memory and replayed from the saved production Atlas store through the RC19 reconcile step and card:
+- The alien access point and Switch-Flex-HT reach the HQ gateway.
+- The H2H switch and its access point join the branch firewall in Physical.
+- No new conflicting links appear in Physical, Wireless or Logical, and two existing port 18 conflicts clear.
+- No record disagrees with port 18. The cable is recorded without Switch-Flex-HT's own port name; see the backlog item.
+
+The store is a bounded snapshot, so the replay covers the retained rows only.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `netorbit.zip` | `60da1c28447f26c81580a1ec4b3203b617ff21a9bd0fca678b88eb71fbde9201` |
+| `netorbit-2026.12.0rc19.tar` | `22bed9968bf70876a4aae35ce35f95306e076fd91c0bb1fb8efe3cf19f5ef0e5` |
+| `RC19-FILES.sha256` | `613751a08c86d4970c1c25d5e882c9c1a6cf4c756b573db62ba10169e5ab45f5` |
+| `HAOS-CUTOVER.sh` | `573c28186ceb8cc49e98745eed1d8e28487f1f5409d5388619aabaa48edb564a` |
+
+The package is in `local/releases/2026.12.0rc19/`. Its cutover helper and guide are the RC18 ones moved up a version, with RC18 as the rollback baseline. It has not been staged on HAOS.
