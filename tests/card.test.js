@@ -1348,6 +1348,30 @@ test("A remote site runs from its provider through its own gateway", () => {
   assert.equal(NO.netorbitEvidenceGraph(entities, "wireless").edges.map((edge) => [edge.from.key, edge.to.key].join(">")).sort().join(), "hub:branch>hub:branch_sw,hub:branch_sw>hub:branch_ap");
 });
 
+test("A verified cable keeps the role the controller reports for the far device", () => {
+  const sw = "unifi:00:00:5e:00:53:21", ap = "unifi:00:00:5e:00:53:22";
+  const controller = [
+    atlasRow("unifi_device", sw, null, null, null, { device_role: "switch", controller_name: "Branch switch" }),
+    atlasRow("unifi_device", ap, null, null, null, { device_role: "access_point", controller_name: "Branch AP" }),
+    atlasRow("controller_uplink", ap, "Port 1", sw, "Port 2", { layer: "physical" }),
+    atlasRow("wireless_association", "00:00:5e:00:53:30", null, ap, null, { layer: "wireless", ssid: "Fixture" }),
+  ];
+  const entities = (cableFirst) => {
+    const cable = atlasRow("physical_cabling", "hub:branch", "internal1", sw, "Port 1", { remote_declared: true, remote_reference: "00:00:5e:00:53:21" });
+    return [
+      atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: controller }),
+      atlasState("hub:branch", "Branch", { topology_role: "remote_gateway", relationship_evidence: cableFirst ? [cable] : [] }),
+      atlasState("hub:late", "Late", { relationship_evidence: cableFirst ? [] : [cable] }),
+    ];
+  };
+  for (const cableFirst of [true, false]) {
+    const graph = NO.netorbitEvidenceGraph(entities(cableFirst), "wireless");
+    const links = graph.edges.map((edge) => [edge.from.key, edge.to.key].sort().join(">")).sort();
+    assert.ok(links.includes(["hub:branch", sw].sort().join(">")), `branch to switch, cable first ${cableFirst}: ${links}`);
+    assert.equal(graph.nodes.find((node) => node.key === sw).role, "Switch");
+  }
+});
+
 test("Atlas draws one device and one link when several sources report them", () => {
   const unifi = "unifi:00:00:5e:00:53:10";
   const entities = [

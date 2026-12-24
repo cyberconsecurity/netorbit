@@ -974,7 +974,8 @@ function netorbitAtlasIndex(entities, names = () => null) {
       case "physical_cabling":
         if (c.remote_declared) {
           suggest(peer, c.remote_reference || peer, 3);
-          roles.set(peer, "declared_endpoint");
+          // A role the controller reports for the same device wins, whichever row comes first.
+          if (!roles.has(peer)) roles.set(peer, "declared_endpoint");
         }
         break;
       case "protocol_adjacency": suggest(peer, c.system_name, 5); break;
