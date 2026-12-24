@@ -4,14 +4,17 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc19` on Home Assistant 2026.12.3, **deployed on December 24, awaiting the owner view check. Not yet accepted.** Release `dbcc776`, with content commit `6f78afe`.
+- **Production:** NetOrbit `2026.12.0rc19` on Home Assistant 2026.12.3, deployed on December 24. **Not accepted:** the owner left it running until RC20 replaces it. Release `dbcc776`, with content commit `6f78afe`.
+- **Next release:** `2026.12.0rc20`, packaged and not deployed. Release `73bf732`; see the RC20 section.
 - **Last accepted release:** `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **Rollback:**
   - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
   - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
-  - The RC19 owner view check.
+  - Owner approval to deploy RC20.
+  - The owner import of the prepared branch-site records, after RC20.
+  - The owner decisions from the private Overview offline audit.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
@@ -19,20 +22,22 @@
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - Check all views on RC19, with backend and card both at `2026.12.0rc19`.
+  - Approve the RC20 deployment.
+  - After RC20, run the branch-site record import, then check all views.
   - Confirm whether the "Fortinet access point 9F:48" hub is a FortiAP.
   - Review the camera and VPN plan.
-- **Next step:** After the view check, record RC19 as operationally accepted.
+- **Next step:** Deploy RC20 with the guarded procedure once the owner approves, then the view check and acceptance.
 - **Known limits:**
   - TAP output D1 is uncabled.
-  - The branch sensor's cable to the SPAN destination is deduced from traffic, not checked by eye.
+  - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24. The record is drafted and not yet imported. LEV-001 stays closed.
   - The SPAN exclusion proof is synthetic.
   - The UniFi controller behind the "Default" entry is down for maintenance.
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
 - **Backlog (not blocking):**
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
-  - LLDP and UniFi can name a switch's own port by its MAC address. A verified cable that names the port, such as `Port 1`, is then counted as conflicting with those reports. Consider treating a remote port equal to the remote device's MAC as that device's reported port.
+  - LLDP and UniFi can name a switch's own port by its MAC address. RC20's card folds such ports, but the backend's cable reconciliation still counts a verified cable that names the port, such as `Port 1`, as conflicting with those reports. Consider the same rule in the backend.
+  - Devices that answer the firewall's ARP but block ping show as not seen. Consider counting a fresh firewall ARP entry as presence, under the same setting.
 
 | Milestone | State | Commit and validation |
 | --- | --- | --- |
@@ -595,3 +600,31 @@ The owner ran the import at 13:50 UTC. The result was checked after the 14:01 UT
 - **Card Physical view, over live data:** all three devices sit where the owner placed them, and the branch AP sits behind its switch. Conflicting edges fell from 8 to 6, with none new.
 - **Store totals:** 164 nodes, 1,291 facts, 0 pending owners.
 - **Rollback:** the prepared private rollback import.
+
+## Network Atlas 2026.12.0rc20 (packaged, not deployed)
+
+The owner did not accept RC19. It stays in production until RC20 replaces it, and deployment waits for the owner's approval.
+
+**Content.**
+- `9a15589`, the owner's view patch: a port that one source names by MAC address and another names as a port is now one port, and a remote site is drawn from its provider through its own gateway.
+- `2e6f062`, the owner's online-status patch: a device that Zabbix reaches counts as online, and a provider or remote site with no address shows as unknown.
+- `7cb267e`: a device named in a verified cable keeps the role its controller reports. Without this, the Wireless view stopped the branch site's access point at its switch instead of reaching the site's gateway.
+- Each change comes with tests that fail without it.
+
+**Release tests.** All passed:
+- the full Python suite, card tests, Corelight tests and the examples check;
+- the browser preview checks in Chromium and WebKit at both standard sizes;
+- an isolated Home Assistant 2026.12.3 cycle, RC19 → RC20 → RC19 → RC20, which kept every entity ID, the settings, dashboards and Atlas store, matched versions at each step, and logged no NetOrbit problems.
+
+**Live replay.** The saved production store was replayed through the card:
+- RC19 showed 6 conflicting physical links on three core-switch ports with access points or a switch behind them. RC20 shows none in either view, with the same device pairs.
+- The branch site starts at its gateway in both the Physical and Wireless views.
+- On live data, the online-status change turns the branch gateway online and shows the HQ provider as unknown. The other not-seen devices are covered by the private Overview audit, with proposed owner actions.
+
+**Branch records.** The owner confirmed the branch cabling. Import and rollback files are drafted privately and not imported:
+- a provider hub cabled to the branch gateway's WAN port;
+- the sensor host's cable on the SPAN destination port, which stays out of forwarding paths;
+- an optional branch-switch hub, which holds the access point and camera ports.
+
+In-memory replay over the live store shows no class changes on existing rows, no new conflicts, and no path through the SPAN port.
+
