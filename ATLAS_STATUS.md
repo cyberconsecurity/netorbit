@@ -4,14 +4,14 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc22` on Home Assistant 2026.12.3, deployed on December 25 at 03:37 UTC. **Waiting for the owner's view check, not accepted.** Release `0d293ec`.
+- **Production:** NetOrbit `2026.12.0rc22` on Home Assistant 2026.12.3, deployed on December 25 at 03:37 UTC and **operationally accepted on December 25.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc22`. Release `0d293ec`. Known issue: two cameras behind AP-Hottub alternate in Overview between AP-Hottub and Switch-Flex - HT; the RC23 patch fixes it.
 - **Previous:** RC21 ran from December 24 at 22:23 UTC to December 25 at 03:37 UTC, not accepted; its Overview placement was superseded by RC22. RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. The first RC21 attempt (18:30 UTC) was rolled back. RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
-- **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
+- **Last accepted release:** `2026.12.0rc22`, release `0d293ec`. The previous accepted release was `2026.12.0rc20`, release `73bf732`, and before it `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
-  - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22's own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
+  - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22 is the accepted release. Its own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
   - RC21 to RC20: full HA backup `6eb9a45a`, plus the RC20 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc21-20261224T222258Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T222258Z 6eb9a45a <entry>`. RC21's own verified full backup `c348db93` is the restore point for RC21 and the branch-site placement. Receipts are in `local/validation/rc21-cutover-20261224T222258Z/`.
-  - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
+  - RC20 was the previously accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
   - The completed branch-site imports and device cleanup can also be undone from `e61a4cd5`, which was taken before both. The device cleanup also has a private undo action.
   - RC19 to RC18: full HA backup `0246deca`, plus the RC18 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc19-20261224T005642Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T005642Z 0246deca <entry>`. Receipts are in `local/validation/rc19-cutover-20261224T005642Z/`.
@@ -22,6 +22,7 @@
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The RC22 owner view check passed, and RC22 is accepted.
   - The RC20 owner view check passed, and RC20 is accepted.
   - The branch-site record imports (both drafts) are complete and were checked on December 24.
   - The device cleanup from the private Overview offline audit is complete and was checked on December 24.
@@ -34,7 +35,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC22. The owner supplies the ports for the Office LAN switch cable; the stale Shield-1 hide draft waits for the owner (not run).
+- **Next step:** Owner decision on the RC23 patch: its live replay found one wrong placement (below), so RC23 is not packaged. The owner supplies the ports for the Office LAN switch cable. The stale Shield-1 hide draft is kept but will not be run; the 14-day rule in RC23 replaces it.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -796,4 +797,20 @@ A private branch-site placement draft and its undo file are prepared and have no
   - The four sleeping devices are gray.
 - RC22 full backup `98f9af7c` is verified.
 - Owner confirmation recorded: the stale Fortinet MAC is Shield-1's, from before its move to H2H. The open item is closed.
+
+## RC22 accepted; RC23 patch replay not clean
+
+- The owner accepted RC22 (`0d293ec`) on December 25, after checking all eight views with the backend and card at rc22. Known issue: camera flapping between AP-Hottub and Switch-Flex - HT, fixed by the RC23 patch.
+- Owner patch `atlas-live-placement.patch` (base `bd11fbb`): placement through ports that lead to a child hub, a cross-branch move for a client alone on a controller port, and a 14-day rule for discovered devices nobody saved.
+  - It passed 519 Python tests (7 skipped), 95 card tests and the Chromium and WebKit checks. Its new tests fail without it.
+  - It was applied in the working tree only, then reverted. It is not committed.
+- Read-only replay over four live scans:
+  - 15 parent changes, the same in every scan.
+  - Both cameras stay under AP-Hottub whichever port UniFi names.
+  - NVR, Control and CC-102-LAN move under the Office LAN switch.
+  - One move is wrong. A Proxmox container with interfaces on two bridges has its LAN interface moved to the IoT switch, because the other interface's port report follows the guest's shared identity.
+- 14-day rule:
+  - One discovered device would leave the map now, and two within 7 days. One of the two is the stale Shield-1 entry.
+  - No hub, saved device or monitored device is on either list.
+- Private record: `local/validation/rc23-live-replay-20261225/`.
 
