@@ -4,12 +4,12 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc21` on Home Assistant 2026.12.3, deployed on December 24 at 22:23 UTC (second attempt). **Not accepted.** The owner's view check passed Physical and failed Overview placement. RC22 will supersede it. Release `abc3474`.
-- **Previous:** RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. The first RC21 attempt (18:30 UTC) was rolled back. RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
+- **Production:** NetOrbit `2026.12.0rc22` on Home Assistant 2026.12.3, deployed on December 25 at 03:37 UTC. **Waiting for the owner's view check, not accepted.** Release `0d293ec`.
+- **Previous:** RC21 ran from December 24 at 22:23 UTC to December 25 at 03:37 UTC, not accepted; its Overview placement was superseded by RC22. RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. The first RC21 attempt (18:30 UTC) was rolled back. RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
 - **Last accepted release:** `2026.12.0rc20`, release `73bf732`. The previous accepted release was `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
-- **Prepared, not deployed:** `2026.12.0rc22`, release `0d293ec`, with the owner's Overview placement patch (`2a57918`). The release tests, a two-cycle live replay and the RC21 → RC22 → RC21 → RC22 isolated cycle passed. Deployment needs owner approval.
 - **Rollback:**
+  - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22's own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
   - RC21 to RC20: full HA backup `6eb9a45a`, plus the RC20 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc21-20261224T222258Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T222258Z 6eb9a45a <entry>`. RC21's own verified full backup `c348db93` is the restore point for RC21 and the branch-site placement. Receipts are in `local/validation/rc21-cutover-20261224T222258Z/`.
   - RC20 is the accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
@@ -26,14 +26,15 @@
   - The branch-site record imports (both drafts) are complete and were checked on December 24.
   - The device cleanup from the private Overview offline audit is complete and was checked on December 24.
   - The branch-site placement (AP-H2H, H2H-Control, H2H-Printer, H2H_Laptop) is in the settings, identical to the draft, and is in the RC21 backup.
+  - The stale Fortinet MAC formerly drawn as "Fortinet access point 9F:48": owner-confirmed on December 25 to be Shield-1 from when it was connected directly to HQ before moving to H2H, not a FortiAP. A private draft hides it by MAC.
+  - Four devices are allowed to sleep (owner import, December 24) and show gray when off.
   - The CC-102 temporary-directory alert. The test Python environment has moved out of `/tmp`.
   - The stale UTMStack backend problems.
   - The DMZ host review: the unused review key is removed, and the owner confirmed the management-port deny order.
 - **Owner actions:**
-  - The "Fortinet access point 9F:48" hub was removed on December 24. Its MAC is now a stale device named "Shield-1" after the HQ UniFi controller's client name. No Shield-1 interface MAC can be read without logging into Shield-1, so confirm it there.
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner decision on deploying RC22, and on running the private device-settings draft (four devices allowed to sleep; not run).
+- **Next step:** Owner view check of RC22. The owner supplies the ports for the Office LAN switch cable; the stale Shield-1 hide draft waits for the owner (not run).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -42,7 +43,8 @@
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
 - **Backlog (not blocking):**
   - RC22 places Overview hubs from evidence, but the branch ISP router still appears below Shield-1, because the card only moves a provider attached to the main gateway. The branch office camera is a cable endpoint only, and appears in Physical only.
-  - Switch-Flex-Mini-Office-LAN has no uplink evidence and stays under Shield-2.
+  - Switch-Flex-Mini-Office-LAN has no uplink evidence and stays under Shield-2. The owner confirmed it is cabled directly to Shield-2, but neither end's port is reported; a cable record needs the owner's ports.
+  - Two cameras behind AP-Hottub alternate in Overview between AP-Hottub and Switch-Flex - HT, because the controller alternates their client port between AP-Hottub Port 3 and the switch port AP-Hottub hangs from. A switch port that is another hub's uplink should not pull a device above that hub.
   - A hub keeps a configured address after the hub has gone. A live device that later gets that address by DHCP is dropped from the map and loses its entity. Seen on December 24 with the "Fortinet access point 9F:48" hub. The rule should only apply while the hub itself is seen at that address.
   - The post-cutover entity check treats any entity removed by discovery as a failure. It should tell a node removed by discovery apart from a registry loss.
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
@@ -779,4 +781,19 @@ A private branch-site placement draft and its undo file are prepared and have no
   - No locked-parent disagreements and no loops.
 - RC22 release `0d293ec` was packaged (8/8 checksums), and the isolated RC21 → RC22 → RC21 → RC22 cycle passed. Not deployed.
 - Private drafts, not run: the device-settings import and its undo. Records in `local/validation/rc22-overview-replay-20261224/` and `local/releases/2026.12.0rc22/`.
+
+## RC22 deployed (20261225T033557Z), waiting for the owner's view check
+
+- The owner approved RC22 with a new stamp and backup, under the same entity rule as RC21. Before the baseline, the only settings change was the owner's import marking four devices as allowed to sleep.
+- Two scans, then the baseline: 168 entities. Pre-cutover full backup `c01d15ed`. The helper deploy exited 0.
+- All checks passed: 168/168 entities, settings and 14 dashboards identical, no NetOrbit errors.
+- Three cycles: no journal changes, facts 1473, pending 0. Identical to the pre-cutover backup.
+- Live checks:
+  - All 11 replayed parent moves are present, with no loops.
+  - Two cameras alternate between two adjacent hubs, following the controller's alternating port reports (backlog).
+  - FortiSwitch 108EP is online.
+  - ISP Router is drawn between the Internet and Shield-2 in the tree layout.
+  - The four sleeping devices are gray.
+- RC22 full backup `98f9af7c` is verified.
+- Owner confirmation recorded: the stale Fortinet MAC is Shield-1's, from before its move to H2H. The open item is closed.
 
