@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc23
+
 - A device the controller names on a switch port that leads to another hub is placed behind that hub, so a camera behind an access point no longer moves between the access point and its switch.
 - A device alone on a controller port can move to another branch of the map, but only on a report for its own interface: a virtual machine with interfaces on two networks keeps each where its own interface is.
 - A discovered device nobody saved settings for leaves the map after 14 days unseen, and comes back when it is seen again. Hubs, saved devices and devices your monitoring server watches stay. Time Home Assistant spends off does not count.
