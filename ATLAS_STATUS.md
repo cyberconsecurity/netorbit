@@ -35,7 +35,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner decision on the RC23 patch: its live replay found one wrong placement (below), so RC23 is not packaged. The owner supplies the ports for the Office LAN switch cable. The stale Shield-1 hide draft is kept but will not be run; the 14-day rule in RC23 replaces it.
+- **Next step:** Owner decision on the RC23 patch: its live replay found one wrong placement (below), so RC23 is not packaged. The Office LAN switch cable draft (Shield-2 internal4 to the switch's Port 1) waits for the owner to run it. The stale Shield-1 hide draft is kept but will not be run; the 14-day rule in RC23 replaces it.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -44,7 +44,7 @@
   - The H2H management selector stays down. The owner accepted this as a residual limit; see LEV-004.
 - **Backlog (not blocking):**
   - RC22 places Overview hubs from evidence, but the branch ISP router still appears below Shield-1, because the card only moves a provider attached to the main gateway. The branch office camera is a cable endpoint only, and appears in Physical only.
-  - Switch-Flex-Mini-Office-LAN has no uplink evidence and stays under Shield-2. The owner confirmed it is cabled directly to Shield-2, but neither end's port is reported; a cable record needs the owner's ports.
+  - Switch-Flex-Mini-Office-LAN has no uplink evidence and stays under Shield-2. The owner confirmed it is cabled to Shield-2 internal4, and the switch end is Port 1 by elimination, which UniFi also reports as the uplink. A private draft records that cable; running it confirms Port 1.
   - Two cameras behind AP-Hottub alternate in Overview between AP-Hottub and Switch-Flex - HT, because the controller alternates their client port between AP-Hottub Port 3 and the switch port AP-Hottub hangs from. A switch port that is another hub's uplink should not pull a device above that hub.
   - A hub keeps a configured address after the hub has gone. A live device that later gets that address by DHCP is dropped from the map and loses its entity. Seen on December 24 with the "Fortinet access point 9F:48" hub. The rule should only apply while the hub itself is seen at that address.
   - The post-cutover entity check treats any entity removed by discovery as a failure. It should tell a node removed by discovery apart from a registry loss.
@@ -813,4 +813,11 @@ A private branch-site placement draft and its undo file are prepared and have no
   - One discovered device would leave the map now, and two within 7 days. One of the two is the stale Shield-1 entry.
   - No hub, saved device or monitored device is on either list.
 - Private record: `local/validation/rc23-live-replay-20261225/`.
+
+## Office LAN switch cable draft
+
+- Owner confirmed Shield-2 internal4. Read-only checks: internal4 exists in the LAN switch group and is up at 1 Gbps, with no recorded cable, tap or LLDP neighbour. The switch's Port 1 is up, marked as uplink by UniFi, and has nothing else named on it.
+- A private draft and undo set this one cable on the switch hub, which had no cables or fields. No cables are recorded for the NVR, Control or CC-102-LAN.
+- RC23 replay with and without the cable: identical placement.
+- The same scan showed that the wrong pihole-01 move in the RC23 patch depends on UniFi naming that container alone on its port, so it would come and go between scans.
 
