@@ -4,11 +4,12 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc22` on Home Assistant 2026.12.3, deployed on December 25 at 03:37 UTC and **operationally accepted on December 25.** The owner's view check passed all eight views, with the backend and card both at `2026.12.0rc22`. Release `0d293ec`. Known issue: two cameras behind AP-Hottub alternate in Overview between AP-Hottub and Switch-Flex - HT; the RC23 patch fixes it.
-- **Previous:** RC21 ran from December 24 at 22:23 UTC to December 25 at 03:37 UTC, not accepted; its Overview placement was superseded by RC22. RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. The first RC21 attempt (18:30 UTC) was rolled back. RC19 ran from December 24 at 01:00 UTC to December 24 at 14:58 UTC and was never accepted.
+- **Production:** NetOrbit `2026.12.0rc23` on Home Assistant 2026.12.3, deployed on December 25 at 22:37 UTC. **Waiting for the owner's view check, not accepted.** Release `08b5068`, content `d33757a` (owner patch `atlas-live-placement-v2`).
+- **Previous:** RC22 ran from December 25 at 03:37 UTC to 22:37 UTC and was accepted, with the camera flapping as a known issue that RC23 fixes. RC21 ran from December 24 at 22:23 UTC to December 25 at 03:37 UTC, not accepted. RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. RC19 was never accepted.
 - **Last accepted release:** `2026.12.0rc22`, release `0d293ec`. The previous accepted release was `2026.12.0rc20`, release `73bf732`, and before it `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
+  - RC23 to RC22: full HA backup `7fec05ca`, plus the RC22 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc23-20261225T223439Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T223439Z 7fec05ca <entry>`. RC23's own verified full backup `93559088` is the restore point for RC23. Receipts are in `local/validation/rc23-cutover-20261225T223439Z/`.
   - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22 is the accepted release. Its own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
   - RC21 to RC20: full HA backup `6eb9a45a`, plus the RC20 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc21-20261224T222258Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T222258Z 6eb9a45a <entry>`. RC21's own verified full backup `c348db93` is the restore point for RC21 and the branch-site placement. Receipts are in `local/validation/rc21-cutover-20261224T222258Z/`.
   - RC20 was the previously accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
@@ -27,6 +28,7 @@
   - The branch-site record imports (both drafts) are complete and were checked on December 24.
   - The device cleanup from the private Overview offline audit is complete and was checked on December 24.
   - The branch-site placement (AP-H2H, H2H-Control, H2H-Printer, H2H_Laptop) is in the settings, identical to the draft, and is in the RC21 backup.
+  - The Office LAN switch cable: owner confirmed Shield-2 internal4 and ran the cable import, which confirms the switch's Port 1. Physical draws it.
   - The stale Fortinet MAC formerly drawn as "Fortinet access point 9F:48": owner-confirmed on December 25 to be Shield-1 from when it was connected directly to HQ before moving to H2H, not a FortiAP. A private draft hides it by MAC.
   - Four devices are allowed to sleep (owner import, December 24) and show gray when off.
   - The CC-102 temporary-directory alert. The test Python environment has moved out of `/tmp`.
@@ -35,7 +37,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner decision on the RC23 patch: its live replay found one wrong placement (below), so RC23 is not packaged. The Office LAN switch cable draft (Shield-2 internal4 to the switch's Port 1) waits for the owner to run it. The stale Shield-1 hide draft is kept but will not be run; the 14-day rule in RC23 replaces it.
+- **Next step:** Owner view check of RC23. The stale Shield-1 entry is due to leave under the 14-day rule around December 28; the private hide draft is kept, not run, until it has gone.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -820,4 +822,15 @@ A private branch-site placement draft and its undo file are prepared and have no
 - A private draft and undo set this one cable on the switch hub, which had no cables or fields. No cables are recorded for the NVR, Control or CC-102-LAN.
 - RC23 replay with and without the cable: identical placement.
 - The same scan showed that the wrong pihole-01 move in the RC23 patch depends on UniFi naming that container alone on its port, so it would come and go between scans.
+
+## RC23 deployed
+
+- The owner ran the Office LAN cable import. Settings changed by that one cable only.
+- Owner patch v2 (base `d0d7df8`) keeps a device with interfaces on two networks where its own interface is, and keeps devices the monitoring server watches. It passed 522 Python tests (7 skipped), 95 card tests and the Chromium and WebKit checks; its tests fail without it.
+- Read-only replay over four live scans plus the four saved scans: the same 14 parent changes in every scan; pihole-01 stays under FortiSwitch 124EF, including scans where UniFi names it alone on the IoT switch port; both cameras stay under AP-Hottub; the only device leaving is Proxmox Server Solutions 50:A4. The cable changes no placement.
+- Isolated RC22 to RC23 to RC22 to RC23 cycle passed.
+- Cutover 22:34 to 22:37 UTC with the guarded helper; all checks passed. 168 to 167 entities: only the 50:A4 device, removed under the 14-day rule.
+- Three discovery cycles: live placement of 165 nodes matches the replay in every cycle, with no journal changes, no flapping and no NetOrbit warnings. Physical draws the Office LAN switch cable from Port 1 to Shield-2 internal4.
+- Verified RC23 backup `93559088`.
+- The Atlas store is close to its 4 MiB limit (820 bytes free after cutover). It trims itself; watch it.
 
