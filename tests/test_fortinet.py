@@ -639,11 +639,11 @@ async def test_a_device_in_the_current_firewall_arp_table_is_online_and_keeps_it
         await hass.async_block_till_done()
         assert phone().state == "recent"
 
-        # Off for a month: still drawn where it was. Seen elsewhere long after that placement: not.
+        # Off for ten days: still drawn where it was. Seen elsewhere long after that placement: not.
         key = phone().attributes["node_key"]
-        month = datetime.now(UTC) - timedelta(days=30)
+        away = datetime.now(UTC) - timedelta(days=10)
         coord._fgt_arp = {}  # the firewall no longer places it
-        coord._seen[key].update(last_seen=month.isoformat(), auto={"hub": "wifi_router", "source": "fortigate", "at": month.isoformat()})
+        coord._seen[key].update(last_seen=away.isoformat(), auto={"hub": "wifi_router", "source": "fortigate", "at": away.isoformat()})
         coord.async_rebuild()
         assert phone().attributes["link"] == "hub:wifi_router"
         coord._seen[key]["last_seen"] = datetime.now(UTC).isoformat()

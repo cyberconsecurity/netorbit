@@ -187,6 +187,8 @@ DNS_REFRESH = timedelta(hours=12)
 # 3: the full DNS name is kept as well as the short label.
 NAME_LOOKUP_VERSION = 3
 AUTO_PLACEMENT_TTL = timedelta(days=7)
+# A discovered device nobody saved settings for leaves the map after this long unseen, and returns when it is seen again.
+DEPARTED_AFTER = timedelta(days=14)
 SNMP_CONCURRENCY = 32
 
 # Sweep phases shown on the summary sensor while a scan runs, with a rough percentage for each.
@@ -322,6 +324,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._legacy_mac_keys: dict[str, str] = {}
         self._initialized = False
         self._last_sweep: datetime | None = None
+        self._presence_checked = False  # every source that can show a device present has been read since the start
         self._last_snmp_probe: datetime | None = None
         self._prev_status: dict[str, str] = {}
         self._alive_keys: set[str] = set()  # keys that answered the last ping round
@@ -1655,14 +1658,31 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         verification = manage.stored_text(cfg)["fields"].get(VERIFIED_FIELD, "") if self._device_mac(key) else ""
         return select_address(self._seen.get(key, {}), cfg.get("host"), verification, now)
 
+    def _departed(self) -> set[str]:
+        """Discovered devices that have been gone for DEPARTED_AFTER.
+
+        Measured from the newest sighting of anything, not from now, so time Home Assistant spent off or cut off from
+        the network does not count against every device at once.
+        """
+        if self._last_sweep is None or not self._presence_checked:
+            return set()
+        seen = {}
+        for key, rec in self._seen.items():
+            times = [at for field in ("last_seen", "monitored_at") if (at := dt_util.parse_datetime(rec.get(field) or ""))]
+            if times:
+                seen[key] = max(times)
+        newest = max(seen.values(), default=None)
+        return {key for key, at in seen.items() if newest - at > DEPARTED_AFTER}
+
     def _tracked_addresses(self, now: datetime) -> dict[str, AddressSelection]:
         """Resolve each tracked endpoint once using its own MAC and address evidence."""
         keys = {}
         devices = self.opts[CONF_DEVICES]
         ignored = set(self.opts[CONF_IGNORED])
         if self.opts[CONF_MODE] == MODE_AUTO:
+            departed = self._departed()
             for key, rec in self._seen.items():
-                if rec.get("discovered") and key not in ignored:
+                if rec.get("discovered") and key not in ignored and key not in departed:
                     if self.opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(rec.get("mac")):
                         continue
                     keys[key] = None
@@ -1901,10 +1921,19 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         inline_by_row = {id(raw): supporting[id(row)] for raw, row in zip(evidence, projected, strict=True) if id(row) in supporting}
         # A device the monitoring server reaches is online, even where Home Assistant's own ping is blocked or not routed.
         monitored = monitored_devices(projected) if self.opts.get(CONF_CONTROLLER_PRESENCE, True) else set()
+        # A device the monitoring server is set to watch stays on the map while it is down, so it never has to be brought back.
+        watched = {
+            row["local_device"] for row in projected
+            if row["relationship_type"] == "monitoring_host" and row["freshness"] == "current" and row["context"].get("monitoring_enabled") is True
+        }
         promoted = False
         for key, node in nodes.items():
+            if node.kind == "device" and key in self._seen and endpoints.redirects.get(key, key) in watched:
+                self._seen[key]["monitored_at"] = now.isoformat()
             if node.kind in ("hub", "device") and node.status != STATUS_ONLINE and endpoints.redirects.get(key, key) in monitored:
                 node.status, node.last_seen, promoted = STATUS_ONLINE, now.isoformat(), True
+        zabbix_read = self._zabbix.hosts.status
+        self._presence_checked |= record and (not self.opts[CONF_ZABBIX] or zabbix_read is not None and zabbix_read.status != "failed")
         # The journal compares the settings placement above. What is drawn follows the evidence.
         promoted = self._place_from_evidence(nodes, projected, endpoints.redirects) or promoted
         for key, item in result.items():
@@ -1952,19 +1981,50 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             node.link, moved = parent.removeprefix("hub:"), True
 
         cabled = cabled_hubs(roles, evidence)
-        ports: dict[str, set[str]] = defaultdict(set)
+        # Which hub is on the other end of each port that connects two hubs.
+        between: dict[tuple[str, str], set[str]] = defaultdict(set)
+        occupants: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+        learned: dict[tuple[str, str], set[str]] = defaultdict(set)
         for row in evidence:
-            if row["relationship_type"] == "controller_client_port" and row["freshness"] == "current" and row["local_device"] in roles:
-                ports[row["remote_device"]].add(row["local_device"])
+            kind, local, remote = row["relationship_type"], row["local_device"], row["remote_device"]
+            if row["freshness"] != "current" or not remote:
+                continue
+            if kind in ("physical_cabling", "protocol_adjacency", "controller_uplink") and local in roles and remote in roles:
+                between[local, row["local_interface"]].add(remote)
+                between[remote, row["remote_interface"]].add(local)
+            elif kind == "controller_client_port" and local in roles:
+                occupants[local, row["local_interface"]].add((remote, (row["context"].get("mac") or "").lower()))
+            elif kind == "mac_reachability" and local in roles:
+                learned[local, row["local_interface"]].add(remote)
+        # By device and interface: a guest or host with two interfaces is one device, and each has its own port.
+        ports: dict[tuple[str, str], set[str]] = defaultdict(set)
+        alone: set[tuple[str, str]] = set()
+        for (switch, port), clients in occupants.items():
+            if port is not None and (peers := between.get((switch, port))):
+                # The port leads to another hub, so a client named on it is behind that hub, not on this switch.
+                for peer in peers:
+                    if hubs[peer].link == switch.removeprefix("hub:"):
+                        for client in clients:
+                            ports[client].add(peer)
+                continue
+            for client in clients:
+                ports[client].add(switch)
+            if port is not None and len(clients) == 1:
+                alone |= clients
+        direct = {(switch, client) for (switch, _port), clients in learned.items() if len(clients) == 1 for client in clients}
         for node in nodes.values():
             if node.kind != "device" or node.placement == PLACE_MANUAL:
                 continue
             key = redirects.get(node.key, node.key)
             hub, placement = cabled.get(key), PLACE_CABLE
-            if hub is None and len(ports[key]) == 1:
-                # The controller names the switch nearest the client. Use it only to go further down the same branch.
-                candidate = next(iter(ports[key]))
-                if f"hub:{node.link}" in above(candidate)[1:]:
+            client = (key, (node.mac or "").lower())
+            if hub is None and len(ports[client]) == 1:
+                candidate, here = next(iter(ports[client])), f"hub:{node.link}"
+                # Go further down the same branch, or cross to another branch when the client has the port to itself. A
+                # Wi-Fi association, and a switch that also sees the client alone on a port, are not overruled.
+                if here in above(candidate)[1:] or (
+                    client in alone and candidate not in above(here) and node.placement != PLACE_CONTROLLER and (here, key) not in direct
+                ):
                     hub, placement = candidate, PLACE_CONTROLLER
             if hub is not None:
                 moved = moved or node.link != hub.removeprefix("hub:")

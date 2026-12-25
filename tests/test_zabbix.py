@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -481,3 +481,27 @@ async def test_device_the_monitoring_server_reaches_is_online(
     states = {state.attributes["node_key"]: state.state for state in _node_states(hass).values()}
     assert states["hub:branch"] == expected
     assert states["hub:provider"] not in ("stale", "online")
+
+
+@pytest.mark.parametrize("watched", [True, False])
+async def test_a_device_the_monitoring_server_watches_stays_on_the_map_while_it_is_down(hass: HomeAssistant, fake_net, freezer, watched) -> None:
+    from .test_integration import GATEWAY, MAC_A, MAC_B, _advance
+
+    fake_net.alive = {GATEWAY, "192.0.2.10", "192.0.2.11"}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.10": MAC_A, "192.0.2.11": MAC_B}
+    entry = _entry("auto", zabbix={"url": URL, "token": TOKEN, "interval": 60})
+    host = {"hostid": "2300", "host": "fixture-server", "status": "0" if watched else "1", "interfaces": [
+        {"interfaceid": "71", "ip": "192.0.2.11", "useip": "1", "available": "2", "type": "1"}]}
+
+    async def get(_session, _config, method, params):
+        return [host] if method == "host.get" else []
+
+    with patch("custom_components.netorbit.coordinator.zabbix_get", side_effect=get):
+        await _setup(hass, entry)
+        coordinator = entry.runtime_data
+        assert MAC_B in coordinator.data.nodes
+        fake_net.alive.discard("192.0.2.11")
+        coordinator._seen[MAC_B]["last_seen"] = (datetime.now(UTC) - timedelta(days=40)).isoformat()
+        for _ in range(3):
+            await _advance(hass, freezer, 61)
+        assert (MAC_B in coordinator.data.nodes) is watched
