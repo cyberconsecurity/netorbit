@@ -4,13 +4,13 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc23` on Home Assistant 2026.12.3, deployed on December 25 at 22:37 UTC. **Waiting for the owner's view check, not accepted.** Release `08b5068`, content `d33757a` (owner patch `atlas-live-placement-v2`).
+- **Production:** NetOrbit `2026.12.0rc23` on Home Assistant 2026.12.3, deployed on December 25 at 22:37 UTC and **operationally accepted on December 26.** Release `08b5068`, content `d33757a`. The Overview map is finished; Physical is next.
 - **Previous:** RC22 ran from December 25 at 03:37 UTC to 22:37 UTC and was accepted, with the camera flapping as a known issue that RC23 fixes. RC21 ran from December 24 at 22:23 UTC to December 25 at 03:37 UTC, not accepted. RC20 ran from December 24 at 14:58 UTC until the RC21 cutover. RC19 was never accepted.
-- **Last accepted release:** `2026.12.0rc22`, release `0d293ec`. The previous accepted release was `2026.12.0rc20`, release `73bf732`, and before it `2026.12.0rc18`, source `f2224c9`, published at `40a2280`.
+- **Last accepted release:** `2026.12.0rc23`, release `08b5068`, restore point full backup `93559088`. The previous accepted release was `2026.12.0rc22`, release `0d293ec`, and before it `2026.12.0rc20`, release `73bf732`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
-  - RC23 to RC22: full HA backup `7fec05ca`, plus the RC22 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc23-20261225T223439Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T223439Z 7fec05ca <entry>`. RC23's own verified full backup `93559088` is the restore point for RC23. Receipts are in `local/validation/rc23-cutover-20261225T223439Z/`.
-  - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22 is the accepted release. Its own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
+  - RC23 to RC22: full HA backup `7fec05ca`, plus the RC22 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc23-20261225T223439Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T223439Z 7fec05ca <entry>`. RC23 is the accepted release. Its own verified full backup `93559088` is its restore point. Receipts are in `local/validation/rc23-cutover-20261225T223439Z/`.
+  - RC22 to RC21: full HA backup `c01d15ed`, plus the RC21 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc22-20261225T033557Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T033557Z c01d15ed <entry>`. RC22 was the previously accepted release. Its own verified full backup `98f9af7c` is the restore point for RC22. Receipts are in `local/validation/rc22-cutover-20261225T033557Z/`.
   - RC21 to RC20: full HA backup `6eb9a45a`, plus the RC20 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc21-20261224T222258Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T222258Z 6eb9a45a <entry>`. RC21's own verified full backup `c348db93` is the restore point for RC21 and the branch-site placement. Receipts are in `local/validation/rc21-cutover-20261224T222258Z/`.
   - RC20 was the previously accepted release. Its own full backup `e61a4cd5` is the restore point for RC20. Full backup `eede9cc5` was taken just before the RC21 attempt, on RC20. Its receipts, the RC20 application archive and the pre-deploy Atlas checkpoint are in `/backup/network-atlas/rc21-20261224T182742Z/`.
   - RC20 to RC19: full HA backup `881d288d`, plus the RC19 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc20-20261224T145455Z/`. Run `HAOS-CUTOVER.sh rollback 20261224T145455Z 881d288d <entry>`. Receipts are in `local/validation/rc20-cutover-20261224T145455Z/`.
@@ -23,6 +23,7 @@
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The RC23 owner view check passed, and RC23 is accepted.
   - The RC22 owner view check passed, and RC22 is accepted.
   - The RC20 owner view check passed, and RC20 is accepted.
   - The branch-site record imports (both drafts) are complete and were checked on December 24.
@@ -37,7 +38,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC23. The stale Shield-1 entry is due to leave under the 14-day rule around December 28; the private hide draft is kept, not run, until it has gone.
+- **Next step:** Physical view work. The stale Shield-1 entry is due to leave under the 14-day rule around December 28; the private hide draft is kept, not run, until it has gone.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
