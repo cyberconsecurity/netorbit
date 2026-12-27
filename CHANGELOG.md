@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc25
+
 - Add clients the UniFi controller lists on a hub of the map that the network scan can't reach, such as devices at another site, named as the controller names them. Clients with no IP address and interfaces Proxmox already lists are left out.
 - Physical groups each access point's wireless clients under it as "Wi-Fi clients".
 
