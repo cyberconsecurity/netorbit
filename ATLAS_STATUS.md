@@ -4,12 +4,13 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc26` on Home Assistant 2026.12.3, cut over on December 27 shortly after 15:29 UTC (stamp `20261227T152940Z`). Release `9258598`, content `5aef004`. **Waiting for the owner's view check.** Three discovery cycles passed with no lost devices, no flapping and no duplicates.
-- **Previous:** RC25 ran from December 27 at about 13:50 UTC to the RC26 cutover and was accepted. RC24 was superseded by RC25 without a separate view check. RC23 was accepted. An earlier RC24 attempt was rolled back automatically by its own post-cutover check (a checker rule, not RC24). RC22 was accepted. RC21 was not accepted. RC19 was never accepted.
-- **Last accepted release:** `2026.12.0rc25`, release `7e71278`, restore point verified full backup `65fd7e79`. The previous accepted release was `2026.12.0rc23`, release `08b5068`, restore point `93559088`, and before it `2026.12.0rc22`, release `0d293ec`.
+- **Production:** NetOrbit `2026.12.0rc27` on Home Assistant 2026.12.3, cut over on December 27 shortly after 21:35 UTC (stamp `20261227T213543Z`). Release `0fb74b6`, content `696b5af`. **Waiting for the owner's view check.** Three discovery cycles passed with no lost entities and no NetOrbit errors.
+- **Previous:** RC26 ran from December 27 at about 15:30 UTC to the RC27 cutover and was accepted. RC25 was accepted. RC24 was superseded by RC25 without a separate view check. RC23 was accepted. An earlier RC24 attempt was rolled back automatically by its own post-cutover check (a checker rule, not RC24). RC22 was accepted. RC21 was not accepted.
+- **Last accepted release:** `2026.12.0rc26`, release `9258598`, restore point verified full backup `4ae04106`. Before it `2026.12.0rc25`, release `7e71278`, restore point `65fd7e79`, and `2026.12.0rc23`, release `08b5068`, restore point `93559088`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
   - Nine older rollback backups (`b90ee4b8`, `0246deca`, `881d288d`, `e61a4cd5`, `eede9cc5`, `6eb9a45a`, `c348db93`, `c01d15ed`, `98f9af7c`) were moved off the HAOS host on December 27 after their checksums matched. Before any rollback command below that names one of them, copy it back to `/backup/<slug>.tar` and run `ha backups reload`; the private archive manifest in `local/` lists each checksum.
+  - RC27 to RC26: full HA backup `3fb77c57`, plus the RC26 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc27-20261227T213543Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T213543Z 3fb77c57 <entry>`. RC27's own verified full backup is `6a841c06`. Receipts are in `local/validation/rc27-cutover-20261227T213543Z/`.
   - RC26 to RC25: full HA backup `6bec552c`, plus the RC25 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc26-20261227T152940Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T152940Z 6bec552c <entry>`. RC26's own verified full backup is `4ae04106`. Receipts are in `local/validation/rc26-cutover-20261227T152940Z/`.
   - RC25 to RC24: full HA backup `bd835ae6`, plus the RC24 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc25-20261227T134849Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T134849Z bd835ae6 <entry>`. RC25's own verified full backup is `65fd7e79`. Receipts are in `local/validation/rc25-cutover-20261227T134849Z/`.
   - RC24 to RC23: full HA backup `eb5b28fe`, plus the RC23 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc24-20261227T025107Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T025107Z eb5b28fe <entry>`. RC24's own verified full backup is `0e150811`. Receipts are in `local/validation/rc24-cutover-20261227T025107Z/`.
@@ -27,6 +28,8 @@
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The RC26 owner view check passed, and RC26 is accepted. The Physical map is finished; Logical is next.
+  - The old Shield-1 entry: the owner hid it by MAC on December 27, and only its one entity went. The private draft that would set its MAC on the Shield-1 hub is marked do not run, because it can't be undone through services. Closed.
   - The RC25 owner view check passed, and RC25 is accepted. RC24 was superseded by RC25 without a separate view check.
   - The UniFi access point restarts on December 27 came from the owner's own network changes. Closed.
   - The RC23 owner view check passed, and RC23 is accepted.
@@ -44,7 +47,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC26. In Overview, devices placed on the router by a person, a cable or a controller no longer sit under "Location unknown"; the one stale device with no known place now also sits on the router, which the owner accepted. Physical counts Wi-Fi clients on each access point's box. The proxmox-1, proxmox-2 and camera cables are recorded and drawn. The stale Shield-1 entry was seen again on December 26, so the 14-day rule would remove it around January 9. That sighting was another device answering a ping at the entry's old address, not Shield-1 (December 27, read-only). A private draft sets that MAC on the Shield-1 hub, but it is not safe to run yet: an isolated test showed it can't be undone through NetOrbit's services.
+- **Next step:** Owner view check of RC27. Overview and Physical are unchanged from RC26. Logical adds the firewall's networks and a grid of which networks its rules let start a connection to which; on December 27 every From/To result matched the firewall's own rules. Known RC27 issues: the H2H tunnel shows as down while it is up (the firewall reports the live connection under a dial-up instance name), networks that are switched off and VLANs without an address are not listed, and FortiSwitch port VLAN lists still read empty.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -56,9 +59,9 @@
   - Switch-Flex-Mini-Office-LAN has no uplink evidence and stays under Shield-2. The owner confirmed it is cabled to Shield-2 internal4, and the switch end is Port 1 by elimination, which UniFi also reports as the uplink. A private draft records that cable; running it confirms Port 1.
   - Two cameras behind AP-Hottub alternate in Overview between AP-Hottub and Switch-Flex - HT, because the controller alternates their client port between AP-Hottub Port 3 and the switch port AP-Hottub hangs from. A switch port that is another hub's uplink should not pull a device above that hub.
   - A hub keeps a configured address after the hub has gone. A live device that later gets that address by DHCP is dropped from the map and loses its entity. Seen on December 24 with the "Fortinet access point 9F:48" hub. The rule should only apply while the hub itself is seen at that address.
-  - A discovered device is pinged at its last address, but a reply only counts against its MAC when its last ARP address is that same address. Another device holding the old address keeps it online.
+  - A discovered device is pinged at its last address, but a reply only counts against its MAC when its last ARP address is that same address. RC27 drops such a reply when the FortiGate's ARP names another MAC at that address; addresses the FortiGate doesn't see are not covered.
   - A hub's MAC can't be cleared through services once it is learned, and a hub follows its MAC to any address that MAC appears at.
-  - Logical map: FortiSwitch port VLAN lists read empty although the switch reports allowed and untagged VLANs (probably the REST field name). Tunnel state comes only from the operator record; the API user already has the VPN read permission, so reading the live state needs a code change, not new access. Every cross-box line loops around the single column of boxes. Shield-2 has no zones, so "Zone membership" is correctly empty. VLANs, subnets, policies and routes are read but shown only as counts; SSIDs are not read.
+  - Logical map: FortiSwitch port VLAN lists read empty although the switch reports allowed and untagged VLANs (probably the REST field name). RC27 reads tunnel state, but matches the dial-up template rather than its live instance, so the H2H tunnel reads as down. Every cross-box line loops around the single column of boxes. Shield-2 has no zones, so "Zone membership" is correctly empty. SSIDs are not read.
   - The post-cutover entity check treats any entity removed by discovery as a failure. It should tell a node removed by discovery apart from a registry loss.
   - One failed gateway read removed and re-added 15 unchanged links. Consider holding recently verified identity through a single failed read.
   - At about 97 entries an hour, the 512-entry journal holds roughly five hours of history. Consider collapsing identical remove/add pairs.
