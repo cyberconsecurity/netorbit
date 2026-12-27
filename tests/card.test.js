@@ -1875,3 +1875,24 @@ test("a switch that names its uplink two ways does not claim what it hears there
     assert.deepEqual(members("hub:b").filter((label) => label === "Scanner"), ["Scanner"]);
   }
 });
+
+test("Physical puts Wi-Fi clients under their access point, not under the switch that hears them behind it", () => {
+  const phone = "00:00:5e:00:53:a0", plug = "00:00:5e:00:53:a1", tv = "00:00:5e:00:53:a2", heard = (mac) => atlasRow("mac_reachability", "hub:m", "0/12", mac, null);
+  const joined = (mac, ap, at, freshness = "current") => atlasRow("wireless_association", mac, null, ap, null, { layer: "wireless", ssid: "Fixture" }, { observed_at: at, freshness });
+  const wifi = (rows) => NO.netorbitEvidenceGraph([
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:m", "0/1")] }),
+    atlasState("hub:m", "Core", { topology_role: "switch", relationship_evidence: [atlasRow("protocol_adjacency", "hub:m", "0/12", "hub:w", "Port 1"),
+      heard(phone), heard(plug), atlasRow("mac_reachability", "hub:m", "0/7", tv, null), ...rows] }),
+    atlasState("hub:w", "Radio", { topology_role: "access_point" }), atlasState("hub:x", "Other radio", { topology_role: "access_point" }),
+    ...[[phone, "Phone"], [plug, "Plug"], [tv, "Wired TV"]].map(([key, label]) => atlasState(key, label, { kind: "device", topology_role: "endpoint", link: "hub:m" })),
+  ], "physical");
+  const t = (s) => `2026-01-01T00:00:0${s}+00:00`;
+  const graph = wifi([joined(phone, "hub:x", t(1)), joined(phone, "hub:w", t(2)), joined(plug, "hub:w", t(1))]);
+  const group = (g, key) => (g.nodes.find((node) => node.key === "physical:" + key) || { details: [] });
+  assert.deepEqual(group(graph, "wifi:hub:w").details, ["Phone", "Plug"]);
+  assert.equal(group(graph, "wifi:hub:w").label, "Wi-Fi clients");
+  assert.deepEqual(group(graph, "group:hub:m").details, ["Wired TV"]);
+  assert.deepEqual(group(graph, "wifi:hub:x").details, []);
+  // A last known association is not where the client is now.
+  assert.deepEqual(group(wifi([joined(phone, "hub:w", t(1), "stale")]), "wifi:hub:w").details, []);
+});

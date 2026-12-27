@@ -122,6 +122,7 @@ from .sources import (
     ssdp_types_by_ip,
     tracker_names_by_mac,
     unifi_client_ips,
+    unifi_connected_clients,
     unifi_network,
     unifi_online_macs,
     unifi_entries,
@@ -661,6 +662,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 rec["ip"] = ip
                 if ip in replied and self._device_address(key, now).ip == ip:
                     rec["last_seen"] = now.isoformat()
+            fresh += self._discover_unifi_clients(set(mac_ip), set(arp), ignored, now)
             if changed:
                 self._commit(opts)
 
@@ -700,6 +702,40 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         EVENT_NEW_DEVICE,
                         {"mac": rec.get("mac"), "ip": rec.get("ip"), "name": self._discovered_name(key, rec)},
                     )
+
+    def _discover_unifi_clients(self, found: set[str], addresses: set[str], ignored: set[str], now: datetime) -> list[str]:
+        """Add clients the UniFi controller lists on a hub of this map that the scan can't see. Returns the new keys.
+
+        A network at another site, or one Home Assistant doesn't scan, is only visible to its controller. A client with no
+        address is usually a bridge or capture port of something else, and Proxmox already lists its own interfaces.
+        """
+        hub_macs = {mac.lower() for mac in self._hub_macs().values()}
+        root = self.data.nodes.get(f"hub:{ROOT_HUB_ID}") if self.data else None
+        virtual = {
+            mac for row in (root.relationship_evidence if root else None) or ()
+            if row["relationship_type"] in ("virtual_interface", "virtual_host_interface") and (mac := normalize_mac(row["context"].get("mac")))
+        }
+        fresh = []
+        for client in unifi_connected_clients(self.hass, now.timestamp()):
+            mac, key = client["mac"], self._legacy_mac_keys.get(client["mac"], client["mac"])
+            rec = self._seen.get(key)
+            if rec is not None and client["name"]:
+                rec["controller_name"] = client["name"]
+            # Two sites can use the same addresses. The device the scan found at one keeps it.
+            if mac in found or client["ip"] in addresses or client["through"].lower() not in hub_macs or self._is_hub_address(mac, None):
+                continue
+            if self.opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(mac):
+                continue
+            if rec is None and (not client["ip"] or mac in virtual):
+                continue
+            if rec is None:
+                rec = self._seen[key] = {"first_seen": now.isoformat(), "controller_name": client["name"]}
+                if key not in ignored:
+                    fresh.append(key)
+            rec.update(mac=mac, discovered=True, last_seen=now.isoformat())
+            if client["ip"]:
+                rec["ip"] = client["ip"]
+        return fresh
 
     async def _local_addresses(self) -> dict[str, str]:
         """{ip: mac} for this machine's own addresses inside the watched subnet.
@@ -1715,6 +1751,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             return rec["hostname"]
         if rec.get("local"):
             return "Home Assistant"
+        if rec.get("controller_name"):
+            return rec["controller_name"]
         vendor = rec.get("vendor")
         if vendor and mac:
             return f"{vendor} {mac[-5:].upper()}"

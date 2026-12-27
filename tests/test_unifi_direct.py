@@ -198,3 +198,39 @@ def test_unifi_home_assistant_port_cache_reuses_reported_identity_and_freshness(
         assert records[1]["area_id"] == "laboratory" and records[1]["poe_watts"] == 6.5
         records, reasons = unifi_ports(hass, 900)["unifi-fixture"]
         assert records[1]["freshness"] == "stale" and "controller_observations_stale" in reasons
+
+
+async def test_clients_only_the_controller_can_see_join_the_map(hass: HomeAssistant, fake_net) -> None:
+    """A camera and a plug at another site: no scan reaches them, but the controller knows them."""
+    from .test_integration import GATEWAY, MAC_B, _entry as map_entry, _setup
+
+    now = time.time()
+    switch, stranger = "00:00:5e:00:53:a1", "00:00:5e:00:53:a2"
+    camera, guest, elsewhere, gone = (f"00:00:5e:00:53:b{n}" for n in range(1, 5))
+    silent, guest_nic = "00:00:5e:00:53:b5", "00:00:5e:00:53:b6"
+    fake_net.alive = {GATEWAY, "192.0.2.11"}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.11": MAC_B}
+    entry = map_entry("auto")
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator.opts["hubs"].append({"id": "branch", "name": "Branch switch", "type": "switch", "parent": "gateway", "mac": switch})
+    wired = {"is_wired": True, "sw_port": 3, "last_seen": now}
+    # Proxmox reports this address as an interface of a guest.
+    coordinator.data.nodes["hub:gateway"].relationship_evidence = [{"relationship_type": "virtual_interface", "context": {"mac": guest_nic.upper()}}]
+    _unifi(hass, [
+        {**wired, "mac": silent, "sw_mac": switch, "name": "Capture port"},
+        {**wired, "mac": guest_nic, "sw_mac": switch, "ip": "198.51.100.203", "name": "Guest"},
+        {**wired, "mac": camera, "sw_mac": switch, "ip": "198.51.100.200", "name": "Branch camera"},
+        {**wired, "mac": elsewhere, "sw_mac": stranger, "ip": "198.51.100.201", "name": "Not on this map"},
+        {**wired, "mac": gone, "sw_mac": switch, "ip": "198.51.100.202", "name": "Left", "last_seen": now - 3600},
+        {"mac": guest, "is_wired": False, "ap_mac": switch, "ip": "192.0.2.11", "last_seen": now},
+    ], [])
+    coordinator.request_sweep()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    nodes = coordinator.data.nodes
+    assert (nodes[camera].name, nodes[camera].ip, nodes[camera].link, nodes[camera].status) == (
+        "Branch camera", "198.51.100.200", "branch", "online")
+    assert not {elsewhere, gone, silent, guest_nic} & set(nodes)
+    # An address both sites use stays with the device the scan found there.
+    assert nodes[MAC_B].ip == "192.0.2.11" and nodes[MAC_B].status == "online" and guest not in nodes

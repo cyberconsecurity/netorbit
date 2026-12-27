@@ -254,7 +254,9 @@ Hover a device for a summary. **Tap a switch** for its ports (*Details* there op
 
 The hub sensor's `relationship_evidence` includes the reporting device and interface, the peer and its interface when available, the observation time, and its classification. `local_port` matches an existing port button when available. LLDP and FortiSwitch link reports supply protocol adjacency. FDB and ARP supply reachability. An SNMP FDB ID and any VLAN indices mapped to it are recorded separately. `topology_collections` reports each source's last attempt and last successful read. A failed read leaves its last observations marked stale in memory. A successful empty read clears them. [Q-BRIDGE-MIB, RFC 4363](https://www.rfc-editor.org/rfc/rfc4363.html)
 
-In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists.
+In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists. Wireless clients an access point reports are grouped under it as "Wi-Fi clients".
+
+A client the UniFi controller lists on a hub of this map, but that Home Assistant's own scan can't reach (for example at another site), is added as a device and named as the controller names it. A client with no IP address, or one Proxmox already lists as a guest's interface, is not added.
 
 To record a cable you have physically checked, add a `verified_cabling` array to the reporting hub in a local `netorbit.export_config` backup and restore it with `netorbit.import_config`. Each entry takes a `local_interface` name or port number, a `remote_device` (use its sensor's `node_key` if tracked), an optional `remote_interface`, and the actual check time in `observed_at` as an ISO 8601 timestamp with a time zone. Import an empty array to clear those checks.
 

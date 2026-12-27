@@ -1568,6 +1568,19 @@ function netorbitEvidenceGraph(entities, view, filters = {}, names = () => null,
       stale: row.freshness === "stale", observations: [row], passed: [] });
   }
   if (view === "physical") {
+    // A Wi-Fi client is on the access point it is connected to, whichever switches hear its address behind that.
+    const latest = new Map();
+    for (const row of index.rows) {
+      if (row.relationship_type !== "wireless_association" || !row.remote_device || row.freshness !== "current" || index.crossesSites(row.local_device, row.remote_device)) continue;
+      const key = index.canon(row.local_device), prior = latest.get(key);
+      if (!prior || String(row.observed_at) > String(prior.observed_at)) latest.set(key, row);
+    }
+    for (const [key, row] of latest) {
+      if (key === index.canon(row.remote_device) || index.role(key) && !/endpoint$/i.test(index.role(key))) continue;
+      const ap = device(row.remote_device), client = device(key);
+      edges.push({ from: ap, to: client, p: noGraphPort(ap, "Wi-Fi clients", { used: true, bus: true }), q: noGraphPort(client, "Wi-Fi", { used: true, bus: true }),
+        kind: "endpoint_reachability", directional: false, classification: row.classification, stale: false, observations: [row], passed: [] });
+    }
     // A guest has no cable of its own. It is on the network through the Proxmox host it runs on.
     for (const row of index.rows) {
       if (row.relationship_type !== "guest_placement" || !row.remote_device || row.freshness !== "current" || (row.context || {}).status !== "running") continue;
@@ -1758,7 +1771,7 @@ function noAttachmentRank(graph) {
     if (hub(edge.from) && hub(edge.to)) for (const [node, port] of [[edge.from, edge.p], [edge.to, edge.q]]) if (port.key != null) trunks.add(at(node, port));
   }
   return (edge) => trunks.has(at(edge.from, edge.p)) ? 3
-    : edge.observations.some((row) => row.relationship_type === "controller_client_port") ? 0
+    : edge.observations.some((row) => ["controller_client_port", "wireless_association"].includes(row.relationship_type)) ? 0
       : edge.observations.some((row) => row.relationship_type === "map_placement") ? 2 : 1;
 }
 
@@ -1775,21 +1788,21 @@ function noGroupLeaves(graph) {
   }
   for (const node of graph.nodes) {
     const edges = connections.get(node) || [];
-    const collect = (parent, kind) => noMap(branches, `${kind}:${parent ? parent.key : "standalone"}`, () => ({ parent, guests: kind === "guests", items: [] })).items.push(node);
+    const collect = (parent, kind) => noMap(branches, `${kind}:${parent ? parent.key : "standalone"}`, () => ({ parent, guests: kind === "guests", wifi: kind === "wifi", items: [] })).items.push(node);
     if (!edges.length && node.health && graph.nodes.length > 32) collect(null, "group");
     if (!edges.length && graph.view === "physical" && node.attachmentUnresolved &&
       (!node.role || /endpoint$/i.test(node.role))) collect(null, "group");
     if (edges.length && edges.every((edge) => ["endpoint_reachability", "guest_host"].includes(edge.kind) && edge.to === node)) {
       const guest = edges.find((edge) => edge.kind === "guest_host");
       const preferred = guest || edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || rank(a) - rank(b) || noNatural(a.from.key, b.from.key))[0];
-      collect(preferred.from, guest ? "guests" : "group");
+      collect(preferred.from, guest ? "guests" : preferred.observations.some((row) => row.relationship_type === "wireless_association") ? "wifi" : "group");
     }
   }
   const nodes = new Set(graph.nodes), edges = new Set(graph.edges);
-  for (const [branch, { parent, guests, items }] of branches) {
+  for (const [branch, { parent, guests, wifi, items }] of branches) {
     items.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.key, b.key));
     const key = `${graph.view}:${branch}`;
-    const group = { key, label: guests ? "Virtual machines" : parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
+    const group = { key, label: guests ? "Virtual machines" : wifi ? "Wi-Fi clients" : parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
       role: "Group", ports: new Map(), group: true, lines: [guests ? `${items.length} running ${items.length === 1 ? "guest" : "guests"} · see Virtual` : `${items.length} ${items.length === 1 ? "device" : "devices"}`], details: items.map((node) => node.label) };
     nodes.add(group);
     const open = graph.expanded.has(key);
@@ -1801,7 +1814,7 @@ function noGroupLeaves(graph) {
     }
     if (parent) {
       const port = noGraphPort(parent, guests ? "Guests" : group.label, { used: true, bus: true });
-      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, guests ? "Host" : "Learned addresses"), kind: guests ? "guest_host" : "endpoint_reachability",
+      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, guests ? "Host" : wifi ? "Wi-Fi" : "Learned addresses"), kind: guests ? "guest_host" : "endpoint_reachability",
         classification: "inferred", observations: reachability.flatMap((edge) => edge.observations), passed: [] });
     }
   }

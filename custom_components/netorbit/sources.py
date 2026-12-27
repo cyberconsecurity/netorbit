@@ -492,6 +492,29 @@ def unifi_wired_clients(hass: HomeAssistant, now: float) -> dict[str, list[dict[
     return out
 
 
+def unifi_connected_clients(hass: HomeAssistant, now: float) -> list[dict[str, Any]]:
+    """Clients that connected controllers have heard from lately, each with the UniFi device it is connected to."""
+    out: dict[str, dict[str, Any]] = {}
+    for entry in unifi_entries(hass):
+        if entry.reason:
+            continue
+        try:
+            raw_clients = _unifi_raw(getattr(entry.api, "clients", None), MAX_UNIFI_ASSOCIATIONS)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("NetOrbit couldn't read UniFi clients: %s", type(err).__name__)
+            continue
+        for raw in raw_clients:
+            mac, seen = normalize_mac(raw.get("mac")), raw.get("last_seen")
+            through = normalize_mac(raw.get("sw_mac" if raw.get("is_wired") else "ap_mac"))
+            if not mac or not through or type(seen) not in (int, float) or not now - UNIFI_CLIENT_FRESH <= seen <= now + 30:
+                continue
+            out.setdefault(mac, {
+                "mac": mac, "ip": _unifi_label(raw.get("ip")), "through": through,
+                "name": _unifi_label(raw.get("name")) or _unifi_label(raw.get("hostname")),
+            })
+    return list(out.values())
+
+
 def _unifi_label(value: Any) -> str | None:
     return value.strip()[:128] if isinstance(value, str) and value.isprintable() and value.strip() else None
 
