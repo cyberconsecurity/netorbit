@@ -4,11 +4,12 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc25` on Home Assistant 2026.12.3, cut over on December 27 shortly after 13:48 UTC (stamp `20261227T134849Z`). Release `7e71278`, content `88065f4`. **Waiting for the owner's view check.** Three discovery cycles passed with no lost devices, no flapping and no duplicates.
+- **Production:** NetOrbit `2026.12.0rc25` on Home Assistant 2026.12.3, cut over on December 27 shortly after 13:48 UTC (stamp `20261227T134849Z`). Release `7e71278`, content `88065f4`. **Operationally accepted on December 27** (Overview and Physical checked, backend and card at rc25). Known issue: Overview shows devices placed directly on the gateway under "Location unknown".
 - **Previous:** RC24 ran from December 27 at about 02:52 UTC to the RC25 cutover and is superseded by RC25 without a separate view check. RC23 ran from December 25 at 22:37 UTC to the RC24 cutover and was accepted. An earlier RC24 attempt on December 27 was rolled back automatically by its own post-cutover check (a checker rule, not RC24). RC22 was accepted. RC21 was not accepted. RC19 was never accepted.
-- **Last accepted release:** `2026.12.0rc23`, release `08b5068`, restore point full backup `93559088`. The previous accepted release was `2026.12.0rc22`, release `0d293ec`, and before it `2026.12.0rc20`, release `73bf732`.
+- **Last accepted release:** `2026.12.0rc25`, release `7e71278`, restore point verified full backup `65fd7e79`. The previous accepted release was `2026.12.0rc23`, release `08b5068`, restore point `93559088`, and before it `2026.12.0rc22`, release `0d293ec`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
+  - Nine older rollback backups (`b90ee4b8`, `0246deca`, `881d288d`, `e61a4cd5`, `eede9cc5`, `6eb9a45a`, `c348db93`, `c01d15ed`, `98f9af7c`) were moved off the HAOS host on December 27 after their checksums matched. Before any rollback command below that names one of them, copy it back to `/backup/<slug>.tar` and run `ha backups reload`; the private archive manifest in `local/` lists each checksum.
   - RC25 to RC24: full HA backup `bd835ae6`, plus the RC24 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc25-20261227T134849Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T134849Z bd835ae6 <entry>`. RC25's own verified full backup is `65fd7e79`. Receipts are in `local/validation/rc25-cutover-20261227T134849Z/`.
   - RC24 to RC23: full HA backup `eb5b28fe`, plus the RC23 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc24-20261227T025107Z/`. Run `HAOS-CUTOVER.sh rollback 20261227T025107Z eb5b28fe <entry>`. RC24's own verified full backup is `0e150811`. Receipts are in `local/validation/rc24-cutover-20261227T025107Z/`.
   - RC23 to RC22: full HA backup `7fec05ca`, plus the RC22 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc23-20261225T223439Z/`. Run `HAOS-CUTOVER.sh rollback 20261225T223439Z 7fec05ca <entry>`. RC23 is the accepted release. Its own verified full backup `93559088` is its restore point. Receipts are in `local/validation/rc23-cutover-20261225T223439Z/`.
@@ -25,6 +26,8 @@
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The RC25 owner view check passed, and RC25 is accepted. RC24 was superseded by RC25 without a separate view check.
+  - The UniFi access point restarts on December 27 came from the owner's own network changes. Closed.
   - The RC23 owner view check passed, and RC23 is accepted.
   - The RC22 owner view check passed, and RC22 is accepted.
   - The RC20 owner view check passed, and RC20 is accepted.
@@ -40,7 +43,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC25. The proxmox-1 cable is recorded and Physical draws it. The camera cable draft waits until the controller reports an address for that camera, so it can be added as a device. The stale Shield-1 entry is due to leave under the 14-day rule around December 28. The HAOS data disk has about 3 GB free; older release backups should be archived after acceptance.
+- **Next step:** RC26 waits for the owner's patch file, which was not found on the development host. The proxmox-1 and camera cables are recorded and drawn. A proxmox-2 cable draft is ready for the owner to run. The stale Shield-1 entry is due to leave under the 14-day rule around December 28.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
