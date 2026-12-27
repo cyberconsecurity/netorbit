@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc24
+
 - A device a switch only hears on its port to its parent switch or firewall is placed behind that parent, not under the switch.
 - A discovered device that turns out to be one of a hub's own interfaces leaves the map; the hub stands for it. Saved settings keep a device.
 - Physical draws a device from the port a controller names, before a forwarding table entry, and drops a line heard on a port that leads to another switch or firewall when the device has a direct one. A switch that calls the same port 25 and 0/25 is matched.
