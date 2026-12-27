@@ -324,6 +324,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._legacy_mac_keys: dict[str, str] = {}
         self._initialized = False
         self._last_sweep: datetime | None = None
+        self._seen_through: dict[tuple[str, str], str] = {}  # (hub, MAC) heard only on the hub's port to its parent: that parent
         self._presence_checked = False  # every source that can show a device present has been read since the start
         self._last_snmp_probe: datetime | None = None
         self._prev_status: dict[str, str] = {}
@@ -1548,8 +1549,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 for mac in sw.table if sw else ():
                     key = by_mac.get(mac)
                     if key:
-                        self._topology.device_hub[key] = hub_id
-                        self._seen[key]["auto"] = {"hub": hub_id, "source": PLACE_FORTI, "at": stamp}
+                        # A plain port can lead to the FortiGate too. What is heard there is not behind this switch.
+                        place = self._seen_through.get((hub_id, mac.lower()), hub_id)
+                        self._topology.device_hub[key] = place
+                        self._seen[key]["auto"] = {"hub": place, "source": PLACE_FORTI, "at": stamp}
         # A FortiGate port with its own subnet and one hub on it (a router or AP of its own, say): devices the
         # FortiGate sees on that port and that nothing else placed go under that hub.
         for key, hub_id in self._port_hub_placements(now).items():
@@ -1954,6 +1957,12 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._atlas_snapshot_retention = snapshot["snapshot_retention"]
             self._atlas_store.async_delay_save(lambda: snapshot, 10)
         nodes[f"hub:{ROOT_HUB_ID}"].snapshot_retention = self._atlas_snapshot_retention
+        # Discovery finds a hub's other interfaces as devices of their own. Once the evidence says whose they are, the hub
+        # stands for them. Settings a person saved keep a device on the map.
+        for key in [key for key, node in nodes.items() if node.kind == "device" and key not in self.opts[CONF_DEVICES]]:
+            hub = nodes.get(endpoints.redirects.get(key, key))
+            if hub is not None and hub.kind == "hub":
+                del nodes[key]
         return promoted
 
     def _place_from_evidence(self, nodes: dict[str, Node], evidence: list[dict], redirects: dict[str, str]) -> bool:
@@ -1985,6 +1994,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         between: dict[tuple[str, str], set[str]] = defaultdict(set)
         occupants: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
         learned: dict[tuple[str, str], set[str]] = defaultdict(set)
+        heard: dict[tuple[str, str], set[str]] = defaultdict(set)
         for row in evidence:
             kind, local, remote = row["relationship_type"], row["local_device"], row["remote_device"]
             if row["freshness"] != "current" or not remote:
@@ -1996,6 +2006,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 occupants[local, row["local_interface"]].add((remote, (row["context"].get("mac") or "").lower()))
             elif kind == "mac_reachability" and local in roles:
                 learned[local, row["local_interface"]].add(remote)
+                if mac := (row["context"].get("mac") or "").lower():
+                    heard[local.removeprefix("hub:"), mac].add(row["local_interface"])
         # By device and interface: a guest or host with two interfaces is one device, and each has its own port.
         ports: dict[tuple[str, str], set[str]] = defaultdict(set)
         alone: set[tuple[str, str]] = set()
@@ -2011,6 +2023,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                 ports[client].add(switch)
             if port is not None and len(clients) == 1:
                 alone |= clients
+        # A switch hears everything on its uplink. A device it hears nowhere else is on the other side of that link.
+        self._seen_through = {
+            (hub, mac): hubs[f"hub:{hub}"].link for (hub, mac), on in heard.items()
+            if hubs[f"hub:{hub}"].link and all(between.get((f"hub:{hub}", port)) == {f"hub:{hubs[f'hub:{hub}'].link}"} for port in on)
+        }
         direct = {(switch, client) for (switch, _port), clients in learned.items() if len(clients) == 1 for client in clients}
         for node in nodes.values():
             if node.kind != "device" or node.placement == PLACE_MANUAL:
@@ -2026,6 +2043,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     client in alone and candidate not in above(here) and node.placement != PLACE_CONTROLLER and (here, key) not in direct
                 ):
                     hub, placement = candidate, PLACE_CONTROLLER
+            if hub is None and node.placement != PLACE_CONTROLLER and (beyond := self._seen_through.get((node.link, client[1]))):
+                hub, placement = f"hub:{beyond}", node.placement
             if hub is not None:
                 moved = moved or node.link != hub.removeprefix("hub:")
                 node.link, node.placement = hub.removeprefix("hub:"), placement

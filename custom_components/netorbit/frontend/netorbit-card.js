@@ -1743,7 +1743,30 @@ function noWirelessGraph(index, filters, expanded) {
     truncated: [...groups].some(([ap, members]) => !collapsed.has(ap.key) && members.length > 30) };
 }
 
+/** How well a link says where a device is plugged in. A controller names the port nearest the device. A switch that
+ * learned the address on a port leading to another switch or firewall only heard it pass through. */
+function noAttachmentRank(graph) {
+  const trunks = new Set();
+  // A switch without an interface list calls a port 25 in its forwarding table and 0/25 to its neighbors. That is close
+  // enough to rank a report, but not to merge two ports.
+  const at = (node, port) => {
+    const slot = /^(?:0\/|port\s*)?(\d+)$/i.exec(port.key == null ? "" : port.key);
+    return JSON.stringify([node.key, slot ? Number(slot[1]) : port.key]);
+  };
+  for (const edge of graph.edges) if (["physical_cabling", "protocol_adjacency", "controller_uplink"].includes(edge.kind)) {
+    const hub = (node) => String(node.key).startsWith("hub:") || !!node.chassis;
+    if (hub(edge.from) && hub(edge.to)) for (const [node, port] of [[edge.from, edge.p], [edge.to, edge.q]]) if (port.key != null) trunks.add(at(node, port));
+  }
+  return (edge) => trunks.has(at(edge.from, edge.p)) ? 3
+    : edge.observations.some((row) => row.relationship_type === "controller_client_port") ? 0
+      : edge.observations.some((row) => row.relationship_type === "map_placement") ? 2 : 1;
+}
+
 function noGroupLeaves(graph) {
+  const rank = noAttachmentRank(graph), passing = (edge) => edge.kind === "endpoint_reachability" && rank(edge) === 3;
+  // Once something says where a device is plugged in, a switch that only heard it pass through adds nothing.
+  const attached = new Set(graph.edges.filter((edge) => !passing(edge) && edge.kind !== "guest_host").flatMap((edge) => [edge.from, edge.to]));
+  graph = { ...graph, edges: graph.edges.filter((edge) => !passing(edge) || !attached.has(edge.to)) };
   if (graph.searching) return graph;
   const connections = new Map(), branches = new Map(), closed = new Set();
   for (const edge of graph.edges) {
@@ -1758,7 +1781,7 @@ function noGroupLeaves(graph) {
       (!node.role || /endpoint$/i.test(node.role))) collect(null, "group");
     if (edges.length && edges.every((edge) => ["endpoint_reachability", "guest_host"].includes(edge.kind) && edge.to === node)) {
       const guest = edges.find((edge) => edge.kind === "guest_host");
-      const preferred = guest || edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || noNatural(a.from.key, b.from.key))[0];
+      const preferred = guest || edges.slice().sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || rank(a) - rank(b) || noNatural(a.from.key, b.from.key))[0];
       collect(preferred.from, guest ? "guests" : "group");
     }
   }

@@ -649,3 +649,22 @@ async def test_a_device_in_the_current_firewall_arp_table_is_online_and_keeps_it
         coord._seen[key]["last_seen"] = datetime.now(UTC).isoformat()
         coord.async_rebuild()
         assert phone().attributes["link"] == "hub:gateway"
+
+
+async def test_the_firewalls_own_lan_interface_is_not_a_separate_device(hass: HomeAssistant, fake_net) -> None:
+    """Discovery finds the FortiGate again at the address of one of its other interfaces."""
+    _lab(fake_net)
+    mac = INTERFACES["results"]["internal1"]["mac"]
+    fake_net.alive.add("192.0.2.50")
+    fake_net.arp["192.0.2.50"] = mac
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN)
+    with _fortigate():
+        await _run(hass, entry)
+        coord = entry.runtime_data
+        coord.request_sweep()
+        await coord.async_refresh()
+        assert mac in coord._seen and mac not in coord.data.nodes
+        assert LAB_MAC in coord.data.nodes
+        coord.opts["devices"][mac] = {"name": "Kept on purpose"}
+        coord.async_rebuild()
+        assert mac in coord.data.nodes

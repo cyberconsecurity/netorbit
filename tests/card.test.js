@@ -1823,3 +1823,55 @@ test("the tree draws the provider between the Internet and the gateway, and a br
   const E = netorbitDraw(m, {}, { layout: "tree", aspect: 1.7 });
   assert.ok(E.scene.nodes.find((n) => n.k === "isp").y > E.scene.nodes.find((n) => n.k === "r").y);
 });
+
+
+test("Physical groups a device behind the switch it is plugged into, not one that heard it pass through", () => {
+  const pc = "00:00:5e:00:53:80", far = "00:00:5e:00:53:81";
+  const lab = (controller) => [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [
+      atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:a", "port11"), atlasRow("physical_cabling", "hub:gateway", "lan4", "hub:z", "Port 1")] }),
+    atlasState("hub:a", "Aggregation", { topology_role: "switch", relationship_evidence: [
+      atlasRow("mac_reachability", "hub:a", "port11", pc, null), atlasRow("mac_reachability", "hub:a", "port4", far, null)] }),
+    atlasState("hub:z", "Office", { topology_role: "switch", relationship_evidence: controller
+      ? [atlasRow("controller_client_port", "hub:z", "Port 2", pc, null)] : [atlasRow("mac_reachability", "hub:z", "Port 2", pc, null)] }),
+    atlasState(pc, "Desk PC", { kind: "device", topology_role: "endpoint", link: "hub:z" }),
+    atlasState(far, "Server", { kind: "device", topology_role: "endpoint", link: "hub:a" }),
+  ];
+  for (const controller of [true, false]) {
+    const graph = NO.netorbitEvidenceGraph(lab(controller), "physical");
+    const members = (hub) => (graph.nodes.find((node) => node.key === "physical:group:" + hub) || { details: [] }).details;
+    assert.deepEqual([members("hub:z"), members("hub:a")], [["Desk PC"], ["Server"]], `controller ${controller}`);
+  }
+  // A host whose cable is recorded is drawn on that cable only. Without one, the pass-through report is all there is.
+  const host = "00:00:5e:00:53:82";
+  for (const cabled of [true, false]) {
+    const states = lab(true);
+    states.push(atlasState(host, "Host", { kind: "device", topology_role: "server", link: "hub:gateway", relationship_evidence: cabled
+      ? [atlasRow("physical_cabling", host, "eth0", "hub:gateway", "lan2")] : [] }));
+    states[1].attributes.relationship_evidence.push(atlasRow("mac_reachability", "hub:a", "port11", host, null));
+    const graph = NO.netorbitEvidenceGraph(states, "physical");
+    const from = graph.edges.filter((edge) => edge.from.key === host || edge.to.key === host).map((edge) => edge.kind);
+    if (cabled) assert.deepEqual(from, ["physical_cabling"]);
+  }
+});
+
+test("a switch that names its uplink two ways does not claim what it hears there", () => {
+  // The access switch hears everything on port 25, which its neighbor report calls 0/25. The core hears the phone towards the access point.
+  const phone = "00:00:5e:00:53:90", printer = "00:00:5e:00:53:91";
+  const heard = (hub, port, mac) => atlasRow("mac_reachability", hub, port, mac, null);
+  for (const uplink of ["25", 25, "Port 25"]) {
+    const graph = NO.netorbitEvidenceGraph([
+      atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:m", "0/1")] }),
+      atlasState("hub:m", "Core", { topology_role: "switch", relationship_evidence: [
+        atlasRow("protocol_adjacency", "hub:m", "0/24", "hub:b", "0/25"), atlasRow("protocol_adjacency", "hub:m", "0/12", "hub:w", "Port 1"),
+        heard("hub:m", "0/12", phone), heard("hub:m", "0/7", printer)] }),
+      atlasState("hub:b", "Access", { topology_role: "switch", relationship_evidence: [heard("hub:b", uplink, phone), heard("hub:b", uplink, printer), heard("hub:b", "2", "00:00:5e:00:53:92")] }),
+      atlasState("hub:w", "Radio", { topology_role: "access_point" }),
+      atlasState(printer, "Printer", { kind: "device", topology_role: "endpoint", link: "hub:m" }),
+      atlasState("00:00:5e:00:53:92", "Scanner", { kind: "device", topology_role: "endpoint", link: "hub:b" }),
+    ], "physical");
+    const members = (hub) => (graph.nodes.find((node) => node.key === "physical:group:" + hub) || { details: [] }).details;
+    assert.ok(members("hub:m").includes("Printer") && !members("hub:b").includes("Printer"), `uplink ${uplink}`);
+    assert.deepEqual(members("hub:b").filter((label) => label === "Scanner"), ["Scanner"]);
+  }
+});

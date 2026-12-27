@@ -78,7 +78,7 @@ def _node(key, link, kind="hub", placement="snmp", **over):
 
 
 def _place(evidence, nodes, locked=()):
-    coordinator = SimpleNamespace(opts={CONF_HUBS: [{"id": key.removeprefix("hub:"), "parent_locked": key in locked} for key in ROLES]})
+    coordinator = SimpleNamespace(_seen_through={}, opts={CONF_HUBS: [{"id": key.removeprefix("hub:"), "parent_locked": key in locked} for key in ROLES]})
     nodes = {node.key: node for node in nodes}
     return NetOrbitCoordinator._place_from_evidence(coordinator, nodes, evidence, {}), nodes
 
@@ -220,3 +220,23 @@ def test_a_port_report_for_another_interface_of_the_same_guest_does_not_move_it(
     _, nodes = _place(
         [*_evidence(), _client("hub:bswitch", "guest", "Port 4", lan), _client("hub:bswitch", "guest", "Port 4", iot)], [*_hubs(), guest])
     assert nodes["guest"].link == "core"
+
+
+def _heard(switch, device, port, mac):
+    return _row("mac_reachability", switch, device, port, classification="inferred", context={"mac": mac})
+
+
+def test_a_device_heard_only_on_the_uplink_is_not_behind_that_switch():
+    mac = "00:00:5e:00:53:0a"
+
+    def place(*rows, **over):
+        device = _node("host", "flex", "device", over.pop("placement", "fortinet"))
+        device.mac = mac.upper()
+        return _place([*_evidence(), *rows], [*_hubs(), device])[1]["host"].link
+    # Port 1 of flex is cabled to core. Port 3 leads down to the access point.
+    assert place(_heard("hub:flex", "host", "Port 1", mac)) == "core"
+    assert place(_heard("hub:flex", "host", "Port 1", mac), _heard("hub:flex", "host", "Port 9", mac)) == "flex"
+    assert place(_heard("hub:flex", "host", "Port 9", mac)) == "flex"
+    assert place(_heard("hub:flex", "host", "Port 1", mac), placement="manual") == "flex"
+    # Another interface of the same device says nothing about this one.
+    assert place(_heard("hub:flex", "host", "Port 1", "00:00:5e:00:53:0b")) == "flex"
