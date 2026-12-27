@@ -445,6 +445,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
             {"name": "branch-ipsec", "interface": "uplink", "type": "static", "remote-gw": "203.0.113.7",
              "psksecret": "omit-me"},
         ],
+        ("fortigate_ipsec_status", "lab"): [{"name": "branch-ipsec", "proxyid": [{"status": "up"}, {"status": "up"}]}],
     }
 
     async def get(_self, path):
@@ -468,6 +469,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert active["context"]["default_route"] and active["context"]["configured"] is False
         assert active["remote_device"] == "192.0.2.254" and active["context"]["vrf"] == 2
         assert active["local_port"] is None and active["context"]["vdom"] == "lab"
+        assert next(r for r in rows if r["relationship_type"] == "vpn_tunnel")["context"]["operational_state"] == "up"
         wan = next(r for r in rows if r["relationship_type"] == "wan_next_hop")
         assert wan["classification"] == "inferred" and wan["remote_device"] == "192.0.2.254"
         svi = next(r for r in rows if r["source"] == "fortigate_interface_config:lab" and r["local_interface"] == "tenant")
@@ -482,7 +484,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         assert membership["port4"]["context"]["collection_vdom"] == "root"
         assert membership["port4"]["context"]["vdom"] is None
         vpn = next(row for row in rows if row["relationship_type"] == "vpn_tunnel")
-        assert vpn["context"]["vdom"] == "lab" and vpn["context"]["operational_state"] == "unknown"
+        assert vpn["context"]["vdom"] == "lab" and vpn["context"]["operational_state"] == "up"
         assert vpn["context"]["configured"] is True and vpn["remote_device"] == "203.0.113.7"
         assert "omit-me" not in str(vpn)
         core = _node_states(hass)["FortiSwitch 124EF-0001"].attributes
@@ -575,7 +577,8 @@ def test_policy_metadata_retains_direction_and_filters_scope_without_policy_eval
          "srcaddr": [{"name": "excluded"}]},
     ]}, "lab")
     assert result == [{"vdom": "lab", "policy_id": 7, "name": "Example policy", "source_interfaces": ["tenant"],
-                       "destination_interfaces": ["wan1", "vpn"], "policy_action": "accept", "policy_status": "enable"}]
+                       "destination_interfaces": ["wan1", "vpn"], "policy_action": "accept", "policy_status": "enable",
+                       "policy_order": 0, "policy_limits": None, "policy_services": []}]
     assert parse_fortigate_logical("fortigate_policies", {"vdom": "other", "results": []}, "lab") is None
 
 
@@ -668,3 +671,50 @@ async def test_the_firewalls_own_lan_interface_is_not_a_separate_device(hass: Ho
         coord.opts["devices"][mac] = {"name": "Kept on purpose"}
         coord.async_rebuild()
         assert mac in coord.data.nodes
+
+
+@pytest.mark.parametrize(("change", "limits"), [
+    ({}, []),
+    ({"srcaddr": [{"name": "Cameras"}]}, ["source"]),
+    ({"dstaddr-negate": "enable"}, ["destination"]),
+    ({"internet-service": "enable", "dstaddr": [], "service": []}, ["destination", "service"]),
+    ({"service": [{"name": "HTTPS"}, {"name": "DNS"}]}, ["service"]),
+    ({"schedule": "weekdays", "groups": [{"name": "staff"}]}, ["schedule", "users"]),
+    ({"service": None}, None),
+])
+def test_a_firewall_rule_says_what_it_is_limited_to(change, limits):
+    everything = {"srcaddr": [{"name": "all"}], "dstaddr": [{"name": "all"}], "service": [{"name": "ALL"}], "schedule": "always", "groups": [], "users": []}
+    [row] = parse_fortigate_logical("fortigate_policies", {"results": [
+        {"policyid": 1, "srcintf": [{"name": "a"}], "dstintf": [{"name": "b"}], "action": "accept", **everything, **change}]}, None)
+    assert row["policy_limits"] == limits
+    assert "Cameras" not in str(row) and "staff" not in str(row)
+
+
+def test_tunnel_status_counts_the_selectors_that_are_up():
+    rows = parse_fortigate_logical("fortigate_ipsec_status", {"results": [
+        {"name": "branch", "rgwy": "203.0.113.7", "proxyid": [{"p2name": "a", "status": "up"}, {"p2name": "b", "status": "down"}]},
+        {"name": "idle", "proxyid": []}]}, None)
+    assert [(row["name"], row["selectors_up"], row["selectors"]) for row in rows] == [("branch", 1, 2), ("idle", 0, 0)]
+    assert "203.0.113.7" not in str(rows)
+    assert parse_fortigate_logical("fortigate_ipsec_status", {"results": [{"name": "broken"}]}, None) is None
+
+
+async def test_a_ping_reply_from_the_new_owner_of_an_address_does_not_keep_the_old_device_online(hass: HomeAssistant, fake_net) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _lab(fake_net)
+    entry = _entry("auto", fortigate_host="192.0.2.1", fortigate_token=TOKEN)
+    with _fortigate():
+        await _run(hass, entry)
+        coord = entry.runtime_data
+        old, ip = "00:00:5e:00:53:f1", "192.0.2.77"
+        coord._seen[old] = {"mac": old, "ip": ip, "discovered": True, "first_seen": "2026-01-01T00:00:00+00:00"}
+        now = datetime.now(UTC)
+        coord._fgt_arp, coord._fgt_arp_present = {ip: ("00:00:5e:00:53:f2", "lan")}, (now, set())
+        assert coord._answered_by_another(old, ip)
+        assert not coord._answered_by_another("hub:gateway", ip) and not coord._answered_by_another(old, "192.0.2.78")
+        coord._fgt_arp[ip] = (old.upper(), "lan")
+        assert not coord._answered_by_another(old, ip)
+        coord._fgt_arp[ip] = ("00:00:5e:00:53:f2", "lan")
+        coord._fgt_arp_present = (now - timedelta(hours=3), set())
+        assert not coord._answered_by_another(old, ip), "an old ARP table proves nothing"

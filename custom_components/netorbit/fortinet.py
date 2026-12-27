@@ -36,7 +36,10 @@ LOGICAL_READS = {
     }),
     "fortigate_hardware_switches": ("/api/v2/cmdb/system/virtual-switch", {"format": "name|physical-switch|port"}),
     "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
-    "fortigate_policies": ("/api/v2/cmdb/firewall/policy", {"format": "policyid|name|srcintf|dstintf|action|status"}),
+    "fortigate_policies": ("/api/v2/cmdb/firewall/policy", {
+        "format": "policyid|name|srcintf|dstintf|action|status|srcaddr|dstaddr|service|schedule|groups|users|fsso-groups"
+                  "|internet-service|internet-service-src|srcaddr-negate|dstaddr-negate|service-negate",
+    }),
     "fortigate_static_routes": ("/api/v2/cmdb/router/static", {
         "format": "seq-num|status|dst|dstaddr|gateway|device|distance|priority|blackhole|vrf",
     }),
@@ -45,6 +48,7 @@ LOGICAL_READS = {
     "fortigate_ipsec_config": ("/api/v2/cmdb/vpn.ipsec/phase1-interface", {
         "format": "name|interface|type|ip-version|remote-gw|remote-gw6|remotegw-ddns",
     }),
+    "fortigate_ipsec_status": ("/api/v2/monitor/vpn/ipsec", {}),
     "fortiswitch_port_config": ("/api/v2/cmdb/switch-controller/managed-switch", {"format": "switch-id|ports"}),
 }
 
@@ -238,11 +242,18 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
             if not origins or not destinations:
                 return None
             item = {"policy_id": ident, "name": name, "source_interfaces": origins, "destination_interfaces": destinations,
-                    "policy_action": _text(row.get("action")), "policy_status": _text(row.get("status"))}
+                    "policy_action": _text(row.get("action")), "policy_status": _text(row.get("status")),
+                    "policy_order": len(out), **_policy_scope(row)}
         elif source == "fortigate_zones":
             if not name:
                 return None
             item = {"name": name, "members": _names(row.get("interface"))}
+        elif source == "fortigate_ipsec_status":
+            selectors = row.get("proxyid")
+            if not name or not isinstance(selectors, list):
+                return None
+            states = [_text(s.get("status")) for s in selectors if isinstance(s, dict)]
+            item = {"name": name, "selectors": len(states), "selectors_up": states.count("up")}
         elif source == "fortigate_ipsec_config":
             if not name:
                 return None
@@ -272,6 +283,27 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 return None
         out.append({"vdom": row_vdom, **item})
     return out
+
+
+def _policy_scope(row: dict[str, Any]) -> dict[str, Any]:
+    """What a rule is limited to: nothing, or some of source, destination, service, schedule and users.
+
+    Only the kinds and the service names are kept, not the address objects. None when the FortiGate didn't say.
+    """
+    if any(not isinstance(row.get(key), list) for key in ("srcaddr", "dstaddr", "service")):
+        return {"policy_limits": None, "policy_services": []}
+    names = {key: [name.casefold() for name in _names(row[key])] for key in ("srcaddr", "dstaddr", "service")}
+    limits = []
+    for limit, key, internet in (("source", "srcaddr", "internet-service-src"), ("destination", "dstaddr", "internet-service")):
+        if names[key] != ["all"] or row.get(f"{key}-negate") == "enable" or row.get(internet) == "enable":
+            limits.append(limit)
+    if names["service"] != ["all"] or row.get("service-negate") == "enable":
+        limits.append("service")
+    if (_text(row.get("schedule")) or "always").casefold() != "always":
+        limits.append("schedule")
+    if any(row.get(key) for key in ("groups", "users", "fsso-groups")):
+        limits.append("users")
+    return {"policy_limits": limits, "policy_services": _names(row["service"])[:8] if "service" in limits else []}
 
 
 def _text(value: Any) -> str | None:

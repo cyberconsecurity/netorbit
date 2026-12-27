@@ -1917,7 +1917,9 @@ function noLogicalGraph(entities, filters, names, expanded) {
         row.local_interface || c.name || "Site-to-site VPN", "VPN configuration", intersite ? null : group(scopeNode, "VPN tunnels"));
       const peer = row.remote_device ? index.label(row.remote_device) : c.peer_gateway || c.peer_hostname || c.remote_reference;
       tunnel.records.push(noAtlasEvidenceKey(row));
-      const operational = c.operational_observed_at
+      const live = logical.find((item) => item.relationship_type === "vpn_tunnel" && String(item.source || "").startsWith("fortigate_") && item.freshness === "current"
+        && index.canon(item.local_device) === device && item.local_interface === row.local_interface && (item.context.operational_state || "unknown") !== "unknown");
+      const operational = live ? `Tunnel ${live.context.operational_state} · ${noAge(live.observed_at)}` : c.operational_observed_at
         ? `Operator observed ${noWords(c.operational_state)} · ${new Date(c.operational_observed_at).toLocaleString()}`
         : `Operational state ${noWords(c.operational_state || "unknown")}`;
       for (const line of [peer && `Peer ${peer}`, c.configured && "Configured", operational].filter(Boolean)) {
@@ -3253,6 +3255,126 @@ function noIdentityPanel(index) {
       noEsc(noAtlasSource(row.source)), noEsc(noAge(row.observed_at))]), "Conflicting evidence"));
   }
   return html;
+}
+
+/** An IPv4 subnet or interface address as {base, bits, text}, or null. */
+function noCidr(value) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(String(value == null ? "" : value).trim());
+  if (!m || m.slice(1, 5).some((part) => Number(part) > 255) || m[5] != null && Number(m[5]) > 32) return null;
+  const bits = m[5] == null ? 32 : Number(m[5]), size = 2 ** (32 - bits);
+  const base = Math.floor(m.slice(1, 5).reduce((sum, part) => sum * 256 + Number(part), 0) / size) * size;
+  return { base, bits, size, text: `${[24, 16, 8, 0].map((shift) => Math.floor(base / 2 ** shift) % 256).join(".")}/${bits}` };
+}
+
+/** The firewall's networks, the devices in each, and what its rules let one network start towards another. */
+function noNetworks(index) {
+  const logical = index.rows.filter((row) => (row.context || {}).layer === "logical" && row.freshness !== "expired");
+  const of = (type, source) => logical.filter((row) => row.relationship_type === type && String(row.source || "").startsWith(source));
+  const configured = of("interface_configuration", "fortigate_");
+  const firewalls = [...new Set(configured.map((row) => JSON.stringify([index.canon(row.local_device), row.context.vdom || ""])))].sort();
+  return firewalls.map((id) => {
+    const [device, vdom] = JSON.parse(id), mine = (row) => index.canon(row.local_device) === device && (row.context.vdom || "") === vdom;
+    const interfaces = configured.filter(mine), networks = [], zones = new Map();
+    for (const row of of("zone_membership", "fortigate_").filter(mine)) zones.set(row.local_interface, row.context.zone);
+    const rules = [...new Map(of("policy_relationship", "fortigate_").filter(mine).map((row) => [row.context.policy_id, row.context])).values()]
+      .filter((c) => c.policy_status !== "disable")
+      .sort((a, b) => (a.policy_order == null ? a.policy_id : a.policy_order) - (b.policy_order == null ? b.policy_id : b.policy_order));
+    const routes = of("route", "fortigate_").filter((row) => mine(row) && !row.context.configured);
+    const tunnels = logical.filter((row) => row.relationship_type === "vpn_tunnel" && index.canon(row.local_device) === device);
+    const used = (name) => rules.some((c) => [...(c.source_interfaces || []), ...(c.destination_interfaces || [])].some((item) => item === name || item === zones.get(name)));
+    const wan = new Set(routes.filter((row) => row.context.default_route && row.local_interface).map((row) => row.local_interface));
+    for (const row of interfaces) {
+      const c = row.context, name = row.local_interface;
+      if (c.admin_status === "down") continue;
+      const tunnel = tunnels.filter((item) => item.local_interface === name || item.context.bound_interface === name && item.source === "manual_site");
+      const base = { name: c.description || name, iface: name, vlan: c.vlan_id, zone: zones.get(name), devices: [] };
+      if (c.role === "wan" || wan.has(name) && !tunnel.length) {
+        if (wan.has(name) || used(name)) networks.push({ ...base, name: "Internet", kind: "internet", via: c.description || name, subnets: [] });
+        continue;
+      }
+      if (tunnel.length || /^tunnel$/i.test(c.interface_type || "")) {
+        const subnets = [...new Set(routes.filter((item) => item.local_interface === name && !item.context.default_route).map((item) => (noCidr(item.context.subnet) || {}).text))].filter(Boolean);
+        if (!subnets.length && !used(name)) continue;
+        const peer = tunnel.find((item) => item.remote_device && index.role(item.remote_device)), live = tunnel.find((item) => String(item.source).startsWith("fortigate_"));
+        const site = peer && index.site(index.canon(peer.remote_device));
+        networks.push({ ...base, name: site ? `Remote site ${site}` : base.name, kind: "tunnel", subnets: subnets.map(noCidr), tunnel: live ? live.context.operational_state : "unknown" });
+        continue;
+      }
+      const subnets = [...new Map([c.subnet || c.address, ...(c.addresses || [])].map(noCidr).filter((net) => net && net.bits < 32 && net.base).map((net) => [net.text, net])).values()];
+      if (subnets.length) networks.push({ ...base, kind: c.fortilink ? "fortilink" : "network", subnets });
+    }
+    const every = [...index.states.values()].filter((state) => ["hub", "device"].includes(state.attributes.kind));
+    const placed = new Set();
+    for (const state of every) {
+      const key = index.canon(state.attributes.node_key), ip = noCidr(state.attributes.ip);
+      if (!ip || placed.has(key)) continue;
+      let best = null;
+      for (const network of networks) for (const net of network.subnets) {
+        if (ip.base >= net.base && ip.base < net.base + net.size && (!best || net.bits > best.bits)) best = { network, bits: net.bits };
+      }
+      if (!best) continue;
+      placed.add(key);
+      best.network.devices.push({ key, label: index.label(key), ip: state.attributes.ip, online: state.state === "online" });
+    }
+    for (const network of networks) network.devices.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.ip, b.ip));
+    const rank = { network: 0, fortilink: 1, tunnel: 2, internet: 3 };
+    networks.sort((a, b) => rank[a.kind] - rank[b.kind] || noNatural(a.name, b.name) || noNatural(a.iface, b.iface));
+    const names = networks.map((network) => network.name);
+    for (const network of networks) if (names.filter((name) => name === network.name).length > 1) network.name += ` (${network.iface})`;
+    const covers = (list, network) => (list || []).some((name) => name === "any" || name === network.iface || network.zone && name === network.zone);
+    const access = (from, to) => {
+      const matched = [];
+      let state = "blocked";
+      // The firewall uses the first rule that matches, so nothing below an unlimited rule applies.
+      for (const c of rules) {
+        if (!covers(c.source_interfaces, from) || !covers(c.destination_interfaces, to)) continue;
+        const limits = c.policy_limits, accept = c.policy_action === "accept" || c.policy_action === "ipsec";
+        matched.push(c);
+        if (accept && limits && !limits.length) state = matched.length > 1 && matched.some((item) => item.policy_action === "deny") ? "exceptions" : "open";
+        else if (accept && state === "blocked") state = limits ? "limited" : "allowed";
+        if (limits && !limits.length) break;
+      }
+      return { state, rules: matched };
+    };
+    return { device, vdom, networks, access, rules, readable: rules.length > 0 };
+  }).filter((firewall) => firewall.networks.length);
+}
+
+const NO_ACCESS = {
+  open: ["good", "Open", "any address and service"], exceptions: ["good", "Open*", "everything except what a deny rule above it blocks"],
+  limited: ["warn", "Limited", "only some addresses, services, times or users"], allowed: ["off", "Allowed", "the rule's limits weren't read"],
+  blocked: ["off", "Blocked", "no rule allows it"],
+};
+
+function noNetworkPanels(index, filters) {
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean), vlan = (filters.vlan || "").trim(), subnet = (filters.subnet || "").trim();
+  return noNetworks(index).map(({ device, vdom, networks, access, readable }, i, all) => {
+    const shown = networks.filter((network) => (!vlan || String(network.vlan) === vlan) && (!subnet || network.subnets.some((net) => net.text.includes(subnet)))
+      && terms.every((term) => [network.name, network.iface, network.zone, ...network.subnets.map((net) => net.text), ...network.devices.flatMap((d) => [d.label, d.ip])].join(" ").toLowerCase().includes(term)));
+    const where = all.length > 1 ? ` · ${[index.label(device), vdom].filter(Boolean).join(" · ")}` : "", id = JSON.stringify([device, vdom]);
+    const devices = (network) => {
+      const online = network.devices.filter((d) => d.online).length;
+      return network.kind === "internet" ? "—" : !network.devices.length ? noMissing("None on the map")
+        : `<details data-keep="${noEsc(`network:${id}:${network.iface}`)}"${terms.length ? " open" : ""}><summary>${online} online of ${network.devices.length}</summary><ul>${network.devices.map((d) => `<li>${noEsc(`${d.label} · ${d.ip}`)}${d.online ? "" : ` ${noMissing("not online")}`}</li>`).join("")}</ul></details>`;
+    };
+    const kind = (network) => network.kind === "tunnel" ? `VPN tunnel ${network.iface} ${network.tunnel === "up" ? noState("good", "Up") : network.tunnel === "down" ? noState("bad", "Down") : noState("off", noSentence(noWords(network.tunnel)))}`
+      : noEsc([network.kind === "internet" ? `Through ${network.via}` : network.iface, network.vlan != null && `VLAN ${network.vlan}`, network.kind === "fortilink" && "FortiSwitch management"].filter(Boolean).join(" · "));
+    const table = noTable(["Network", "Addresses", "Interface", "Devices"], shown.map((network) => [`<b>${noEsc(network.name)}</b>`,
+      network.subnets.map((net) => noEsc(net.text)).join("<br>") || "—", kind(network), devices(network)]), "Networks");
+    const cells = networks.map((from) => networks.map((to) => from === to ? null : access(from, to)));
+    const rule = (c) => `${noEsc(c.name || `Rule ${c.policy_id}`)} ${noMissing([c.policy_action === "deny" ? "Blocks" : "Allows", c.policy_limits == null ? "limits not read" : c.policy_limits.length ? `limited by ${c.policy_limits.join(", ")}` : "everything",
+      (c.policy_services || []).join(", ")].filter(Boolean).join(" · "))}`;
+    const used = new Set(cells.flat().filter(Boolean).map((cell) => cell.state));
+    const matrix = readable ? noPanel(`Who can start a connection to whom${where}`,
+      `<div class="atlas-access">${noTable(["From ↓ To →", ...networks.map((network) => network.name)], networks.map((from, a) => [`<b>${noEsc(from.name)}</b>`,
+        ...cells[a].map((cell) => cell ? noState(NO_ACCESS[cell.state][0], NO_ACCESS[cell.state][1]) : "—")]), "Access between networks")}</div>
+      <p class="atlas-meta">${Object.entries(NO_ACCESS).filter(([state]) => used.has(state)).map(([, [, word, meaning]]) => noEsc(`${word}: ${meaning}.`)).join(" ")} Replies to an allowed connection always come back.</p>
+      ${networks.map((from, a) => { const to = networks.map((network, b) => [network, cells[a][b]]).filter(([, cell]) => cell && cell.rules.length);
+        return to.length ? `<details data-keep="${noEsc(`access:${id}:${from.iface}`)}"><summary>Rules from ${noEsc(from.name)}</summary><ul>${to.map(([network, cell]) => `<li>To <b>${noEsc(network.name)}</b><ul>${cell.rules.map((c) => `<li>${rule(c)}</li>`).join("")}</ul></li>`).join("")}</ul></details>` : ""; }).join("")}`,
+      "Read from the firewall's rules, in order. Traffic was not tested, and devices on the same network reach each other without the firewall.")
+      : noPanel(`Who can start a connection to whom${where}`, `<p>${noMissing("The firewall's rules weren't read")}</p>`);
+    return noPanel(`Networks${where}`, shown.length ? table : `<p>${noMissing("No network matches your search")}</p>`) + matrix;
+  }).join("");
 }
 
 function noSitePanel(index) {
@@ -6103,7 +6225,7 @@ class NetOrbitCard extends HTMLElement {
     const { rows, failures } = netorbitAtlasRows(states, view, filters, names);
     this._atlasRows = rows;
     const findings = panel.querySelector(".atlas-findings");
-    this._fillAtlas(findings, view === "performance" ? noPerformanceFindings(index, filters, this._atlasPerformanceTopology, this._config.wireless_limits) : "", view);
+    this._fillAtlas(findings, view === "performance" ? noPerformanceFindings(index, filters, this._atlasPerformanceTopology, this._config.wireless_limits) : view === "logical" ? noNetworkPanels(index, filters) : "", view);
     const performancePick = view === "performance" && this._atlasPick && this._atlasPick.node;
     let picked = performancePick ? { ...noGraphNode(index, performancePick), health: noPerformance(index).devices.get(performancePick) } : null;
     if (graphic) {
@@ -7576,5 +7698,5 @@ if (!window.customCards.find((c) => c.type === "netorbit-card")) {
     documentationURL: "https://github.com/cyberconsecurity/netorbit",
   });
 }
-if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields, netorbitAtlasIndex, netorbitAtlasRows, netorbitAtlasPanels, noAtlasCollectionMessage, noAtlasDetail, noAtlasLinks, noGraphInspector, noGraphReach, noHealthInspector, noMeasure, noPerformanceGraph, noTraceResult, netorbitEvidenceGraph, netorbitEvidenceLayout, netorbitEvidenceSvg, netorbitVirtualGraph };
+if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields, netorbitAtlasIndex, netorbitAtlasRows, netorbitAtlasPanels, noAtlasCollectionMessage, noAtlasDetail, noAtlasLinks, noGraphInspector, noGraphReach, noHealthInspector, noMeasure, noPerformanceGraph, noTraceResult, noNetworks, noNetworkPanels, netorbitEvidenceGraph, netorbitEvidenceLayout, netorbitEvidenceSvg, netorbitVirtualGraph };
 console.info("%c NETORBIT %c " + NETORBIT_VERSION, "color:#0b1220;background:#34d399;font-weight:700", "color:#34d399");

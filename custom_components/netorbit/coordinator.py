@@ -554,6 +554,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
         self._note_internet(now, [k for k, _ in alive if k.startswith(f"{INTERNET_KEY}:")])
         alive = [(k, ip) for k, ip in alive if not k.startswith(f"{INTERNET_KEY}:")]
+        alive = [(k, ip) for k, ip in alive if not self._answered_by_another(k, ip)]
         if self.opts.get(CONF_CONTROLLER_PRESENCE, True):
             alive += self._controller_alive({k for k, _ in alive})
         for key, ip in alive:
@@ -1139,6 +1140,15 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._forti_hubs = hubs
         if changed:
             self._commit(opts)
+
+    def _answered_by_another(self, key: str, ip: str | None) -> bool:
+        """Whether the ping reply came from the device that has this device's old address now, going by the FortiGate's ARP."""
+        read_at, _ = self._fgt_arp_present
+        mac, owner = normalize_mac((self._seen.get(key) or {}).get("mac")), self._fgt_arp.get(ip or "")
+        if key.startswith("hub:") or not mac or owner is None or read_at is None:
+            return False
+        limit = max(timedelta(minutes=10), 2 * timedelta(seconds=self.opts[CONF_DISCOVERY_INTERVAL]))
+        return dt_util.utcnow() - read_at <= limit and normalize_mac(owner[0]) not in (None, mac)
 
     def _controller_alive(self, pinged: set[str]) -> list[tuple[str, str | None]]:
         """Devices and hubs that didn't answer the ping but the UniFi controller reports as connected, or that the
@@ -2494,10 +2504,17 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                                 scope, "zone_membership", member, None,
                                 classification="confirmed", local_device=fortigate_key, layer="logical", zone=row["name"], vdom=row["vdom"],
                             )
+                    elif source == "fortigate_ipsec_status":
+                        continue  # Told with the tunnel's configuration.
                     elif source == "fortigate_ipsec_config":
+                        live = self._forti_logical_reads.get(("fortigate_ipsec_status", vdom))
+                        tunnel = next((info for info in live.data or () if info["name"] == row["name"]), None) \
+                            if live and live.status.status == "success" else None
+                        up = tunnel["selectors_up"] if tunnel else 0
                         record(scope, "vpn_tunnel", row["name"], None, row["peer_gateway"],
-                               classification="confirmed", local_device=fortigate_key, layer="logical",
-                               configured=True, operational_state="unknown", **row)
+                               classification="confirmed", local_device=fortigate_key, layer="logical", configured=True,
+                               operational_state="unknown" if tunnel is None else "down" if not up
+                               else "up" if up == tunnel["selectors"] else "partly up", **row)
                     else:
                         configured = source == "fortigate_static_routes"
                         default_route = row["subnet"] in ("0.0.0.0/0", "::/0")

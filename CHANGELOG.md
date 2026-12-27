@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Logical lists the firewall's networks with their addresses, VLAN and the devices on each, and shows which networks its rules let start a connection to which, read from the rules in order.
+- Logical shows a FortiGate tunnel's live state, read from the FortiGate's tunnel status.
+- A device whose old address another device now has, by the FortiGate's latest ARP table, no longer stays online on that device's ping replies.
+
 ## 2026.12.0rc26
 
 - Overview keeps devices placed on the router by a person, a recorded cable or a controller there, instead of under "Location unknown".

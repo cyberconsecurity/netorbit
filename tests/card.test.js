@@ -1901,3 +1901,45 @@ test("Physical puts Wi-Fi clients under their access point, not under the switch
   // A last known association is not where the client is now.
   assert.ok(!at(wifi([joined(phone, "hub:w", t(1), "stale")]), "hub:w").group);
 });
+
+test("Logical shows each network, what is on it, and which networks the firewall's rules let it reach", () => {
+  const fw = "hub:gateway", put = (kind, iface, context, source = "fortigate_interface_config") => atlasRow(kind, fw, iface, null, null, { layer: "logical", vdom: "root", ...context }, { source, classification: "confirmed" });
+  const net = (name, subnet, extra) => put("interface_configuration", name, { subnet, admin_status: "up", interface_type: "vlan", ...extra });
+  const rule = (id, order, from, to, action, limits, services = []) => put("policy_relationship", null, { policy_id: id, policy_order: order, name: `Rule <${id}>`, source_interfaces: from, destination_interfaces: to,
+    policy_action: action, policy_status: "enable", policy_limits: limits, policy_services: services }, "fortigate_policies");
+  const states = (rules) => [
+    atlasState(fw, "Firewall", { topology_role: "gateway", ip: "192.0.2.1", relationship_evidence: [
+      net("lan", "192.0.2.0/24", { description: "Office" }), net("iot", "198.51.100.0/25", { vlan_id: 20, description: "Things" }), net("guest", "198.51.100.128/25"),
+      net("wan1", "203.0.113.0/30", { role: "wan" }), net("unused", "0.0.0.0/0"), net("off", "203.0.113.64/28", { admin_status: "down" }),
+      net("branch", null, { interface_type: "tunnel" }),
+      put("route", "wan1", { subnet: "0.0.0.0/0", default_route: true, configured: false }, "fortigate_ipv4_routes"),
+      put("route", "branch", { subnet: "203.0.113.128/25", configured: false }, "fortigate_ipv4_routes"),
+      put("vpn_tunnel", "branch", { operational_state: "up", bound_interface: "wan1" }, "fortigate_ipsec_config"), ...rules] }),
+    atlasState("00:00:5e:00:53:c1", "Desk PC", { kind: "device", ip: "192.0.2.10" }), atlasState("00:00:5e:00:53:c2", "Camera", { kind: "device", ip: "198.51.100.5" }),
+    atlasState("00:00:5e:00:53:c3", "Visitor", { kind: "device", ip: "198.51.100.200" }), atlasState("00:00:5e:00:53:c4", "Branch PC", { kind: "device", ip: "203.0.113.200" }),
+    atlasState("00:00:5e:00:53:c5", "Elsewhere", { kind: "device", ip: "203.0.113.40" }),
+  ];
+  const read = (rules) => NO.noNetworks(NO.netorbitAtlasIndex(states(rules)))[0];
+  const all = read([
+    rule(9, 0, ["lan"], ["iot"], "accept", ["service"], ["HTTPS"]), rule(1, 1, ["lan"], ["any"], "accept", []),
+    rule(2, 2, ["iot"], ["lan"], "deny", []), rule(3, 3, ["any"], ["lan"], "accept", []),
+    rule(4, 4, ["guest"], ["wan1"], "deny", ["destination"]), rule(5, 5, ["guest"], ["wan1"], "accept", []),
+    rule(6, 6, ["iot"], ["wan1"], "accept", ["destination", "service"]), rule(7, 7, ["iot"], ["branch"], "accept", null),
+  ]);
+  assert.deepEqual(all.networks.map((n) => [n.name, n.kind, n.subnets.map((s) => s.text), n.devices.map((d) => d.label)]), [
+    ["guest", "network", ["198.51.100.128/25"], ["Visitor"]], ["Office", "network", ["192.0.2.0/24"], ["Desk PC", "Firewall"]], ["Things", "network", ["198.51.100.0/25"], ["Camera"]],
+    ["branch", "tunnel", ["203.0.113.128/25"], ["Branch PC"]], ["Internet", "internet", [], []]]);
+  const by = Object.fromEntries(all.networks.map((n) => [n.name, n])), can = (a, b) => all.access(by[a], by[b]).state;
+  assert.equal(can("Office", "Things"), "open", "a limited rule above an open one adds nothing");
+  assert.equal(can("Things", "Office"), "blocked", "the deny comes first, whatever the rule below allows");
+  assert.equal(can("guest", "Office"), "open");
+  assert.equal(can("guest", "Internet"), "exceptions");
+  assert.equal(can("Things", "Internet"), "limited");
+  assert.equal(can("Things", "branch"), "allowed", "limits that weren't read are not called open");
+  assert.equal(can("Internet", "Things"), "blocked", "no rule means no access");
+  assert.equal(by.branch.tunnel, "up");
+  const html = NO.noNetworkPanels(NO.netorbitAtlasIndex(states([rule(1, 0, ["lan"], ["iot"], "accept", [])])), {});
+  assert.ok(html.includes("Rule &lt;1&gt;") && !html.includes("Rule <1>") && html.includes("Traffic was not tested"));
+  assert.match(NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }), /Things[^]*rules weren/);
+  assert.ok(!NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }).includes("Office"));
+});
