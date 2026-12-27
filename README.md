@@ -237,7 +237,7 @@ SNMP is how managed switches share their MAC address tables. NetOrbit only ever 
 | `show_ip` | `false` | Show hub IPs under their names instead of the hub type. Off by default so screenshots are safe to share. |
 | `show_legend` | `true` | Show the legend at the bottom. |
 | `show_internet` | `true` | Show the Internet node above the router (needs the internet check turned on in the integration's settings). |
-| `group_by_type` | `true` | Group unplaced devices by type. Where most of the map is placed, the rest share one **Location unknown** group. |
+| `group_by_type` | `true` | Group unplaced devices by type. Where most of the map is placed, the rest share one **Location unknown** group. A device placed on the router by you, a recorded cable or a controller stays there. |
 | `hide_sleepy_offline` | `false` | Hide sleep-allowed devices while they're offline. |
 | `max_devices` | `80` | Above this many devices, each hub shows its problem devices first and folds the rest into a "+N more" bubble. |
 | `zoom` | `true` | Pinch, double-tap, Ctrl/Cmd+scroll or the + and − buttons zoom the map; drag to look around while zoomed in. `false` for a fixed map. |
@@ -254,7 +254,7 @@ Hover a device for a summary. **Tap a switch** for its ports (*Details* there op
 
 The hub sensor's `relationship_evidence` includes the reporting device and interface, the peer and its interface when available, the observation time, and its classification. `local_port` matches an existing port button when available. LLDP and FortiSwitch link reports supply protocol adjacency. FDB and ARP supply reachability. An SNMP FDB ID and any VLAN indices mapped to it are recorded separately. `topology_collections` reports each source's last attempt and last successful read. A failed read leaves its last observations marked stale in memory. A successful empty read clears them. [Q-BRIDGE-MIB, RFC 4363](https://www.rfc-editor.org/rfc/rfc4363.html)
 
-In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists. Wireless clients an access point reports are grouped under it as "Wi-Fi clients".
+In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists. An access point's own box counts the wireless clients it reports and opens to list them.
 
 A client the UniFi controller lists on a hub of this map, but that Home Assistant's own scan can't reach (for example at another site), is added as a device and named as the controller names it. A client with no IP address, or one Proxmox already lists as a guest's interface, is not added.
 

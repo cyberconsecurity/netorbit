@@ -300,7 +300,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   });
   assert.ok(relationships.endpoints >= 145 && relationships.endpoints <= 160, JSON.stringify(relationships));
   assert.deepStrictEqual({ ...relationships, endpoints: 150, groups: 4 }, { endpoints: 150, expanded: 0, groups: 4, manual: true, bypass: 0, inlinePairs: 2,
-    passedController: true, uplinkAnchors: ["uplink", "Wi-Fi clients"], switchLinkCount: 1, learnedAsCable: false });
+    passedController: true, uplinkAnchors: ["uplink"], switchLinkCount: 1, learnedAsCable: false });
   await query.fill("Example console");
   assert.match(await device("Example console").getAttribute("aria-label"), /attachment unresolved/i);
   assert.strictEqual(await graph.locator(".atlas-wire").count(), 0);

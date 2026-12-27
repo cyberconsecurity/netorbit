@@ -1801,8 +1801,22 @@ function noGroupLeaves(graph) {
   const nodes = new Set(graph.nodes), edges = new Set(graph.edges);
   for (const [branch, { parent, guests, wifi, items }] of branches) {
     items.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.key, b.key));
+    if (wifi) {
+      // The access point's own box counts its clients and opens to list them. A wire for each would bury the cabling.
+      const names = graph.edges.filter((edge) => edge.from === parent && edge.observations.some((row) => row.relationship_type === "wireless_association"))
+        .map((edge) => edge.to.label).sort(noNatural);
+      parent.group = true;
+      parent.lines.push(`${names.length} Wi-Fi ${names.length === 1 ? "client" : "clients"}`);
+      if (graph.expanded.has(parent.key)) parent.lines.push(...names.slice(0, 40).map((name) => `– ${name}`), ...(names.length > 40 ? [`and ${names.length - 40} more`] : []));
+      else closed.add(parent.key);
+      for (const node of items) {
+        for (const edge of connections.get(node) || []) edges.delete(edge);
+        nodes.delete(node);
+      }
+      continue;
+    }
     const key = `${graph.view}:${branch}`;
-    const group = { key, label: guests ? "Virtual machines" : wifi ? "Wi-Fi clients" : parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
+    const group = { key, label: guests ? "Virtual machines" : parent ? "Learned endpoints" : graph.view === "physical" ? "Reachable, attachment unresolved" : "Monitored devices",
       role: "Group", ports: new Map(), group: true, lines: [guests ? `${items.length} running ${items.length === 1 ? "guest" : "guests"} · see Virtual` : `${items.length} ${items.length === 1 ? "device" : "devices"}`], details: items.map((node) => node.label) };
     nodes.add(group);
     const open = graph.expanded.has(key);
@@ -1814,7 +1828,7 @@ function noGroupLeaves(graph) {
     }
     if (parent) {
       const port = noGraphPort(parent, guests ? "Guests" : group.label, { used: true, bus: true });
-      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, guests ? "Host" : wifi ? "Wi-Fi" : "Learned addresses"), kind: guests ? "guest_host" : "endpoint_reachability",
+      edges.add({ from: parent, to: group, p: port, q: noGraphPort(group, guests ? "Host" : "Learned addresses"), kind: guests ? "guest_host" : "endpoint_reachability",
         classification: "inferred", observations: reachability.flatMap((edge) => edge.observations), passed: [] });
     }
   }
@@ -5047,7 +5061,8 @@ class NetOrbitCard extends HTMLElement {
 
     // Group devices by type when nothing knows where they connect.
     const wantGroups = cfg.group_by_type !== false && (!summary || summary.attributes.group_by_type !== false);
-    const loners = devices.filter((d) => d.kind === "device" && d.link === root && d.placement !== "manual");
+    // A device placed on the router by a person, a recorded cable or a switch report is where it belongs.
+    const loners = devices.filter((d) => d.kind === "device" && d.link === root && (!d.placement || d.placement === "none"));
     const placed = devices.filter((d) => d.kind === "device" && d.link !== root).length;
     if (wantGroups && loners.length >= 2 && placed >= 2 * loners.length) {
       // Most of this network is placed, so the rest are exceptions. Their type says nothing about where they are.

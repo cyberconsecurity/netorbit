@@ -796,9 +796,11 @@ test("the few devices without a place share one group when the rest of the map i
     st("hub:gateway", { kind: "hub", link: null }), st("hub:sw", { kind: "hub" }),
     ...Array.from({ length: placed }, (_, i) => st(`d${i}`, { link: "hub:sw", placement: "snmp" })),
     st("laptop", { icon: "mdi:laptop" }), st("bulb", { icon: "mdi:lightbulb" }), st("chosen", { placement: "manual" }),
+    st("cabled", { placement: "cable" }), st("reported", { placement: "fortigate" }), st("lost", { placement: "none" }),
   ];
   const model = cardWith({}, network(6))._model(), link = (key, m = model) => m.devices.find((d) => d.key === key).link;
   assert.deepStrictEqual([link("laptop"), link("bulb"), link("chosen")], ["__grp_unplaced", "__grp_unplaced", "hub:gateway"]);
+  assert.deepStrictEqual([link("cabled"), link("reported"), link("lost")], ["hub:gateway", "hub:gateway", "__grp_unplaced"], "a place on the gateway is a place");
   assert.strictEqual(model.hubs.__grp_unplaced.label, "Location unknown");
   assert.strictEqual(link("laptop", cardWith({ group_by_type: false }, network(6))._model()), "hub:gateway");
   assert.strictEqual(link("laptop", cardWith({}, network(1))._model()), "hub:gateway", "a mostly unplaced network keeps its layout");
@@ -1879,20 +1881,23 @@ test("a switch that names its uplink two ways does not claim what it hears there
 test("Physical puts Wi-Fi clients under their access point, not under the switch that hears them behind it", () => {
   const phone = "00:00:5e:00:53:a0", plug = "00:00:5e:00:53:a1", tv = "00:00:5e:00:53:a2", heard = (mac) => atlasRow("mac_reachability", "hub:m", "0/12", mac, null);
   const joined = (mac, ap, at, freshness = "current") => atlasRow("wireless_association", mac, null, ap, null, { layer: "wireless", ssid: "Fixture" }, { observed_at: at, freshness });
-  const wifi = (rows) => NO.netorbitEvidenceGraph([
+  const wifi = (rows, expanded) => NO.netorbitEvidenceGraph([
     atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:m", "0/1")] }),
     atlasState("hub:m", "Core", { topology_role: "switch", relationship_evidence: [atlasRow("protocol_adjacency", "hub:m", "0/12", "hub:w", "Port 1"),
       heard(phone), heard(plug), atlasRow("mac_reachability", "hub:m", "0/7", tv, null), ...rows] }),
     atlasState("hub:w", "Radio", { topology_role: "access_point" }), atlasState("hub:x", "Other radio", { topology_role: "access_point" }),
     ...[[phone, "Phone"], [plug, "Plug"], [tv, "Wired TV"]].map(([key, label]) => atlasState(key, label, { kind: "device", topology_role: "endpoint", link: "hub:m" })),
-  ], "physical");
+  ], "physical", {}, () => null, new Set(expanded || []));
   const t = (s) => `2026-01-01T00:00:0${s}+00:00`;
   const graph = wifi([joined(phone, "hub:x", t(1)), joined(phone, "hub:w", t(2)), joined(plug, "hub:w", t(1))]);
-  const group = (g, key) => (g.nodes.find((node) => node.key === "physical:" + key) || { details: [] });
-  assert.deepEqual(group(graph, "wifi:hub:w").details, ["Phone", "Plug"]);
-  assert.equal(group(graph, "wifi:hub:w").label, "Wi-Fi clients");
-  assert.deepEqual(group(graph, "group:hub:m").details, ["Wired TV"]);
-  assert.deepEqual(group(graph, "wifi:hub:x").details, []);
+  const at = (g, key) => g.nodes.find((node) => node.key === key), labels = (g) => g.nodes.map((node) => node.label);
+  assert.ok(at(graph, "hub:w").lines.includes("2 Wi-Fi clients") && graph.collapsed.has("hub:w"));
+  assert.ok(!labels(graph).some((label) => ["Phone", "Plug", "Wi-Fi clients"].includes(label)), "closed, the access point's box stands for them");
+  assert.ok(!at(graph, "hub:x").group, "an access point without clients has nothing to open");
+  assert.deepEqual(at(graph, "physical:group:hub:m").details, ["Wired TV"]);
+  const open = wifi([joined(phone, "hub:w", t(2)), joined(plug, "hub:w", t(1))], ["hub:w"]);
+  assert.deepEqual(at(open, "hub:w").lines.slice(-3), ["2 Wi-Fi clients", "– Phone", "– Plug"]);
+  assert.ok(!open.collapsed.has("hub:w") && !labels(open).includes("Phone"), "open, the box lists them");
   // A last known association is not where the client is now.
-  assert.deepEqual(group(wifi([joined(phone, "hub:w", t(1), "stale")]), "wifi:hub:w").details, []);
+  assert.ok(!at(wifi([joined(phone, "hub:w", t(1), "stale")]), "hub:w").group);
 });
