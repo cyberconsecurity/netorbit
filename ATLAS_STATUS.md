@@ -38,7 +38,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Physical view work. The RC24 patch (Physical attachments) is not packaged: its replay moved a large learned-endpoint group to the wrong switch because one switch names its uplink port two ways. The owner checked the Shield-2 cables; a private draft records the proxmox-1 cable for the owner to run. The stale Shield-1 entry is due to leave under the 14-day rule around December 28; the private hide draft is kept, not run, until it has gone.
+- **Next step:** Owner decision on the RC24 patch v2. Its replay passes Overview and fixes the earlier wrong switch group, but in Physical it also removes uplink-only lines for devices outside the owner's expected list, so RC24 is not packaged. The proxmox-1 cable draft is ready for the owner to run. The stale Shield-1 entry is due to leave under the 14-day rule around December 28; the private hide draft is kept, not run, until it has gone.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
