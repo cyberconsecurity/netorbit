@@ -43,7 +43,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** RC26 waits for the owner's patch file, which was not found on the development host. The proxmox-1 and camera cables are recorded and drawn. A proxmox-2 cable draft is ready for the owner to run. The stale Shield-1 entry is due to leave under the 14-day rule around December 28.
+- **Next step:** Owner decision on RC26. Its replay was not clean: besides proxmox-1 and utmagent, a stale device with no known place also leaves "Location unknown", because the group needs at least two members and it is the only one left. Physical passed. RC26 is not committed, packaged or deployed. The proxmox-1, proxmox-2 and camera cables are recorded and drawn. The stale Shield-1 entry was seen again on December 26, so the 14-day rule would remove it around January 9.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
