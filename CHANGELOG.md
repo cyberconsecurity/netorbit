@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc26
+
 - Overview keeps devices placed on the router by a person, a recorded cable or a controller there, instead of under "Location unknown".
 - Physical counts an access point's Wi-Fi clients on its own box, which opens to list them, instead of a separate box with a line to each client.
 
