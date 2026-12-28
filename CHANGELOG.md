@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc29
+
 - Logical no longer draws a diagram under its tables. The networks and access grid replace it, and the evidence list still holds every record.
 - Logical folds the FortiSwitches' own networks into one line while nothing is on them, and lists switched-off VLANs that have no address.
 - A device that didn't answer SNMP is asked again once a day instead of every hour. A scan you start by hand still asks every device.
