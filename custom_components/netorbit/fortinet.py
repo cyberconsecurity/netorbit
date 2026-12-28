@@ -116,10 +116,29 @@ def logical_read_path(source: str, vdom: str | None) -> str:
     return f"{path}?{urlencode({**params, **({'vdom': vdom} if vdom else {})})}"
 
 
-def _names(value: Any) -> list[str]:
+def _names(value: Any, key: str = "name") -> list[str]:
     if not isinstance(value, list):
         return []
-    return list(dict.fromkeys(name for item in value if (name := _text(item.get("name") if isinstance(item, dict) else item))))
+    return list(dict.fromkeys(
+        name for item in value if (name := _text(item.get(key) or item.get("name") if isinstance(item, dict) else item))))
+
+
+def tunnel_state(config: dict[str, Any], live: list[dict[str, Any]], configured: set[str]) -> str:
+    """How much of a configured tunnel is up, from the FortiGate's live tunnels.
+
+    A dial-up tunnel is a template. Each connected peer is a live tunnel of its own, named after it with a number, and the
+    template may be listed too, always down.
+    """
+    name, dialup = config["name"], config.get("gateway_type") == "dynamic"
+    peers = [row for row in live if row["name"] != name and row["name"] not in configured and (
+        row.get("parent") == name or dialup and re.fullmatch(re.escape(name) + r"_\d+", row["name"]))]
+    rows = peers or [row for row in live if row["name"] == name]
+    if dialup and not any(row["selectors_up"] for row in rows):
+        return "not connected"
+    if not rows:
+        return "unknown"
+    up, total = sum(row["selectors_up"] for row in rows), sum(row["selectors"] for row in rows)
+    return "down" if not up else "up" if up == total else "partly up"
 
 
 def _network(value: Any, *, interface: bool = False) -> tuple[str | None, str | None]:
@@ -163,7 +182,8 @@ def _switch_port_config(row: dict[str, Any], vdom: str | None) -> list[dict[str,
             "name": name, "serial": serial, "collection_vdom": vdom, "interface_type": _text(port.get("type")),
             "admin_status": _text(port.get("status")), "configured_speed": _speed_setting(port.get("speed")),
             "native_vlan": _text(port.get("vlan")),
-            "allowed_vlans": _names(port.get("allowed-vlans")), "untagged_vlans": _names(port.get("untagged-vlans")),
+            "allowed_vlans": _names(port.get("allowed-vlans"), "vlan-name"),
+            "untagged_vlans": _names(port.get("untagged-vlans"), "vlan-name"),
             "allowed_vlans_all": port.get("allowed-vlans-all") == "enable",
             "members": _names(port.get("members")), "isl_trunk": _text(port.get("isl-local-trunk-name")),
         })
@@ -253,7 +273,7 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
             if not name or not isinstance(selectors, list):
                 return None
             states = [_text(s.get("status")) for s in selectors if isinstance(s, dict)]
-            item = {"name": name, "selectors": len(states), "selectors_up": states.count("up")}
+            item = {"name": name, "parent": _text(row.get("parent")), "selectors": len(states), "selectors_up": states.count("up")}
         elif source == "fortigate_ipsec_config":
             if not name:
                 return None

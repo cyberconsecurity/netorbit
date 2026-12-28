@@ -26,6 +26,7 @@ from custom_components.netorbit.fortinet import (
     SwitchCounterSample,
     parse_fortigate_arp,
     parse_fortigate_logical,
+    tunnel_state,
     parse_fortigate_ports,
     parse_fortiswitches,
     port_label,
@@ -439,7 +440,7 @@ async def test_logical_reads_are_scoped_and_refresh_independently(hass: HomeAssi
         ],
         ("fortiswitch_port_config", "root"): [
             {"switch-id": CORE, "ports": [{"port-name": "port7", "type": "trunk", "vlan": "native",
-                                          "allowed-vlans": [{"name": "tenant"}]}]},
+                                          "allowed-vlans": [{"vlan-name": "tenant"}]}]},
         ],
         ("fortigate_ipsec_config", "lab"): [
             {"name": "branch-ipsec", "interface": "uplink", "type": "static", "remote-gw": "203.0.113.7",
@@ -718,3 +719,18 @@ async def test_a_ping_reply_from_the_new_owner_of_an_address_does_not_keep_the_o
         coord._fgt_arp[ip] = ("00:00:5e:00:53:f2", "lan")
         coord._fgt_arp_present = (now - timedelta(hours=3), set())
         assert not coord._answered_by_another(old, ip), "an old ARP table proves nothing"
+
+
+@pytest.mark.parametrize(("kind", "live", "state"), [
+    ("dynamic", [("hub", None, 0, 0), ("hub_0", None, 2, 2)], "up"),  # The template is listed beside the connected peer.
+    ("dynamic", [("hub", None, 0, 0), ("peer", "hub", 1, 2)], "partly up"),
+    ("dynamic", [("hub", None, 0, 2)], "not connected"),
+    ("dynamic", [("hub_1", None, 1, 1)], "not connected"),  # Another tunnel is configured under that name.
+    ("dynamic", [], "not connected"),
+    ("static", [("hub", None, 2, 2)], "up"),
+    ("static", [("hub", None, 0, 2)], "down"),
+    ("static", [("hub_0", None, 1, 1)], "unknown"),
+])
+def test_a_dial_up_tunnel_is_up_through_its_connected_peers(kind, live, state):
+    rows = [{"name": name, "parent": parent, "selectors_up": up, "selectors": total} for name, parent, up, total in live]
+    assert tunnel_state({"name": "hub", "gateway_type": kind}, rows, {"hub", "hub_1"}) == state

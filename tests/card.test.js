@@ -1938,8 +1938,10 @@ test("Logical shows each network, what is on it, and which networks the firewall
   assert.equal(can("Things", "branch"), "allowed", "limits that weren't read are not called open");
   assert.equal(can("Internet", "Things"), "blocked", "no rule means no access");
   assert.equal(by.branch.tunnel, "up");
+  assert.deepEqual(all.disabled, ["off · 203.0.113.64/28"]);
   const html = NO.noNetworkPanels(NO.netorbitAtlasIndex(states([rule(1, 0, ["lan"], ["iot"], "accept", [])])), {});
   assert.ok(html.includes("Rule &lt;1&gt;") && !html.includes("Rule <1>") && html.includes("Traffic was not tested"));
+  assert.ok(html.includes("Switched off on the firewall: off"));
   assert.match(NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }), /Things[^]*rules weren/);
   assert.ok(!NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }).includes("Office"));
 });

@@ -3274,7 +3274,7 @@ function noNetworks(index) {
   const firewalls = [...new Set(configured.map((row) => JSON.stringify([index.canon(row.local_device), row.context.vdom || ""])))].sort();
   return firewalls.map((id) => {
     const [device, vdom] = JSON.parse(id), mine = (row) => index.canon(row.local_device) === device && (row.context.vdom || "") === vdom;
-    const interfaces = configured.filter(mine), networks = [], zones = new Map();
+    const interfaces = configured.filter(mine), networks = [], disabled = [], zones = new Map();
     for (const row of of("zone_membership", "fortigate_").filter(mine)) zones.set(row.local_interface, row.context.zone);
     const rules = [...new Map(of("policy_relationship", "fortigate_").filter(mine).map((row) => [row.context.policy_id, row.context])).values()]
       .filter((c) => c.policy_status !== "disable")
@@ -3285,7 +3285,11 @@ function noNetworks(index) {
     const wan = new Set(routes.filter((row) => row.context.default_route && row.local_interface).map((row) => row.local_interface));
     for (const row of interfaces) {
       const c = row.context, name = row.local_interface;
-      if (c.admin_status === "down") continue;
+      if (c.admin_status === "down") {
+        const net = [c.subnet || c.address, ...(c.addresses || [])].map(noCidr).find((item) => item && item.bits < 32 && item.base);
+        if (net && c.role !== "wan") disabled.push([c.description || name, c.vlan_id != null && `VLAN ${c.vlan_id}`, net.text].filter(Boolean).join(" · "));
+        continue;
+      }
       const tunnel = tunnels.filter((item) => item.local_interface === name || item.context.bound_interface === name && item.source === "manual_site");
       const base = { name: c.description || name, iface: name, vlan: c.vlan_id, zone: zones.get(name), devices: [] };
       if (c.role === "wan" || wan.has(name) && !tunnel.length) {
@@ -3336,7 +3340,7 @@ function noNetworks(index) {
       }
       return { state, rules: matched };
     };
-    return { device, vdom, networks, access, rules, readable: rules.length > 0 };
+    return { device, vdom, networks, disabled: disabled.sort(noNatural), access, rules, readable: rules.length > 0 };
   }).filter((firewall) => firewall.networks.length);
 }
 
@@ -3348,7 +3352,7 @@ const NO_ACCESS = {
 
 function noNetworkPanels(index, filters) {
   const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean), vlan = (filters.vlan || "").trim(), subnet = (filters.subnet || "").trim();
-  return noNetworks(index).map(({ device, vdom, networks, access, readable }, i, all) => {
+  return noNetworks(index).map(({ device, vdom, networks, disabled, access, readable }, i, all) => {
     const shown = networks.filter((network) => (!vlan || String(network.vlan) === vlan) && (!subnet || network.subnets.some((net) => net.text.includes(subnet)))
       && terms.every((term) => [network.name, network.iface, network.zone, ...network.subnets.map((net) => net.text), ...network.devices.flatMap((d) => [d.label, d.ip])].join(" ").toLowerCase().includes(term)));
     const where = all.length > 1 ? ` · ${[index.label(device), vdom].filter(Boolean).join(" · ")}` : "", id = JSON.stringify([device, vdom]);
@@ -3373,7 +3377,8 @@ function noNetworkPanels(index, filters) {
         return to.length ? `<details data-keep="${noEsc(`access:${id}:${from.iface}`)}"><summary>Rules from ${noEsc(from.name)}</summary><ul>${to.map(([network, cell]) => `<li>To <b>${noEsc(network.name)}</b><ul>${cell.rules.map((c) => `<li>${rule(c)}</li>`).join("")}</ul></li>`).join("")}</ul></details>` : ""; }).join("")}`,
       "Read from the firewall's rules, in order. Traffic was not tested, and devices on the same network reach each other without the firewall.")
       : noPanel(`Who can start a connection to whom${where}`, `<p>${noMissing("The firewall's rules weren't read")}</p>`);
-    return noPanel(`Networks${where}`, shown.length ? table : `<p>${noMissing("No network matches your search")}</p>`) + matrix;
+    return noPanel(`Networks${where}`, (shown.length ? table : `<p>${noMissing("No network matches your search")}</p>`)
+      + (disabled.length ? `<p class="atlas-meta">Switched off on the firewall: ${disabled.map(noEsc).join("; ")}</p>` : "")) + matrix;
   }).join("");
 }
 

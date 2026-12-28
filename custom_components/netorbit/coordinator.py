@@ -146,6 +146,7 @@ from .fortinet import (
     fortiswitch_mac_rows,
     logical_read_path,
     parse_fortigate_logical,
+    tunnel_state,
     parse_fortigate_ports,
     parse_fortiswitches,
     parse_vdoms,
@@ -2508,13 +2509,11 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                         continue  # Told with the tunnel's configuration.
                     elif source == "fortigate_ipsec_config":
                         live = self._forti_logical_reads.get(("fortigate_ipsec_status", vdom))
-                        tunnel = next((info for info in live.data or () if info["name"] == row["name"]), None) \
-                            if live and live.status.status == "success" else None
-                        up = tunnel["selectors_up"] if tunnel else 0
+                        state = tunnel_state(row, live.data or [], {item["name"] for item in snapshot.data}) \
+                            if live and live.status.status == "success" else "unknown"
                         record(scope, "vpn_tunnel", row["name"], None, row["peer_gateway"],
                                classification="confirmed", local_device=fortigate_key, layer="logical", configured=True,
-                               operational_state="unknown" if tunnel is None else "down" if not up
-                               else "up" if up == tunnel["selectors"] else "partly up", **row)
+                               operational_state=state, **row)
                     else:
                         configured = source == "fortigate_static_routes"
                         default_route = row["subnet"] in ("0.0.0.0/0", "::/0")
