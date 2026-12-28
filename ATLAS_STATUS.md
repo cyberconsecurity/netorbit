@@ -4,9 +4,9 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc30` on Home Assistant 2026.12.3, cut over on December 28 at about 19:07 UTC (stamp `20261228T190641Z`). Release `1eddf73`, content `37a1594`. **Waiting for the owner's view check.** Three discovery cycles passed with no lost entities and no NetOrbit errors.
+- **Production:** NetOrbit `2026.12.0rc30` on Home Assistant 2026.12.3, cut over on December 28 at about 19:07 UTC (stamp `20261228T190641Z`). Release `1eddf73`, content `37a1594`. Operationally accepted by the owner on December 28 after the Virtual and Logical view checks; Virtual is finished and Wireless is next. Three discovery cycles passed with no lost entities and no NetOrbit errors.
 - **Previous:** RC29 ran from December 28 at about 16:57 UTC to the RC30 cutover and was operationally accepted by the owner on December 28; Logical is finished and Virtual is next. RC28 ran from December 28 at about 13:58 UTC to the RC29 cutover and was operationally accepted by the owner on December 28 after the Logical view check. RC27 ran from December 27 at about 21:35 UTC to the RC28 cutover. It was not accepted and is superseded by RC28, because it showed the H2H tunnel as down. RC26 was accepted. RC25 was accepted. RC24 was superseded by RC25 without a separate view check. RC23 was accepted. RC22 was accepted. RC21 was not accepted.
-- **Last accepted release:** `2026.12.0rc29`, release `4619d0b`, restore point verified full backup `2fcb4305`. Before it `2026.12.0rc28`, release `78defb4`, restore point `0a404741`, then `2026.12.0rc26`, release `9258598`, restore point `4ae04106` (archived off HAOS), `2026.12.0rc25`, release `7e71278`, restore point `65fd7e79`, and `2026.12.0rc23`, release `08b5068`, restore point `93559088`.
+- **Last accepted release:** `2026.12.0rc30`, release `1eddf73`, restore point verified full backup `00e3c3ff`. Before it `2026.12.0rc29`, release `4619d0b`, restore point `2fcb4305`, then `2026.12.0rc28`, release `78defb4`, restore point `0a404741`, then `2026.12.0rc26`, release `9258598`, restore point `4ae04106` (archived off HAOS), `2026.12.0rc25`, release `7e71278`, restore point `65fd7e79`, and `2026.12.0rc23`, release `08b5068`, restore point `93559088`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
   - Nine older rollback backups (`b90ee4b8`, `0246deca`, `881d288d`, `e61a4cd5`, `eede9cc5`, `6eb9a45a`, `c348db93`, `c01d15ed`, `98f9af7c`) were moved off the HAOS host on December 27 after their checksums matched. Before any rollback command below that names one of them, copy it back to `/backup/<slug>.tar` and run `ha backups reload`; the private archive manifest in `local/` lists each checksum.
@@ -50,7 +50,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC30. Virtual lists every Proxmox guest with its state, networks, addresses and the switch port it depends on; a host port without a recorded cable shows the nearest switch port that hears it or its guests, marked as likely, and recorded cables are kept. Logical lists devices from the firewall's ARP table for networks Home Assistant doesn't scan, such as the DMZ. Overview and Physical are unchanged; the only From/To change follows the owner's firewall change (Internet to LAN is now blocked).
+- **Next step:** Wireless view. RC30 is accepted. On the network side, the owner approved replacing the broad internal firewall rule with narrow rules and a logged deny; it was applied on December 28 and is being tested (private record in `local/`).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
