@@ -256,6 +256,8 @@ The hub sensor's `relationship_evidence` includes the reporting device and inter
 
 Logical lists each network the FortiGate routes, with its addresses, VLAN and the devices on it, and a grid of which networks its rules let start a connection to which: Open (any address and service), Limited (only some addresses, services, times or users) or Blocked. The grid is read from the rules in order and does not test traffic. A FortiGate tunnel shows its live state, which needs read access to VPN in the API user's profile.
 
+Virtual draws each Proxmox host with its ports, bridges and the switch ports they lead to, and lists every guest below with its state, networks, addresses and the switch port it depends on. A switch port marked "likely" was worked out from the MAC addresses heard there, not recorded as a cable.
+
 In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists. An access point's own box counts the wireless clients it reports and opens to list them.
 
 A client the UniFi controller lists on a hub of this map, but that Home Assistant's own scan can't reach (for example at another site), is added as a device and named as the controller names it. A client with no IP address, or one Proxmox already lists as a guest's interface, is not added.

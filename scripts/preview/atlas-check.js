@@ -123,7 +123,8 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await graph.locator(".atlas-box").count(), boxes);
   await graph.getByRole("button", { name: "Show guests of vmbr0", exact: true }).first().click();
   await graph.getByRole("button", { name: "Hide guests of vmbr0", exact: true }).first().click();
-  assert.match(await graph.innerText(), /\d guests hidden/);
+  assert.match(await graph.innerText(), /\d guests/);
+  assert.match(await panels.innerText(), /node-a[\s\S]*running[\s\S]*Home automation[\s\S]*Rack switch|node-a[\s\S]*Home automation/);
   await graph.getByRole("button", { name: "Show guests of vmbr0", exact: true }).first().click();
   await query.fill("198.51.100.22");
   assert.deepStrictEqual(await graph.locator(".atlas-node-label text:first-of-type").allTextContents().then((t) => t.filter((x) => /Metrics|Directory/.test(x))), ["Metrics"]);

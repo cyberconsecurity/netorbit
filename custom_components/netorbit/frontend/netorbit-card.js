@@ -2064,6 +2064,120 @@ function noVirtualDetails(row) {
 
 const NO_VIRTUAL_ROLES = { bridge: "Bridge", OVSBridge: "Bridge", bond: "Bond", OVSBond: "Bond", eth: "Physical NIC", vlan: "VLAN interface" };
 
+const noMac = (value) => String(value || "").toLowerCase();
+
+/** What each host port connects to: a recorded cable or neighbor, else the switch port that hears it or the guests behind it. */
+function noHostCables(index, ifaces) {
+  const cables = [], capture = new Set(), id = (row, side) => JSON.stringify(index.endpoint(row, side));
+  const load = new Map(), heard = new Map();
+  for (const row of index.rows) {
+    if (row.relationship_type === "capture_path") {
+      capture.add(id(row, "local"));
+      capture.add(id(row, "remote"));
+    }
+    const mac = noMac((row.context || {}).mac);
+    if (["mac_reachability", "controller_client_port"].includes(row.relationship_type) && mac && row.local_interface != null) {
+      noMap(load, id(row, "local"), () => new Set()).add(mac);
+      if (row.freshness === "current") noMap(heard, mac, () => []).push(row);
+    }
+    if (!["physical_cabling", "protocol_adjacency", "monitor_cabling"].includes(row.relationship_type)
+      || row.relationship_type === "protocol_adjacency" && (row.context || {}).layer === "monitoring") continue;
+    for (const [side, other] of [["local", "remote"], ["remote", "local"]]) {
+      const key = id(row, side), [peer, peerPort] = index.endpoint(row, other);
+      if (ifaces.has(key) && peer && NO_VIRTUAL_ROLES[ifaces.get(key).context.interface_type] === "Physical NIC") cables.push({ key, peer, peerPort, row });
+    }
+  }
+  // Every switch on the way hears a MAC. The port that hears the most of these, and the fewest others, is the nearest.
+  const nearest = (reports, host) => {
+    const ports = new Map();
+    for (const { mac, row } of reports) {
+      if (!row.local_device || row.local_interface == null || index.canon(row.local_device) === host) continue;
+      noMap(ports, id(row, "local"), () => ({ row, macs: new Set() })).macs.add(mac);
+    }
+    return [...ports].sort(([a, x], [b, y]) => y.macs.size - x.macs.size || (load.get(a) || y.macs).size - (load.get(b) || x.macs).size || noNatural(a, b)).map(([, item]) => item)[0];
+  };
+  const guests = index.rows.filter((row) => row.relationship_type === "virtual_interface" && row.remote_interface && row.context.mac && row.freshness === "current");
+  for (const [key, row] of ifaces) {
+    if (NO_VIRTUAL_ROLES[row.context.interface_type] !== "Physical NIC" || cables.some((link) => link.key === key)) continue;
+    const [host, name] = JSON.parse(key), mac = noMac(row.context.mac);
+    let best = nearest([...(row.context.physical_reachability || []), ...(heard.get(mac) || [])].map((item) => ({ mac, row: item })), host), via = "";
+    if (!best) {
+      const bridges = [...ifaces].filter(([other, item]) => JSON.parse(other)[0] === host && (item.context.bridge_ports || []).some((port) => index.port(row.local_device, port) === name));
+      const alone = bridges.filter(([, item]) => item.context.bridge_ports.filter((port) => (ifaces.get(JSON.stringify([host, index.port(row.local_device, port)])) || { context: {} }).context.interface_type === "eth").length === 1);
+      if (alone.length === 1) {
+        const macs = guests.filter((item) => id(item, "remote") === alone[0][0]).map((item) => noMac(item.context.mac));
+        best = nearest(macs.flatMap((item) => (heard.get(item) || []).map((report) => ({ mac: item, row: report }))), host);
+        via = "guests";
+      }
+    }
+    if (!best) continue;
+    const [peer, peerPort] = index.endpoint(best.row, "local");
+    cables.push({ key, peer, peerPort, via, row: { ...best.row, relationship_type: "mac_reachability", classification: "inferred",
+      remote_device: row.local_device, remote_interface: row.local_interface, context: { layer: "logical" } } });
+  }
+  return { cables, capture };
+}
+
+/** Addresses by MAC, from the map's devices and the firewall's ARP table. */
+function noAddressesByMac(index) {
+  const found = new Map(), add = (mac, ip) => { if (mac && ip) noMap(found, noMac(mac), () => new Set()).add(ip); };
+  for (const { attributes } of index.states.values()) add(attributes.mac, attributes.ip);
+  for (const row of index.rows) if (row.relationship_type === "ip_reachability" && row.freshness === "current" && row.classification !== "conflicting") add(row.context.mac, row.context.ip);
+  return found;
+}
+
+/** Every guest: where it runs, whether it is up, its networks and addresses, and the switch port each depends on. */
+function noGuestPanels(index, filters) {
+  const of = (kind) => index.rows.filter((row) => row.relationship_type === kind), id = (row, side) => JSON.stringify(index.endpoint(row, side));
+  const ifaces = new Map(of("virtual_host_interface").map((row) => [id(row, "local"), row]));
+  const { cables } = noHostCables(index, ifaces), addresses = noAddressesByMac(index), hosts = new Map(), nics = new Map();
+  const host = (key, c) => noMap(hosts, key, () => ({ key, label: c.host || c.name || index.label(key), status: "", guests: [] }));
+  for (const row of of("virtual_host")) host(index.canon(row.local_device), row.context).status = row.context.status_value || "";
+  for (const row of of("virtual_interface")) noMap(nics, index.canon(row.local_device), () => []).push(row);
+  // The physical ports under a bridge, through any bond or VLAN interface.
+  const below = (key, seen = new Set()) => {
+    const row = ifaces.get(key);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    if (!row) return [key];
+    const c = row.context;
+    if (NO_VIRTUAL_ROLES[c.interface_type] === "Physical NIC") return [key];
+    return [...(c.bridge_ports || []), ...(c.bond_members || []), c.parent_interface].filter(Boolean)
+      .flatMap((name) => below(JSON.stringify([index.canon(row.local_device), index.port(row.local_device, name)]), seen));
+  };
+  const basis = (link) => link.via === "guests" ? "likely, its guests are heard there" : link.row.relationship_type === "mac_reachability" ? "likely, heard there"
+    : link.row.relationship_type === "protocol_adjacency" ? "neighbor report" : "recorded cable";
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean), vlan = (filters.vlan || "").trim(), subnet = (filters.subnet || "").trim();
+  for (const row of of("guest_placement")) {
+    const c = row.context, key = index.canon(row.local_device), lane = host(index.canon(row.remote_device), c);
+    if (c.template) continue;
+    const links = (nics.get(key) || []).slice().sort((a, b) => noNatural(a.local_interface, b.local_interface)).map((nic) => {
+      const n = nic.context, own = (n.addresses || []).map((address) => address.split("/")[0]);
+      const ports = nic.remote_interface ? below(id(nic, "remote")) : [];
+      return { vlan: n.vlan_id, network: [n.bridge || "No bridge", n.vlan_id != null && `VLAN ${n.vlan_id}`].filter(Boolean).join(" · "), off: n.link_down,
+        ips: [...new Set([...own, ...(addresses.get(noMac(n.mac)) || [])])],
+        path: ports.map((port) => { const link = cables.find((item) => item.key === port), name = JSON.parse(port)[1];
+          return link ? { name, to: `${index.label(link.peer)} ${index.port(link.peer, link.peerPort) || ""}`.trim(), basis: basis(link) } : { name }; }) };
+    });
+    const guest = { label: index.label(key), kind: `${c.kind === "lxc" ? "LXC" : "VM"} ${c.vmid == null ? "" : c.vmid}`.trim(), status: c.status, uptime: c.uptime, stale: row.freshness === "stale", links };
+    const text = [guest.label, guest.kind, guest.status, lane.label, ...links.flatMap((link) => [link.network, ...link.ips, ...link.path.flatMap((path) => [path.name, path.to])])].join(" ").toLowerCase();
+    guest.shown = terms.every((term) => text.includes(term)) && (!vlan || links.some((link) => String(link.vlan) === vlan)) && (!subnet || links.some((link) => link.ips.some((ip) => ip.includes(subnet))));
+    lane.guests.push(guest);
+  }
+  const lines = (guest, cell) => guest.links.length ? guest.links.map(cell).map((text) => `<div>${text}</div>`).join("") : noMissing("No network adapter reported");
+  return [...hosts.values()].sort((a, b) => noNatural(a.label, b.label)).map((lane) => {
+    const shown = lane.guests.filter((guest) => guest.shown).sort((a, b) => Number(a.status !== "running") - Number(b.status !== "running") || noNatural(a.label, b.label));
+    if (!shown.length && (terms.length || vlan || subnet)) return "";
+    const running = lane.guests.filter((guest) => guest.status === "running").length;
+    return noPanel([lane.label, lane.status && noSentence(lane.status), `${running} of ${lane.guests.length} running`].filter(Boolean).join(" · "), shown.length ? noTable(["Guest", "State", "Networks and addresses", "Depends on"], shown.map((guest) => [
+      `<b>${noEsc(guest.label)}</b><br>${noMissing(guest.kind)}`,
+      `${noState(guest.status === "running" ? "good" : "off", noSentence(guest.status || "not reported"))}${guest.status === "running" && guest.uptime != null ? `<br>${noMissing(`Up ${noDuration(guest.uptime)}`)}` : ""}${guest.stale ? ` ${noMissing("stale")}` : ""}`,
+      lines(guest, (link) => `${noEsc(link.network)} · ${link.off ? noMissing("disconnected") : link.ips.length ? noEsc(link.ips.join(", ")) : noMissing("no address seen")}`),
+      lines(guest, (link) => link.path.length ? link.path.map((path) => path.to ? `${noEsc(`${path.name} → ${path.to}`)} ${noMissing(path.basis)}` : `${noEsc(path.name)} ${noMissing("switch port not known")}`).join("<br>") : noMissing("Stays inside the host")),
+    ]), `Guests on ${lane.label}`) : `<p>${noMissing("No guests reported")}</p>`);
+  }).join("");
+}
+
 /** A lane per host: physical NIC → bond → bridge → guest NIC. A frame shows where a guest runs; lines show forwarding. */
 function netorbitVirtualGraph(entities, filters = {}, names = () => null, collapsed = new Set()) {
   const index = netorbitAtlasIndex(entities, names), hosts = new Map(), nodes = new Map(), edges = [];
@@ -2108,34 +2222,8 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
   const used = new Set();
   for (const [key, row] of ifaces) for (const name of members(row)) used.add(id(index.canon(row.local_device), name)).add(key);
   for (const row of of("virtual_interface")) if (row.remote_interface) used.add(interfaceId(row, "remote"));
-  const cables = [], capture = new Set();
-  for (const row of index.rows) {
-    if (row.relationship_type === "capture_path") {
-      capture.add(interfaceId(row, "local"));
-      capture.add(interfaceId(row, "remote"));
-    }
-    if (!["physical_cabling", "protocol_adjacency", "monitor_cabling"].includes(row.relationship_type)
-      || row.relationship_type === "protocol_adjacency" && (row.context || {}).layer === "monitoring") continue;
-    const local = index.endpoint(row, "local"), remote = index.endpoint(row, "remote");
-    for (const [[here, iface], [peer, peerPort]] of [[local, remote], [remote, local]]) {
-      const key = id(here, iface);
-      if (ifaces.has(key) && peer && NO_VIRTUAL_ROLES[ifaces.get(key).context.interface_type] === "Physical NIC") {
-        used.add(key);
-        cables.push({ key, peer: index.canon(peer), peerPort, row });
-      }
-    }
-  }
-  for (const [key, row] of ifaces) {
-    if (NO_VIRTUAL_ROLES[row.context.interface_type] !== "Physical NIC" || cables.some((link) => link.key === key)) continue;
-    for (const evidence of (row.context.physical_reachability || []).slice(0, 8)) {
-      if (!evidence.local_device || index.canon(evidence.local_device) === index.canon(row.local_device)) continue;
-      used.add(key);
-      cables.push({ key, peer: index.canon(evidence.local_device), peerPort: evidence.local_interface, row: {
-        ...evidence, relationship_type: "mac_reachability", remote_device: row.local_device, remote_interface: row.local_interface,
-        context: { layer: "logical" },
-      } });
-    }
-  }
+  const { cables, capture } = noHostCables(index, ifaces);
+  for (const link of cables) used.add(link.key);
   const column = (row, seen = new Set()) => {
     const type = NO_VIRTUAL_ROLES[row.context.interface_type];
     if (type === "Physical NIC") return 1;
@@ -2212,7 +2300,8 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
   if (!matching) {
     const guestCounts = new Map();
     for (const edge of edges) if (edge.kind === "guest_network") noMap(guestCounts, edge.from.key, () => new Set()).add(edge.to.key);
-    for (const [key, guests] of guestCounts) if (guests.size > 4 && !closed.has(`!${key}`)) closed.add(key);
+    // The table lists every guest, so the picture shows them only for a bridge someone opens.
+    for (const key of guestCounts.keys()) if (!closed.has(`!${key}`)) closed.add(key);
   }
   // A closed bridge hides guests that use no other open bridge.
   if (!matching) for (const node of [...nodes.values()].filter((n) => n.guest)) {
@@ -2221,8 +2310,8 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
     for (const bridge of hidden) bridge.hidden = (bridge.hidden || 0) + 1;
     if (own.length && own.every((edge) => hidden.has(edge.from))) nodes.delete(node.key);
   }
-  for (const node of nodes.values()) if (node.hidden) node.lines.push(`${node.hidden} guest${node.hidden === 1 ? "" : "s"} hidden`);
-  for (const { key, peer, peerPort, row } of cables) {
+  for (const node of nodes.values()) if (node.hidden) node.lines.push(`${node.hidden} guest${node.hidden === 1 ? "" : "s"}`);
+  for (const { key, peer, peerPort, row, via } of cables) {
     const nic = nodes.get(key);
     if (!nic) continue;
     if (row.relationship_type === "protocol_adjacency" && cables.some((link) => link.key === key && link.row.relationship_type === "monitor_cabling")) continue;
@@ -2232,7 +2321,7 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
     external.jump = pair ? { view: "monitoring", query: "" } : { view: "physical", query: index.label(peer) };
     nic.jump = { view: "physical", query: index.label(JSON.parse(key)[0]) };
     const learned = row.relationship_type === "mac_reachability";
-    const connection = learned ? "Learned reachability" : row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable";
+    const connection = learned ? via === "guests" ? "Its guests are heard there" : "Learned reachability" : row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable";
     nic.details.push(`${connection} to ${index.label(peer)} ${index.port(peer, peerPort) || "(port not reported)"}`);
     hit(nic, row);
     const p = noGraphPort(external, index.port(peer, peerPort), { side: "right" });
@@ -3096,6 +3185,16 @@ function noNetworks(index) {
       placed.add(key);
       best.network.devices.push({ key, label: index.label(key), ip: state.attributes.ip, online: state.state === "online" });
     }
+    // A network the scan doesn't cover still has the addresses in the firewall's ARP table.
+    const guests = new Map(index.rows.filter((row) => row.relationship_type === "virtual_interface" && row.context.mac).map((row) => [noMac(row.context.mac), row.local_device]));
+    const unscanned = networks.filter((network) => network.kind === "network" && !network.devices.length);
+    for (const row of index.rows) {
+      if (row.relationship_type !== "ip_reachability" || row.source !== "fortigate_arp" || row.freshness !== "current" || row.classification === "conflicting" || index.canon(row.local_device) !== device) continue;
+      const c = row.context, ip = noCidr(c.ip), network = ip && unscanned.find((item) => item.subnets.some((net) => ip.base >= net.base && ip.base < net.base + net.size));
+      if (!network || network.devices.some((item) => item.ip === c.ip)) continue;
+      const key = index.canon(guests.get(noMac(c.mac)) || row.remote_device || c.mac);
+      network.devices.push({ key, label: index.label(key), ip: c.ip, online: true });
+    }
     for (const network of networks) network.devices.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.ip, b.ip));
     const rank = { network: 0, fortilink: 1, tunnel: 2, internet: 3 };
     networks.sort((a, b) => rank[a.kind] - rank[b.kind] || noNatural(a.name, b.name) || noNatural(a.iface, b.iface));
@@ -3797,6 +3896,7 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
   const index = netorbitAtlasIndex(entities, names);
   if (view === "overview") return noSitePanel(index);
   if (view === "physical") return noIdentityPanel(index);
+  if (view === "virtual") return noGuestPanels(index, filters);
   if (view === "monitoring") {
     const owner = entities.find((state) => state.attributes.snapshot_retention);
     const snapshot = owner && owner.attributes.snapshot_retention;

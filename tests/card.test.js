@@ -1237,7 +1237,8 @@ test("virtual graph shows configured bridge memberships, guests, and only verifi
     row("mac_reachability", host, "eno2", "example-switch", "eth0", { layer: "physical" }),
   ];
   const entities = [{ entity_id: "sensor.synthetic", attributes: { node_key: "hub:gateway", relationship_evidence: rows } }];
-  const graph = NO.netorbitVirtualGraph(entities);
+  const bridgeKey = JSON.stringify([host, "vmbr0"]);
+  const graph = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([`!${bridgeKey}`]));
   assert.equal(graph.edges.filter((edge) => edge.kind === "bridge_membership").length, 1);
   assert.equal(graph.edges.filter((edge) => edge.kind === "guest_network").length, 2);
   assert.equal(graph.edges.filter((edge) => edge.kind === "physical_cabling").length, 1);
@@ -1251,9 +1252,10 @@ test("virtual graph shows configured bridge memberships, guests, and only verifi
   const closed = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([host]));
   assert.deepEqual([closed.nodes.length, closed.edges.length, closed.lanes.length], [0, 0, 1]);
   const bridge = graph.nodes.find((node) => node.label === "vmbr0");
-  const folded = NO.netorbitVirtualGraph(entities, {}, undefined, new Set([bridge.key]));
+  const folded = NO.netorbitVirtualGraph(entities);
+  assert.equal(bridge.key, bridgeKey);
   assert.equal(folded.edges.filter((edge) => edge.kind === "guest_network").length, 0);
-  assert.ok(folded.nodes.find((node) => node.label === "vmbr0").lines.includes("2 guests hidden"));
+  assert.ok(folded.nodes.find((node) => node.label === "vmbr0").lines.includes("2 guests"));
   const match = NO.netorbitVirtualGraph(entities, { query: "198.51.100.42", vlan: "17" });
   assert.equal(match.edges.filter((edge) => edge.kind === "guest_network").length, 1);
   assert.ok(match.nodes.some((node) => node.label === "eno1"));
@@ -1264,6 +1266,48 @@ const atlasRow = (relationship_type, local_device, local_interface, remote_devic
   relationship_type, local_device, local_interface, remote_device, remote_interface, context, classification: "confirmed", freshness: "current", source: "test", observed_at: null, ...extra,
 });
 const atlasState = (node_key, label, attributes = {}) => ({ entity_id: `sensor.${node_key}`, state: "online", attributes: { node_key, label, kind: "hub", ...attributes } });
+
+test("Virtual lists every guest with its addresses and the switch port it depends on", () => {
+  const host = "proxmox:lab:node:host1", guest = (id) => `proxmox:lab:guest:qemu:${id}`, mac = (n) => `00:00:5e:00:53:${n}`;
+  const row = (kind, a, ai, b, bi, context) => atlasRow(kind, a, ai, b, bi, { layer: "virtual", ...context });
+  const nic = (id, name, bridge, n, extra) => row("virtual_interface", guest(id), name, host, bridge, { bridge, mac: mac(n), ...extra });
+  const eth = (name, n) => row("virtual_host_interface", host, name, null, null, { interface_type: "eth", mac: mac(n) });
+  const bridge = (name, ports) => row("virtual_host_interface", host, name, null, null, { interface_type: "bridge", bridge_ports: ports });
+  const heard = (sw, port, n) => atlasRow("mac_reachability", sw, port, mac(n), null, { mac: mac(n) });
+  const states = [
+    atlasState("hub:gateway", "Firewall", { topology_role: "gateway", ip: "192.0.2.1", relationship_evidence: [
+      row("virtual_host", host, null, null, null, { name: "host1", status_value: "online" }),
+      eth("eno1", "a1"), eth("eno2", "a2"), eth("eno3", "a3"), bridge("lan", ["eno1"]), bridge("dmz", ["eno2"]), bridge("spare", ["eno3"]), bridge("inside", []), bridge("odd", ["usb0"]),
+      row("guest_placement", guest(1), null, host, null, { name: "Web <1>", kind: "qemu", vmid: 1, status: "running", uptime: 90000 }),
+      row("guest_placement", guest(2), null, host, null, { name: "Bait", kind: "qemu", vmid: 2, status: "running" }),
+      row("guest_placement", guest(3), null, host, null, { name: "Archive", kind: "lxc", vmid: 3, status: "stopped" }),
+      nic(1, "net0", "lan", "b1", { vlan_id: 20 }), nic(1, "net1", "inside", "b4"), nic(2, "net0", "dmz", "b2"), nic(2, "net1", "odd", "b5"), nic(3, "net0", "spare", "b3", { addresses: ["192.0.2.33/24"] }),
+      atlasRow("physical_cabling", "hub:core", "Port 1", host, "eno1"),
+      atlasRow("ip_reachability", "hub:gateway", "dmz", mac("b2"), null, { mac: mac("b2"), ip: "198.51.100.10" }, { source: "fortigate_arp", classification: "inferred" }),
+      atlasRow("ip_reachability", "hub:gateway", "lan", mac("c9"), null, { mac: mac("c9"), ip: "192.0.2.99" }, { source: "fortigate_arp", classification: "inferred" }),
+      ...[["lan", "192.0.2.0/24"], ["dmz", "198.51.100.0/24"]].map(([name, subnet]) => atlasRow("interface_configuration", "hub:gateway", name, null, null, { layer: "logical", vdom: "root", subnet, admin_status: "up" }, { source: "fortigate_interface_config" })),
+    ] }),
+    // The guest is heard on its own port and on the uplink of the next switch, which hears more.
+    atlasState("hub:core", "Core", { topology_role: "switch", relationship_evidence: [heard("hub:core", "Port 9", "b2"), heard("hub:core", "Port 9", "b1"), heard("hub:core", "Port 9", "d1")] }),
+    atlasState("hub:edge", "Edge", { topology_role: "switch", relationship_evidence: [heard("hub:edge", "Port 4", "b2")] }),
+    atlasState(mac("b1"), "Web", { kind: "device", mac: mac("b1"), ip: "192.0.2.20" }),
+  ];
+  const html = NO.netorbitAtlasPanels(states, "virtual", {}, () => null), text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.ok(text.includes("host1 · Online · 2 of 3 running"));
+  assert.match(text, /lan · VLAN 20 · 192\.0\.2\.20 .*eno1 → Core Port 1 recorded cable .*Stays inside the host/);
+  assert.match(text, /dmz · 198\.51\.100\.10 .*eno2 → Edge Port 4 likely, its guests are heard there/);
+  assert.match(text, /Archive.*Stopped.*192\.0\.2\.33.*eno3 switch port not known/);
+  assert.ok(text.includes("usb0 switch port not known"), "a port missing from the host's list is not called internal");
+  assert.ok(!html.includes("Web <1>"));
+  const found = NO.netorbitAtlasPanels(states, "virtual", { query: "198.51.100.10" }, () => null);
+  assert.ok(found.includes("Bait") && !found.includes("Archive"));
+  const picture = NO.netorbitVirtualGraph(states);
+  assert.ok(!picture.nodes.some((node) => node.guest), "the table lists the guests");
+  assert.ok(picture.edges.some((edge) => edge.to.label === "eno2" && edge.from.label === "Edge" && edge.classification === "inferred"));
+  const nets = NO.noNetworks(NO.netorbitAtlasIndex(states))[0].networks, on = (name) => nets.find((net) => net.name === name).devices.map((d) => [d.label, d.ip]);
+  assert.deepEqual(on("dmz"), [["Bait", "198.51.100.10"]], "a network the scan doesn't cover is filled from ARP");
+  assert.ok(!on("lan").some(([, ip]) => ip === "192.0.2.99"), "a scanned network is not");
+});
 
 test("Atlas draws a MAC-named access point port once whatever its spelling", () => {
   const entities = [
