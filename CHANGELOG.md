@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Wireless starts with one line per access point: how it connects back, how many devices it has, its weakest signal and how many are weak. A second list names the devices with a weak signal. Weak is below -75 dBm, or `wireless_limits.minimum_signal_dbm`.
+- A mesh link has its own dotted line. It shared a color with wired uplinks the controller reports, so a cabled access point could look like a mesh one.
+- Virtual shortens "Its guests are heard there" to "Likely" in the picture and joins adapters that read the same.
+
 ## 2026.12.0rc30
 
 - Virtual lists every guest under its picture: state, networks, addresses, and the switch port each depends on. The picture shows hosts, ports and bridges, and a bridge opens to show its guests.

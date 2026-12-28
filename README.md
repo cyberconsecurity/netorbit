@@ -256,6 +256,8 @@ The hub sensor's `relationship_evidence` includes the reporting device and inter
 
 Logical lists each network the FortiGate routes, with its addresses, VLAN and the devices on it, and a grid of which networks its rules let start a connection to which: Open (any address and service), Limited (only some addresses, services, times or users) or Blocked. The grid is read from the rules in order and does not test traffic. A FortiGate tunnel shows its live state, which needs read access to VPN in the API user's profile.
 
+Wireless draws how each access point reaches the gateway, by cable or by mesh, and lists each one with its device count and weakest signal. Devices below -75 dBm are named separately. Set `wireless_limits: { minimum_signal_dbm: -70 }` on the card to use your own limit.
+
 Virtual draws each Proxmox host with its ports, bridges and the switch ports they lead to, and lists every guest below with its state, networks, addresses and the switch port it depends on. A switch port marked "likely" was worked out from the MAC addresses heard there, not recorded as a cable.
 
 In Physical, a device is drawn from the switch port a controller names, then from a learned address on a port that leads to no other switch. A switch that only heard a device on its link to another switch or firewall doesn't claim it when a closer report exists. An access point's own box counts the wireless clients it reports and opens to list them.

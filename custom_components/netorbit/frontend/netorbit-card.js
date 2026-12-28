@@ -1665,7 +1665,8 @@ function noWirelessGraph(index, filters, expanded) {
     const peers = [...edges.values()].filter((edge) => wired && edge.from === from && edge.to === to && edge.kind in NO_LINK_RANK &&
       (a == null || edge.p.key == null || a === edge.p.key) && (b == null || edge.q.key == null || b === edge.q.key));
     const edge = peers.length === 1 ? peers[0] : noMap(edges, JSON.stringify([from.key, to.key, kind, a, b]), () => ({
-      from, to, p: noGraphPort(from, a, { used: true }), q: noGraphPort(to, b, { used: true }), kind,
+      from, to, p: kind === "wireless_uplink" ? noGraphPort(from, "Mesh", { used: true, bus: true }) : noGraphPort(from, a, { used: true }),
+      q: kind === "wireless_uplink" ? noGraphPort(to, "Mesh uplink", { used: true, bus: true }) : noGraphPort(to, b, { used: true }), kind,
       directional: false, classification: row.classification, stale: true, observations: [], passed: [],
     }));
     edge.observations.push(row);
@@ -2164,7 +2165,7 @@ function noGuestPanels(index, filters) {
     guest.shown = terms.every((term) => text.includes(term)) && (!vlan || links.some((link) => String(link.vlan) === vlan)) && (!subnet || links.some((link) => link.ips.some((ip) => ip.includes(subnet))));
     lane.guests.push(guest);
   }
-  const lines = (guest, cell) => guest.links.length ? guest.links.map(cell).map((text) => `<div>${text}</div>`).join("") : noMissing("No network adapter reported");
+  const lines = (guest, cell) => guest.links.length ? [...guest.links.map(cell).reduce((seen, text) => seen.set(text, (seen.get(text) || 0) + 1), new Map())].map(([text, count]) => `<div>${text}${count > 1 ? ` × ${count}` : ""}</div>`).join("") : noMissing("No network adapter reported");
   return [...hosts.values()].sort((a, b) => noNatural(a.label, b.label)).map((lane) => {
     const shown = lane.guests.filter((guest) => guest.shown).sort((a, b) => Number(a.status !== "running") - Number(b.status !== "running") || noNatural(a.label, b.label));
     if (!shown.length && (terms.length || vlan || subnet)) return "";
@@ -2321,7 +2322,7 @@ function netorbitVirtualGraph(entities, filters = {}, names = () => null, collap
     external.jump = pair ? { view: "monitoring", query: "" } : { view: "physical", query: index.label(peer) };
     nic.jump = { view: "physical", query: index.label(JSON.parse(key)[0]) };
     const learned = row.relationship_type === "mac_reachability";
-    const connection = learned ? via === "guests" ? "Its guests are heard there" : "Learned reachability" : row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable";
+    const connection = learned ? "Likely" : row.relationship_type === "protocol_adjacency" ? "Adjacency" : "Cable";
     nic.details.push(`${connection} to ${index.label(peer)} ${index.port(peer, peerPort) || "(port not reported)"}`);
     hit(nic, row);
     const p = noGraphPort(external, index.port(peer, peerPort), { side: "right" });
@@ -2363,7 +2364,7 @@ const NO_GRAPH_EDGE = {
   capture_path: ["capture-path", "Configured virtual path →"],
   bridge_membership: ["bridge-edge", "Configured membership"],
   guest_network: ["guest-edge", "Guest NIC on bridge"],
-  wireless_uplink: ["uplink", "Wireless mesh uplink"],
+  wireless_uplink: ["mesh", "Wireless mesh uplink"],
   endpoint_reachability: ["adjacency", "Learned endpoint reachability"],
   guest_host: ["guest-edge", "Runs on this Proxmox host"],
   security_detection: ["security-flow", "Observed communication →"],
@@ -2747,7 +2748,7 @@ function netorbitEvidenceSvg(graph, view) {
       <text class="atlas-node-info" x="${frame.x + 16}" y="${frame.y + 42}">${noEsc(frame.text)}</text>
       ${graph.searching ? "" : noGroupToggle(frame.x + frame.w - 40, frame.y + 10, closed, `${closed ? "Expand" : "Collapse"} ${frame.title}`, lane.key)}</g>`;
   }).join("");
-  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "guest_host", "tap_forwarding"], performance: [], wireless: ["wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
+  const kinds = { physical: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability", "guest_host", "tap_forwarding"], performance: [], wireless: ["physical_cabling", "protocol_adjacency", "controller_uplink", "wireless_uplink", "endpoint_reachability"], virtual: ["physical_cabling", "protocol_adjacency", "endpoint_reachability", "monitor_cabling", "bridge_membership", "guest_network"],
     monitoring: ["physical_cabling", "monitor_copy", "monitor_cabling", "capture_path"],
     security: ["security_detection"] }[view] || [];
   const present = new Set(graph.edges.map((edge) => edge.kind));
@@ -3193,7 +3194,8 @@ function noNetworks(index) {
       const c = row.context, ip = noCidr(c.ip), network = ip && unscanned.find((item) => item.subnets.some((net) => ip.base >= net.base && ip.base < net.base + net.size));
       if (!network || network.devices.some((item) => item.ip === c.ip)) continue;
       const key = index.canon(guests.get(noMac(c.mac)) || row.remote_device || c.mac);
-      network.devices.push({ key, label: index.label(key), ip: c.ip, online: true });
+      const label = index.label(key);
+      network.devices.push({ key, label: label.startsWith("Unknown device") ? `${network.name} device` : label, ip: c.ip, online: true });
     }
     for (const network of networks) network.devices.sort((a, b) => noNatural(a.label, b.label) || noNatural(a.ip, b.ip));
     const rank = { network: 0, fortilink: 1, tunnel: 2, internet: 3 };
@@ -3362,6 +3364,9 @@ function noCapturePanel(index, collections) {
     <ul>${[...notes].slice(0, 30).map((line) => `<li>${noEsc(line)}</li>`).join("")}</ul></details>` : "");
 }
 
+/** Signal at or above -67 dBm carries anything. Below -75, or the owner's own limit, a device drops out or slows down. */
+const noSignal = (dbm, limit) => dbm == null ? noMissing() : noState(dbm < limit ? "bad" : dbm < -67 ? "warn" : "good", `${dbm} dBm`);
+
 function noWirelessPanels(index, filters) {
   const aps = new Map(), query = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
   const ap = (key) => noMap(aps, index.canon(key), () => ({ key: index.canon(key), reports: [], clients: new Map() }));
@@ -3371,6 +3376,7 @@ function noWirelessPanels(index, filters) {
     const clients = ap(row.remote_device).clients, mac = index.canon(row.local_device), prior = clients.get(mac);
     if (!prior || prior.freshness !== "current" && row.freshness === "current") clients.set(mac, row);
   }
+  for (const key of index.states.keys()) if (index.role(key) === "Access point") ap(key);
   // A client belongs to one access point: the newest current association.
   const home = new Map(), competing = new Set(), uplinks = new Map();
   for (const row of index.rows) if (row.relationship_type === "controller_uplink" && row.remote_device
@@ -3388,7 +3394,11 @@ function noWirelessPanels(index, filters) {
   for (const item of aps.values()) for (const mac of [...item.clients.keys()]) {
     if (home.get(mac).item !== item && !competing.has(mac)) item.clients.delete(mac);
   }
-  const groups = new Map();
+  const groups = new Map(), overview = [], weak = [];
+  const set = (index.wirelessLimits || {}).minimum_signal_dbm, limit = Number.isFinite(set) ? set : -75;
+  const links = noWirelessGraph(index, {}, new Set()).edges;
+  const back = (key) => [...new Set(links.filter((edge) => edge.to.key === key).map((edge) => edge.kind === "wireless_uplink" ? `Mesh through ${edge.from.label}`
+    : `Wired to ${edge.from.label}${edge.p.key == null ? "" : ` ${edge.p.label}`}`))].join(", ");
   for (const item of [...aps.values()].sort((a, b) => noNatural(index.label(a.key), index.label(b.key)))) {
     const report = item.reports.find((row) => row.freshness === "current") || item.reports[0], c = report ? report.context : {};
     const name = index.label(item.key);
@@ -3398,6 +3408,13 @@ function noWirelessPanels(index, filters) {
     const clients = [...item.clients.values()].filter((row) => query.every((term) => [name, area, site, index.label(row.local_device), row.context.ssid, row.context.client_mac, row.context.band].join(" ").toLowerCase().includes(term))
       && (!filters.vlan || !filters.vlan.trim() || String(row.context.vlan_id) === filters.vlan.trim()));
     if ((query.length || filters.vlan) && !clients.length && !query.every((term) => [name, area, site].join(" ").toLowerCase().includes(term))) continue;
+    const heard = clients.filter((row) => row.freshness === "current" && row.context.signal_dbm != null), low = heard.filter((row) => row.context.signal_dbm < limit);
+    weak.push(...low.map((row) => ({ row, name })));
+    // An access point no controller describes still has the devices the map places behind it.
+    const behind = report || item.clients.size ? 0 : [...index.states.values()].filter((state) => state.attributes.kind === "device" && state.attributes.link && index.canon(state.attributes.link) === item.key).length;
+    overview.push([`<b>${noEsc(name)}</b>${report && c.connected === false ? ` ${noState("bad", "Disconnected")}` : ""}`, noEsc(back(item.key)) || noMissing("Uplink not known"),
+      !report && !item.clients.size ? noEsc(`${behind} behind it`) : noEsc(item.clients.size), !heard.length ? noMissing() : noSignal(Math.min(...heard.map((row) => row.context.signal_dbm)), limit),
+      !heard.length ? noMissing() : low.length ? noEsc(low.length) : "0"]);
     const vlans = new Map();
     for (const row of item.clients.values()) if (row.context.ssid && row.context.vlan_id != null) noMap(vlans, row.context.ssid, () => new Set()).add(row.context.vlan_id);
     const radios = (c.radios || []).map((r) => [noEsc(r.band), r.channel == null ? noMissing() : noEsc(`${r.channel}${r.width_mhz ? ` (${r.width_mhz} MHz)` : ""}`), r.clients == null ? noMissing() : noEsc(r.clients),
@@ -3407,12 +3424,12 @@ function noWirelessPanels(index, filters) {
     const networks = [...ssids].map(([ssid, s]) => `${ssid} (${[[...s.bands].join(", "), vlans.has(ssid) ? `VLAN ${[...vlans.get(ssid)].join(", ")}` : "VLAN not reported", s.known ? `${s.clients} client${s.clients === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")})`);
     const state = !report ? noState("warn", "No controller report") : c.connected === false ? noState("bad", "Disconnected") : report.freshness === "current" ? noState("good", "Connected") : noState("warn", "Stale");
     const limits = index.wirelessLimits || {};
-    const exception = (value, limit, lower) => Number.isFinite(value) && Number.isFinite(limit) && (lower ? value < limit : value > limit)
+    const exception = (value, most) => Number.isFinite(value) && Number.isFinite(most) && value > most
       ? " " + noState("warn", "Outside configured limit") : "";
     const table = clients.length ? noTable(["Client", "SSID", "VLAN", "Band and channel", "Signal", "Retries", "Rate down / up", "Seen"], clients.sort((a, b) => noNatural(index.label(a.local_device), index.label(b.local_device))).slice(0, 60).map((row) => {
       const d = row.context, val = (v, text) => (v == null || v === "" ? noMissing() : noEsc(text == null ? v : text));
-      return [noEsc(index.label(row.local_device)), val(d.ssid), val(d.vlan_id), val([d.band, d.channel == null ? "" : `ch ${d.channel}`].filter(Boolean).join(", ")), val(d.signal_dbm, `${d.signal_dbm} dBm`) + exception(d.signal_dbm, limits.minimum_signal_dbm, true),
-        val(d.retry_pct, `${d.retry_pct}%`) + exception(d.retry_pct, limits.maximum_retry_pct, false), d.tx_rate_kbps == null && d.rx_rate_kbps == null ? noMissing() : noEsc(`${noBits(d.tx_rate_kbps == null ? null : d.tx_rate_kbps * 1000) || "?"} / ${noBits(d.rx_rate_kbps == null ? null : d.rx_rate_kbps * 1000) || "?"}`),
+      return [noEsc(index.label(row.local_device)), val(d.ssid), val(d.vlan_id), val([d.band, d.channel == null ? "" : `ch ${d.channel}`].filter(Boolean).join(", ")), noSignal(d.signal_dbm, limit),
+        val(d.retry_pct, `${d.retry_pct}%`) + exception(d.retry_pct, limits.maximum_retry_pct), d.tx_rate_kbps == null && d.rx_rate_kbps == null ? noMissing() : noEsc(`${noBits(d.tx_rate_kbps == null ? null : d.tx_rate_kbps * 1000) || "?"} / ${noBits(d.rx_rate_kbps == null ? null : d.rx_rate_kbps * 1000) || "?"}`),
         noEsc(noAge(row.observed_at)) + (d.previous_ap_mac ? `<br><span class="atlas-none">${noEsc(`Previous AP ${index.label(d.previous_ap_mac)}${d.previous_seen_at ? ` · ${noAge(new Date(d.previous_seen_at * 1000).toISOString())}` : ""}`)}</span>` : "") +
         (row.freshness === "stale" ? " " + noState("warn", "Stale") : "") +
         (competing.has(index.canon(row.local_device)) ? " " + noState("warn", "Competing association") : "")];
@@ -3424,7 +3441,14 @@ function noWirelessPanels(index, filters) {
       ${networks.length ? `<p class="atlas-meta">${noEsc(`Networks: ${networks.join("; ")}`)}</p>` : ""}${table}</details>`);
   }
   const cells = [...groups].map(([site, cards]) => site ? noPanel(site, cards.join("")) : cards.join("")).join("");
-  return cells || noPanel("Access points", '<p class="atlas-meta">No access point or client matches. Wireless details come from the Home Assistant UniFi integration.</p>');
+  weak.sort((a, b) => a.row.context.signal_dbm - b.row.context.signal_dbm);
+  const summary = overview.length ? noPanel("Access points", noTable(["Access point", "Connects back", "Devices", "Weakest signal", "Weak devices"], overview, "Access points"), `Weak means below ${limit} dBm.`) : "";
+  const weakest = weak.length ? noPanel("Weak signals", noTable(["Device", "Access point", "Signal", "Band and channel", "Network"], weak.slice(0, 30).map(({ row, name }) => {
+    const d = row.context;
+    return [noEsc(index.label(row.local_device)), noEsc(name), noSignal(d.signal_dbm, limit), noEsc([d.band, d.channel == null ? "" : `ch ${d.channel}`].filter(Boolean).join(", ")) || noMissing(), d.ssid ? noEsc(d.ssid) : noMissing()];
+  }), "Weak signals") + (weak.length > 30 ? `<p class="atlas-meta">${weak.length - 30} more. Search to narrow the list.</p>` : "")) : "";
+  if (cells) return summary + weakest + cells;
+  return noPanel("Access points", '<p class="atlas-meta">No access point or client matches. Wireless details come from the Home Assistant UniFi integration.</p>');
 }
 
 /** Monitored hosts without a device, and monitored interfaces without a port, with a way to map them. */
@@ -5330,11 +5354,12 @@ class NetOrbitCard extends HTMLElement {
   .atlas-key span { display:inline-flex; align-items:center; gap:5px; }
   .atlas-key i { width:18px; border-top:2px solid var(--wire); }
   .atlas-key i.frame { height:10px; border:1px solid #526b88; border-radius:3px; }
-  .atlas-key i:is(.adjacency,.copy,.uplink,.uncertain,.conflict) { border-top-style:dashed; }
+  .atlas-key i:is(.adjacency,.copy,.uplink,.mesh,.uncertain,.conflict) { border-top-style:dashed; }
   .atlas-key i.stale, .atlas-wire.stale { opacity:.52; }
   .atlas-graph .cable { --wire:#5eead4; }
   .atlas-graph .adjacency { --wire:#93c5fd; }
-  .atlas-graph .uplink { --wire:#f0abfc; }
+  .atlas-graph .uplink { --wire:#93c5fd; }
+  .atlas-graph .mesh { --wire:#f0abfc; }
   .atlas-graph .bridge-edge { --wire:#60a5fa; }
   .atlas-graph .guest-edge { --wire:#c4b5fd; }
   .atlas-graph .inline { --wire:#86efac; }
@@ -5375,6 +5400,7 @@ class NetOrbitCard extends HTMLElement {
   .atlas-graph .atlas-wire .wire-head { fill:var(--wire); stroke:none; pointer-events:none; }
   .atlas-wire .wire-hit { stroke:transparent; stroke-width:12; }
   .atlas-wire:is(.adjacency,.copy,.uplink) .wire-line { stroke-dasharray:6 4; }
+  .atlas-wire.mesh .wire-line { stroke-dasharray:2 5; }
   .atlas-wire.load-none .wire-line, .atlas-wire.load-low .wire-line, .atlas-wire.load-mid .wire-line, .atlas-wire.load-high .wire-line { stroke-dasharray:none; }
   .atlas-wire:is(.uncertain,.conflict,.link-down) .wire-line { stroke-dasharray:2 5; }
   .atlas-wire:is(:hover,:focus,[aria-pressed="true"]) .wire-line { stroke-width:3.5; }

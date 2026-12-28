@@ -1267,6 +1267,39 @@ const atlasRow = (relationship_type, local_device, local_interface, remote_devic
 });
 const atlasState = (node_key, label, attributes = {}) => ({ entity_id: `sensor.${node_key}`, state: "online", attributes: { node_key, label, kind: "hub", ...attributes } });
 
+test("Wireless says how each access point connects back and which devices have a weak signal", () => {
+  const phone = "00:00:5e:00:53:e1", lamp = "00:00:5e:00:53:e2", old = "00:00:5e:00:53:e3";
+  const joined = (mac, ap, signal_dbm, freshness = "current") => atlasRow("wireless_association", mac, null, ap, null, { layer: "wireless", ssid: "<Lab>", band: "5 GHz", signal_dbm }, { freshness });
+  const report = (ap) => atlasRow("unifi_device", ap, null, null, null, { device_role: "access_point", connected: true });
+  const states = [
+    atlasState("hub:gateway", "Gateway", { topology_role: "gateway", relationship_evidence: [atlasRow("protocol_adjacency", "hub:gateway", "lan1", "hub:sw", "Port 1"),
+      atlasRow("physical_cabling", "hub:gateway", "lan3", "hub:house", null)] }),
+    atlasState("hub:sw", "Switch", { topology_role: "switch" }), atlasState("hub:house", "House router", { topology_role: "access_point" }),
+    atlasState("hub:wired", "Wired AP", { topology_role: "access_point", relationship_evidence: [report("hub:wired"),
+      atlasRow("controller_uplink", "hub:wired", "Port 1", "hub:sw", "Port 3", { layer: "physical" }), joined(phone, "hub:wired", -60), joined(lamp, "hub:wired", -82), joined(old, "hub:wired", -90, "stale")] }),
+    atlasState("hub:far", "Far AP", { topology_role: "access_point", relationship_evidence: [report("hub:far"), atlasRow("controller_uplink", "hub:far", null, "hub:wired", null, { layer: "wireless" })] }),
+    ...[[phone, "Phone"], [lamp, "Lamp"], [old, "Gone"]].map(([key, label]) => atlasState(key, label, { kind: "device", link: "hub:wired" })),
+    atlasState("00:00:5e:00:53:e4", "Tablet", { kind: "device", link: "hub:house" }),
+  ];
+  const panel = (ui) => NO.netorbitAtlasPanels(states, "wireless", {}, () => null, ui), html = panel({}), table = (name, text = html) => {
+    const part = text.split(`aria-label="${name}"`)[1] || "";
+    return part.split("</table>")[0].split("<tr>").slice(2).map((row) => row.split("</td>").slice(0, -1).map((cell) => cell.replace(/<[^>]+>/g, "").trim()));
+  };
+  assert.deepEqual(table("Access points"), [
+    ["Far AP", "Mesh through Wired AP", "0", "Not reported", "Not reported"],
+    ["House router", "Wired to Gateway lan3", "1 behind it", "Not reported", "Not reported"],
+    ["Wired AP", "Wired to Switch Port 3", "3", "-82 dBm", "1"]]);
+  assert.deepEqual(table("Weak signals").map((row) => row.slice(0, 3)), [["Lamp", "Wired AP", "-82 dBm"]], "a stale reading is not a weak signal now");
+  assert.ok(!html.includes("<Lab>"));
+  assert.equal(table("Weak signals", panel({ wirelessLimits: { minimum_signal_dbm: -55 } })).length, 2, "the owner's limit replaces the default");
+  // A wired uplink the controller reports and a mesh link do not look alike.
+  const graph = NO.netorbitEvidenceGraph(states, "wireless"), svg = NO.netorbitEvidenceSvg(graph, "wireless");
+  const mesh = graph.edges.find((edge) => edge.kind === "wireless_uplink");
+  assert.deepEqual([mesh.p.label, mesh.q.label], ["Mesh", "Mesh uplink"]);
+  assert.match(svg, /atlas-wire[^"]*\bmesh\b/);
+  assert.match(svg, /atlas-wire[^"]*\buplink\b/);
+});
+
 test("Virtual lists every guest with its addresses and the switch port it depends on", () => {
   const host = "proxmox:lab:node:host1", guest = (id) => `proxmox:lab:guest:qemu:${id}`, mac = (n) => `00:00:5e:00:53:${n}`;
   const row = (kind, a, ai, b, bi, context) => atlasRow(kind, a, ai, b, bi, { layer: "virtual", ...context });
@@ -1281,7 +1314,7 @@ test("Virtual lists every guest with its addresses and the switch port it depend
       row("guest_placement", guest(1), null, host, null, { name: "Web <1>", kind: "qemu", vmid: 1, status: "running", uptime: 90000 }),
       row("guest_placement", guest(2), null, host, null, { name: "Bait", kind: "qemu", vmid: 2, status: "running" }),
       row("guest_placement", guest(3), null, host, null, { name: "Archive", kind: "lxc", vmid: 3, status: "stopped" }),
-      nic(1, "net0", "lan", "b1", { vlan_id: 20 }), nic(1, "net1", "inside", "b4"), nic(2, "net0", "dmz", "b2"), nic(2, "net1", "odd", "b5"), nic(3, "net0", "spare", "b3", { addresses: ["192.0.2.33/24"] }),
+      nic(1, "net0", "lan", "b1", { vlan_id: 20 }), nic(1, "net1", "inside", "b4"), nic(2, "net0", "dmz", "b2"), nic(2, "net1", "odd", "b5"), nic(2, "net2", "odd", "b6"), nic(3, "net0", "spare", "b3", { addresses: ["192.0.2.33/24"] }),
       atlasRow("physical_cabling", "hub:core", "Port 1", host, "eno1"),
       atlasRow("ip_reachability", "hub:gateway", "dmz", mac("b2"), null, { mac: mac("b2"), ip: "198.51.100.10" }, { source: "fortigate_arp", classification: "inferred" }),
       atlasRow("ip_reachability", "hub:gateway", "lan", mac("c9"), null, { mac: mac("c9"), ip: "192.0.2.99" }, { source: "fortigate_arp", classification: "inferred" }),
@@ -1297,7 +1330,7 @@ test("Virtual lists every guest with its addresses and the switch port it depend
   assert.match(text, /lan · VLAN 20 · 192\.0\.2\.20 .*eno1 → Core Port 1 recorded cable .*Stays inside the host/);
   assert.match(text, /dmz · 198\.51\.100\.10 .*eno2 → Edge Port 4 likely, its guests are heard there/);
   assert.match(text, /Archive.*Stopped.*192\.0\.2\.33.*eno3 switch port not known/);
-  assert.ok(text.includes("usb0 switch port not known"), "a port missing from the host's list is not called internal");
+  assert.ok(text.includes("odd · no address seen × 2") && text.includes("usb0 switch port not known × 2"), "a port missing from the host's list is not called internal");
   assert.ok(!html.includes("Web <1>"));
   const found = NO.netorbitAtlasPanels(states, "virtual", { query: "198.51.100.10" }, () => null);
   assert.ok(found.includes("Bait") && !found.includes("Archive"));
