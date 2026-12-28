@@ -6,7 +6,7 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "netorbit"
-VERSION: Final = "2026.12.0rc29"
+VERSION: Final = "2026.12.0rc30"
 
 # Config entry data
 CONF_SUBNET: Final = "subnet"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc30
+
 - Virtual lists every guest under its picture: state, networks, addresses, and the switch port each depends on. The picture shows hosts, ports and bridges, and a bridge opens to show its guests.
 - A Proxmox port with no recorded cable shows the nearest switch port that hears it, or that hears the guests behind it, marked as likely.
 - Logical lists the devices in the firewall's ARP table for a network Home Assistant doesn't scan, such as a DMZ.
