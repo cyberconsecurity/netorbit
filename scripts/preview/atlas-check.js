@@ -57,7 +57,6 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
     const font = names.map((text) => parseFloat(getComputedStyle(text).fontSize) * Math.hypot(text.getScreenCTM().a, text.getScreenCTM().b));
     const bounds = svg.getBoundingClientRect();
     if (label.includes("virtual") && bounds.height > 1800) problems.push("virtual host lanes expanded beyond 1800 CSS pixels");
-    if (label === "dense logical selection" && boxes.length > 24) problems.push("a single matching route expanded unrelated routes");
     if (label.includes("physical") && Math.min(...font) < 12) problems.push("infrastructure label is below 12 CSS pixels");
     const scrolled = [false, false];
     if (label.includes("physical") && (bounds.width > scroll.clientWidth + 1 || bounds.height > scroll.clientHeight + 1)) {
@@ -242,10 +241,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
 
   await view("logical");
   assert.strictEqual(await card.locator("svg.map").isVisible(), false);
-  await graph.getByRole("button", { name: "Expand Interfaces", exact: true }).click();
-  await graph.getByRole("button", { name: "Expand Routes", exact: true }).click();
-  await geometry("logical");
-  assert.ok(await graph.locator('[data-kind="logical_route"]').count() >= 1);
+  assert.strictEqual(await graph.isVisible(), false);
   assert.strictEqual(await card.locator(".atlas-results details").count(), 4);
   await shot("logical");
   await view("overview");
@@ -314,37 +310,11 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await graph.locator(".atlas-node-label[aria-label^='Lab endpoint']").count(), 0);
   await shot("physical-dense");
   await view("logical");
-  assert.ok(await graph.locator(".atlas-box").count() < 10);
-  await geometry("dense logical initial");
-  await graph.getByRole("button", { name: "Expand Routes", exact: true }).click();
-  assert.ok(await graph.locator(".atlas-box").count() < 18);
   await query.fill("198.18.4.212/30");
-  await device("198.18.4.212/30").click();
-  await graph.getByRole("button", { name: "Fit selection" }).click();
-  await geometry("dense logical selection");
-  assert.ok(Number(await graph.locator("svg").getAttribute("data-atlas-scale")) >= 0.72);
-  assert.match(await inspect.innerText(), /198.18.4.212\/30[\s\S]*Next hop 198.51.100.1/);
-  await shot("logical-focused");
-  await query.fill("");
-  const logical = await card.evaluate((element) => {
-    const model = element._atlasGraphModel;
-    return model.edges.some((edge) => edge.kind === "logical_dependency" && edge.from.key === "hub:gateway" && edge.to.key === "hub:core");
-  });
-  assert.ok(logical, "FortiLink connects the managed switch");
-  await query.fill("Branch VPN");
-  const tunnel = await card.evaluate((element) => {
-    const { nodes, edges } = element._atlasGraphModel;
-    return { vdom: nodes.some((node) => node.role === "Virtual domain" && node.label === "branch"),
-      tunnel: nodes.some((node) => node.role === "VPN or tunnel interface"),
-      kinds: [...new Set(edges.map((edge) => edge.kind))].sort() };
-  });
-  assert.ok(tunnel.vdom && tunnel.tunnel);
-  for (const kind of ["logical_route", "logical_zone", "logical_segment"]) assert.ok(tunnel.kinds.includes(kind), JSON.stringify(tunnel));
-  measured.push({ logical: tunnel });
-  await query.fill("branch-member");
-  assert.strictEqual(await graph.locator('[data-kind="logical_hardware_switch"]').count(), 1);
-  await query.fill("site-tunnel");
-  assert.match(await device("site-tunnel").getAttribute("aria-label"), /Peer 203.0.113.254.*Operational state unknown/);
+  await card.locator(".atlas-drill > summary").click();
+  const route = card.locator(".atlas-results details", { hasText: "198.18.4.212/30" }).first();
+  await route.locator("summary").click();
+  assert.match(await route.innerText(), /198.18.4.212\/30/);
   await query.fill("");
   for (const name of ["virtual", "wireless", "monitoring"]) {
     await view(name);

@@ -88,6 +88,7 @@ from .const import (
     ROOT_HUB_ID,
     SNMP_DEFAULT_COMMUNITY,
     SNMP_PROBE_INTERVAL_S,
+    SNMP_SILENT_INTERVAL,
     STATUS_ONLINE,
     STATUS_STALE,
     STORAGE_VERSION,
@@ -329,6 +330,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         self._seen_through: dict[tuple[str, str], str] = {}  # (hub, MAC) heard only on the hub's port to its parent: that parent
         self._presence_checked = False  # every source that can show a device present has been read since the start
         self._last_snmp_probe: datetime | None = None
+        self._snmp_silent: dict[str, datetime] = {}
         self._prev_status: dict[str, str] = {}
         self._alive_keys: set[str] = set()  # keys that answered the last ping round
         # Internet check: None until the first answer or INTERNET_DOWN_AFTER misses in a row.
@@ -1289,6 +1291,10 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         fresh = (trusted - self._community_asked) & (live_ips | set(hub_hosts)) if self.opts.get(CONF_SNMP_COMMUNITY) else set()
         if probe_due or fresh:
             targets = sorted(live_ips | set(hub_hosts)) if probe_due else sorted(fresh)
+            if probe_due and not self._force_probe:
+                # A device that didn't answer is asked again once a day. Most never will.
+                self._snmp_silent = {who: at for who, at in self._snmp_silent.items() if now - at < SNMP_SILENT_INTERVAL}
+                targets = [ip for ip in targets if ip in trusted or by_ip.get(ip, ip) not in self._snmp_silent]
             if probe_due:
                 self._force_probe = False
                 self._last_snmp_probe = now
@@ -1306,6 +1312,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                                 rec = self._seen.setdefault(key, {"first_seen": now.isoformat()})
                                 rec["snmp"] = {"descr": res.descr, "name": res.name, "bridge": res.bridge, "object_id": res.object_id, "community": "custom" if (comm != SNMP_DEFAULT_COMMUNITY) else "default"}
                             return
+                    if not (self._seen.get(by_ip.get(ip)) or {}).get("snmp"):
+                        self._snmp_silent[by_ip.get(ip, ip)] = now
                     for key in {by_ip.get(ip), hub_hosts.get(ip)} - {None}:
                         if key.startswith("hub:") and (key[4:], ip) in self._snmp_fdb:
                             continue  # retry the known bridge with its last working community

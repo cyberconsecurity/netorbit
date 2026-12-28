@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "netorbit"
@@ -62,6 +63,7 @@ MAX_FIELDS: Final = 20
 MAX_FIELD_LABEL: Final = 40
 MAX_FIELD_VALUE: Final = 500
 SNMP_PROBE_INTERVAL_S: Final = 3600
+SNMP_SILENT_INTERVAL: Final = timedelta(hours=24)
 
 MIN_PING_INTERVAL: Final = 10
 MAX_HOSTS: Final = 1024

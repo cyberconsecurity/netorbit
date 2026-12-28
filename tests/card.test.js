@@ -1658,26 +1658,6 @@ test("Physical collapses even a single FDB endpoint and leaves its port evidence
   assert.ok(NO.netorbitEvidenceGraph(states, "physical", {}, undefined, new Set([group.key])).nodes.some((node) => node.key === endpoint));
 });
 
-test("Logical topology opens bounded groups and can find a route past the former display limit", () => {
-  const gateway = "hub:gateway";
-  const rows = Array.from({ length: 300 }, (_, i) => atlasRow("route", gateway, "lan1", null, null,
-    { layer: "logical", vdom: "root", subnet: `198.51.${Math.floor(i / 64) + 4}.${i % 64 * 4}/30`, configured: false }, { source: "fortigate_ipv4_routes:root" }));
-  rows.push(atlasRow("interface_configuration", gateway, "lan1", null, null, { layer: "logical", vdom: "root", interface_type: "physical" }, { source: "fortigate_interface_config:root" }));
-  const entities = [atlasState(gateway, "Fixture gateway", { relationship_evidence: rows })];
-  const open = new Set();
-  let graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
-  assert.ok(graph.nodes.length <= 4 && !graph.truncated);
-  open.add(graph.nodes.find((node) => node.label === "root").key);
-  graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
-  open.add(graph.nodes.find((node) => node.label === "Routes").key);
-  graph = NO.netorbitEvidenceGraph(entities, "logical", {}, undefined, open);
-  assert.ok(graph.nodes.length <= 15 && graph.nodes.some((node) => node.role === "Group" && node.group));
-  const query = rows[299].context.subnet;
-  graph = NO.netorbitEvidenceGraph(entities, "logical", { query }, undefined, open);
-  assert.ok(graph.nodes.some((node) => node.label === query));
-  assert.match(NO.netorbitEvidenceSvg(graph, "logical"), /Logical topology/);
-});
-
 test("Overview projects a legacy consumer hub as an endpoint with its existing entity", () => {
   const card = Object.create(globalThis.NetOrbitCard.prototype);
   card._hass = { entities: {} };
@@ -1695,22 +1675,15 @@ test("Overview projects a legacy consumer hub as an endpoint with its existing e
   assert.equal(model.devices[0].icon, "mdi:gamepad-variant");
 });
 
-test("Logical connects the intersite VPN and Monitoring separates SPAN provenance", () => {
+test("Monitoring separates SPAN provenance", () => {
   const a = "hub:gateway", b = "hub:branch", stamp = "2026-12-18T12:00:00+00:00";
   const states = [
-    atlasState(a, "Fixture gateway", { relationship_evidence: [
-      atlasRow("vpn_tunnel", a, "example-vpn", b, null, {
-        layer: "logical", configured: true, operational_state: "down", operational_observed_at: stamp,
-      }, { source: "manual_site" }),
-    ] }),
+    atlasState(a, "Fixture gateway"),
     atlasState(b, "Fixture branch", { topology_role: "remote_gateway", relationship_evidence: [
       atlasRow("span_observation", b, "lan1", b, "monitor0", { layer: "monitoring", direction: "rx" },
         { source: "manual_span", observed_at: stamp }),
     ] }),
   ];
-  const logical = NO.netorbitEvidenceGraph(states, "logical");
-  assert.equal(logical.edges.filter((edge) => edge.kind === "logical_vpn").length, 2);
-  assert.ok(logical.nodes.find((node) => node.label === "example-vpn").lines.some((line) => line.includes("Operator observed down")));
   const monitoring = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
   assert.match(monitoring, /Administrator-confirmed SPAN.*lan1.*monitor0.*FortiGate reads supply no SPAN evidence/s);
   assert.match(monitoring, /Forwarding attachment at lan1 is unverified/);
@@ -1911,6 +1884,7 @@ test("Logical shows each network, what is on it, and which networks the firewall
     atlasState(fw, "Firewall", { topology_role: "gateway", ip: "192.0.2.1", relationship_evidence: [
       net("lan", "192.0.2.0/24", { description: "Office" }), net("iot", "198.51.100.0/25", { vlan_id: 20, description: "Things" }), net("guest", "198.51.100.128/25"),
       net("wan1", "203.0.113.0/30", { role: "wan" }), net("unused", "0.0.0.0/0"), net("off", "203.0.113.64/28", { admin_status: "down" }),
+      net("private", null, { admin_status: "down", vlan_id: 80 }), net("nac", null, { admin_status: "down", vlan_id: 4089 }), net("quarantine", "203.0.113.16/28", { vlan_id: 4093 }),
       net("branch", null, { interface_type: "tunnel" }),
       put("route", "wan1", { subnet: "0.0.0.0/0", default_route: true, configured: false }, "fortigate_ipv4_routes"),
       put("route", "branch", { subnet: "203.0.113.128/25", configured: false }, "fortigate_ipv4_routes"),
@@ -1927,7 +1901,7 @@ test("Logical shows each network, what is on it, and which networks the firewall
     rule(6, 6, ["iot"], ["wan1"], "accept", ["destination", "service"]), rule(7, 7, ["iot"], ["branch"], "accept", null),
   ]);
   assert.deepEqual(all.networks.map((n) => [n.name, n.kind, n.subnets.map((s) => s.text), n.devices.map((d) => d.label)]), [
-    ["guest", "network", ["198.51.100.128/25"], ["Visitor"]], ["Office", "network", ["192.0.2.0/24"], ["Desk PC", "Firewall"]], ["Things", "network", ["198.51.100.0/25"], ["Camera"]],
+    ["guest", "network", ["198.51.100.128/25"], ["Visitor"]], ["Office", "network", ["192.0.2.0/24"], ["Desk PC", "Firewall"]], ["quarantine", "network", ["203.0.113.16/28"], []], ["Things", "network", ["198.51.100.0/25"], ["Camera"]],
     ["branch", "tunnel", ["203.0.113.128/25"], ["Branch PC"]], ["Internet", "internet", [], []]]);
   const by = Object.fromEntries(all.networks.map((n) => [n.name, n])), can = (a, b) => all.access(by[a], by[b]).state;
   assert.equal(can("Office", "Things"), "open", "a limited rule above an open one adds nothing");
@@ -1938,10 +1912,12 @@ test("Logical shows each network, what is on it, and which networks the firewall
   assert.equal(can("Things", "branch"), "allowed", "limits that weren't read are not called open");
   assert.equal(can("Internet", "Things"), "blocked", "no rule means no access");
   assert.equal(by.branch.tunnel, "up");
-  assert.deepEqual(all.disabled, ["off · 203.0.113.64/28"]);
+  assert.deepEqual(all.disabled, ["off · 203.0.113.64/28", "private · VLAN 80 · no address"]);
   const html = NO.noNetworkPanels(NO.netorbitAtlasIndex(states([rule(1, 0, ["lan"], ["iot"], "accept", [])])), {});
   assert.ok(html.includes("Rule &lt;1&gt;") && !html.includes("Rule <1>") && html.includes("Traffic was not tested"));
   assert.ok(html.includes("Switched off on the firewall: off"));
+  assert.ok(html.includes("no devices on the map: quarantine · 203.0.113.16/28.") && !html.includes("<b>quarantine</b>"), "an empty FortiSwitch network takes no row or column");
+  assert.ok(NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { query: "quarantine" }).includes("<b>quarantine</b>"));
   assert.match(NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }), /Things[^]*rules weren/);
   assert.ok(!NO.noNetworkPanels(NO.netorbitAtlasIndex(states([])), { vlan: "20" }).includes("Office"));
 });

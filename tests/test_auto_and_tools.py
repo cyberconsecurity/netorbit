@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import voluptuous as vol
 
@@ -91,6 +93,28 @@ async def test_custom_community(hass: HomeAssistant, fake_net) -> None:
     told = {ip for ip, comm in fake_net.probed if comm == "s3cretRO"}
     assert "192.0.2.2" in told
     assert not told & {"192.0.2.10", "192.0.2.12"}, told
+
+
+async def test_silent_devices_are_asked_for_snmp_once_a_day(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data
+
+    async def asked(hours: float, force: bool = False) -> set[str]:
+        fake_net.probed.clear()
+        coordinator._last_snmp_probe -= timedelta(hours=hours)
+        coordinator._snmp_silent = {who: at - timedelta(hours=hours) for who, at in coordinator._snmp_silent.items()}
+        coordinator.request_sweep(probe=force)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        return {ip for ip, _ in fake_net.probed}
+
+    hourly = await asked(1.1)
+    assert "192.0.2.2" in hourly, "a device that answers is asked every hour"
+    assert "192.0.2.10" not in hourly
+    assert "192.0.2.10" in await asked(1.1, force=True)
+    assert "192.0.2.10" in await asked(24.1)
 
 
 async def test_suggestions_confirm_and_dismiss(hass: HomeAssistant, fake_net) -> None:
