@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc28
+
 - A dial-up FortiGate tunnel shows up while a peer is connected and "not connected" while none is, instead of down.
 - Logical lists the firewall's networks that are switched off, and FortiSwitch port VLAN lists are read.
 
