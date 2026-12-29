@@ -375,6 +375,15 @@ def test_alert_fields_are_allowlisted_and_detections_are_grouped() -> None:
     assert len(corroborate([records[0], {**zabbix[0], "destination_port": 22}])) == 2
 
 
+def test_open_then_severe_then_newest_detections_survive_the_limit() -> None:
+    kinds = {"old": ("low", "Completed", 1), "new": ("low", "Completed", 5), "open": ("low", "Open", 2), "severe": ("high", "Completed", 1)}
+    records = utmstack_detections([parse_alert(_alert(id=ident, status=status, severity=severity, **{"@timestamp": f"2026-01-01T0{hour}:00:00Z"}))
+                                   for ident, (severity, status, hour) in kinds.items()])
+    with patch("custom_components.netorbit.security.MAX_DETECTIONS", 3):
+        rows, limited = detection_evidence(records, {}, {})
+    assert limited and [row.context["record_id"] for row in rows] == ["open", "severe", "new"]
+
+
 async def test_detections_flag_only_endpoints_they_name(hass: HomeAssistant, fake_net) -> None:
     _network(fake_net)
     config = {"url": "https://192.0.2.60", "api_key": "example-key", "interval": 60}

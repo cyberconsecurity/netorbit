@@ -243,7 +243,9 @@ def detection_evidence(
 
     administrative_context = administrative_context or {}
     rows = []
-    groups = corroborate(records)
+    # The limit drops from the end: open ones stay before closed ones, then the more severe, then the newer.
+    groups = sorted(corroborate(records), key=lambda group: (
+        not group[0]["active"], -group[0]["severity_rank"], -(_at(group[0]["started_at"]) or 0)))
     for group in groups[:MAX_DETECTIONS]:
         lead = group[0]
         parties = {**attribution(lead, "source"), **attribution(lead, "destination")}

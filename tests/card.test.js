@@ -1662,6 +1662,7 @@ test("Security ranks missing protections and keeps silenced ones as known", () =
   const entities = [atlasState("hub:gateway", "Edge", { relationship_evidence: [
     warn("hub:gateway", "FortiGate: Service [IPS]: License status is Expired (10)", { suppressed: true }),
     warn("hub:gateway", "FortiGate: Service [Antivirus]: License status is Expired (10)", { suppressed: true }),
+    warn("hub:gateway", "FortiGate: Service [Example Cloud]: License status is Pending (17)"), warn("hub:gateway", "FortiGate: Service [SMS]: License status is Not Licensed (14)"),
     warn("pc-a", "Windows: BitLocker [C:] is not enabled on enforced volume"),
     warn("pc-b", "Windows: BitLocker [C:] is not enabled on enforced volume"), warn("pc-b", "Windows: Defender real-time protection is off"),
   ] }), atlasState("pc-a", "Laptop A"), atlasState("pc-b", "Laptop B")];
@@ -1670,6 +1671,11 @@ test("Security ranks missing protections and keeps silenced ones as known", () =
   assert.match(table[1], /Laptop A.*Turn on BitLocker.*When you can/s);
   assert.match(table[2], /Edge.*Renew the FortiGuard services \(2 warnings\).*IPS: Expired.*Known/s);
   assert.strictEqual(table.length, 3);
+  const page = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
+  assert.match(page, /2 FortiGuard add-ons not licensed or pending aren/);
+  assert.doesNotMatch(page, /Example Cloud|SMS/);
+  entities[0].attributes.relationship_evidence.push(warn("hub:gateway", "FortiGate: Service [IPS]: License status is Not Licensed (14)"));
+  assert.match(NO.netorbitAtlasPanels(entities, "security", {}, () => null), /IPS: Not/, "a service the firewall needs still counts");
   assert.doesNotMatch(NO.netorbitAtlasPanels(entities, "security", { query: "defender" }, () => null), /Laptop A/);
 });
 
@@ -1690,6 +1696,9 @@ test("Security joins repeated alerts and shows what the internet can reach", () 
   const read = NO.netorbitAtlasPanels(states(policy([{ interface: "wan1", addresses: ["192.0.2.9"], protocol: "tcp", external_port: "443", port: "8443" }])), "security", {}, () => null);
   assert.match(cells(read, "Open to the internet"), /Edge itself.*Management by HTTPS.*Web server.*TCP 443 to port 8443.*Anyone.*2 alerts from 2 addresses/s);
   assert.match(cells(read, "Open alerts"), /Web server.*Known bad address.*To 198\.51\.100\.7.*blocked.*Open/s);
+  const aged = states(policy([]));
+  aged[0].attributes.relationship_evidence.forEach((row) => { if (row.relationship_type === "security_detection") row.freshness = "stale"; });
+  assert.match(NO.netorbitAtlasPanels(aged, "security", {}, () => null), /No open alert in the latest read.*1 open when last read.*Was open/s);
   assert.match(cells(read, "Closed alerts"), /Internet address of Edge.*From 198\.51\.100\.1, 198\.51\.100\.2.*3 alerts/s);
   assert.strictEqual(cells(read, "Closed alerts").split("<tr>").length, 3, "one line for three alerts");
   assert.match(cells(NO.netorbitAtlasPanels(states(policy(null)), "security", {}, () => null), "Open to the internet"), /Something in dmz.*port forwards weren.*Anyone/s);

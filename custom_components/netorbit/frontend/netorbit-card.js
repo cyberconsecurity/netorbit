@@ -1295,13 +1295,13 @@ function noAtlasCollectionMessage(source, result) {
     controller_entry_not_loaded: "This UniFi entry is not loaded in Home Assistant. Other entries are not affected",
     controller_disconnected: "Home Assistant has lost this controller. Other entries are not affected",
     capture_path_limit: "Some configured capture paths exceed the diagram collection limit",
-    detection_limit: "Only the most severe detections are shown",
+    detection_limit: "There are more than Atlas keeps. Open and severe ones come first, so counts of closed ones are a minimum",
     api_key_rejected: "UTMStack rejected the API key",
     missing_loganalyzer_read: "The UTMStack API key needs the loganalyzer.read permission",
     alert_search_not_available: "This UTMStack server has no version 12 alert search",
     alert_search_rejected: "UTMStack rejected the alert search. Check the server version",
     server_error: "The server reported an internal error",
-    alert_limit: "Only part of the 24-hour window was collected",
+    alert_limit: "The last 24 hours hold more alerts than Atlas reads. The newest are read, so counts are a minimum",
     pagination_short_page: "The server returned a short page before the reported total",
     pagination_oversized_page: "The server returned more rows than the requested page size",
     pagination_total_changed: "The reported count changed during pagination",
@@ -3912,12 +3912,15 @@ const NO_PROTECTIONS = [
 ];
 const NO_URGENCY = { 3: ["bad", "Fix now"], 2: ["warn", "Fix soon"], 1: ["off", "When you can"], 0: ["off", "Known"] };
 
+/** A FortiGuard add-on nobody bought is not a missing protection. The services a firewall needs still are. */
+const noUnboughtService = (name) => /license status is (?:pending|not licensed)/i.test(name || "") && !/\[(?:antivirus|ips|web filtering|appctrl|antispam|botnet[^\]]*|malicious urls|outbreak prevention)\]/i.test(name);
+
 /** One entry per device with everything missing on it, the most urgent first. */
 function noProtectionGaps(index, matches) {
   const devices = new Map();
   for (const row of index.rows) {
     const c = row.context;
-    if (row.relationship_type !== "monitoring_problem" || c.category !== "security_control") continue;
+    if (row.relationship_type !== "monitoring_problem" || c.category !== "security_control" || noUnboughtService(c.name)) continue;
     const key = index.canon(row.local_device), known = NO_PROTECTIONS.find(([, pattern]) => pattern.test(c.name || ""));
     const [topic, , rank, action, why] = known || [`other:${c.name}`, null, 1, c.name || "Unnamed warning", ""];
     // Someone silenced it in Zabbix, so it is known, but it is still missing.
@@ -3983,9 +3986,10 @@ function noDetectionGroups(index, rows) {
   for (const row of rows) {
     const c = row.context, from = ours(c, "source"), to = ours(c, "destination"), inbound = to && !from;
     const self = party(c, inbound || !from && !c.source_ip ? "destination" : "source"), other = inbound ? "source" : "destination";
-    const group = noMap(groups, JSON.stringify([self.key, c.name, inbound, !!c.active]), () => ({ self, name: c.name, inbound, active: !!c.active, rank: 0, severity: "", rows: 0, recent: 0, denied: 0, peers: new Map(), ports: new Map(), signatures: new Set(), first: null, last: null }));
+    const group = noMap(groups, JSON.stringify([self.key, c.name, inbound, !!c.active]), () => ({ self, name: c.name, inbound, active: !!c.active, listed: false, rank: 0, severity: "", rows: 0, recent: 0, denied: 0, peers: new Map(), ports: new Map(), signatures: new Set(), first: null, last: null }));
     const at = c.last_seen || c.event_at || c.started_at || row.observed_at, peer = c[`${other}_ip`] || c[`${other}_host`];
     group.rows += 1;
+    group.listed = group.listed || row.freshness === "current";
     if (at && Date.now() - Date.parse(at) < 864e5) group.recent += 1;
     if (c.action_result === "denied") group.denied += 1;
     // Some alert rules put the matched signature in the action.
@@ -4069,7 +4073,7 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
   const gapRows = gaps.map((item) => {
     const [first, ...rest] = item.gaps, count = first.names.length > 1 ? ` (${first.names.length} warnings)` : "";
     return [device(item.key), `${noEsc(first.action + count)}${first.why ? `<br>${noMissing(first.why)}` : ""}<details data-keep="${noEsc(`security:${item.key}`)}"><summary>${rest.length ? `${rest.length} more` : "Details"}</summary><ul>${
-      item.gaps.map((gap) => `<li>${noEsc(gap.action)}${gap.silenced ? ` ${noMissing("silenced in Zabbix")}` : ""}<ul>${gap.names.map((name) => `<li>${noMissing(String(name || "Unnamed warning").replace(/^FortiGate: Service \[(.+?)\]: License status is (\w+).*/, "$1: $2"))}</li>`).join("")}</ul></li>`).join("")}</ul></details>`,
+      item.gaps.map((gap) => `<li>${noEsc(gap.action)}${gap.silenced ? ` ${noMissing("silenced in Zabbix")}` : ""}<ul>${gap.names.map((name) => `<li>${noMissing(String(name || "Unnamed warning").replace(/^FortiGate: Service \[(.+?)\]: License status is ([\w ]+?)(?: \(\d+\))?$/, "$1: $2"))}</li>`).join("")}</ul></li>`).join("")}</ul></details>`,
       noState(...NO_URGENCY[item.rank]), item.since ? noEsc(noAge(item.since)) : noMissing()];
   });
   const groupTable = (groups, name) => noTable(["Device", "What happened", "State", "Last 24 h", "Last seen"], groups.slice(0, 40).map((group) => {
@@ -4077,24 +4081,27 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
     const facts = [group.signatures.size && [...group.signatures].slice(0, 2).join("; "), peers.length && `${group.inbound ? "From" : "To"} ${peers.length > 2 ? plural(peers.length, "address", "addresses") : peers.join(", ")}`,
       ports.length && `${ports.length > 5 ? "mostly ports" : ports.length > 1 ? "ports" : "port"} ${ports.slice(0, 5).join(", ")}`, group.rows > 1 && plural(group.rows, "alert"), group.denied && (group.denied === group.rows ? "blocked" : `${group.denied} blocked`)].filter(Boolean);
     return [device(group.self.key, group.self.name), `${noEsc(group.name)}<br>${noMissing(facts.join(" · "))}`,
-      group.active ? noState(group.rank >= 3 ? "bad" : group.rank === 2 ? "warn" : "off", `Open · ${noSentence(group.severity || "unrated")}`) : noState("off", "Closed"),
+      group.active ? noState(group.listed && group.rank >= 3 ? "bad" : group.listed && group.rank === 2 ? "warn" : "off", `${group.listed ? "Open" : "Was open"} · ${noSentence(group.severity || "unrated")}`) : noState("off", "Closed"),
       String(group.recent), group.last ? noEsc(noAge(group.last)) : noMissing()];
   }), name);
-  const openGroups = noDetectionGroups(index, active), closedGroups = noDetectionGroups(index, closed);
+  const openGroups = noDetectionGroups(index, active).sort((a, b) => Number(b.listed) - Number(a.listed)), listed = active.filter((row) => row.freshness === "current").length, closedGroups = noDetectionGroups(index, closed);
   const attacks = (item) => {
     const seen = found.filter(({ context: c }) => (item.address && c.destination_ip === item.address || item.ip && c.destination_ip === item.ip) && c.event_role !== "administrative_change"
       && (!item.ports || item.ports.some(([low, high]) => Number(c.destination_port) >= low && Number(c.destination_port) <= (high || low))));
     return seen.length ? noEsc(`${plural(seen.length, "alert")} from ${plural(new Set(seen.map((row) => row.context.source_ip)).size, "address", "addresses")}`) : noMissing("None seen");
   };
+  const unbought = new Set(index.rows.filter((row) => row.relationship_type === "monitoring_problem" && row.context.category === "security_control" && noUnboughtService(row.context.name))
+    .map((row) => JSON.stringify([index.canon(row.local_device), row.context.name]))).size;
   const readable = noNetworks(index).some((firewall) => firewall.readable);
   const now = needed.filter((item) => item.rank === 3).length, anyone = exposed.filter((item) => item.who[0] === "bad" && !item.decoy).length;
   let html = `<p class="atlas-meta atlas-verdict">${[noState(now ? "bad" : needed.length ? "warn" : "off", now ? `${plural(now, "device")} to fix now` : needed.length ? "Nothing urgent to fix" : "No missing protection reported"),
-    noState(active.length ? openGroups[0].rank >= 3 ? "bad" : "warn" : "good", active.length ? plural(active.length, "open alert") : "No open alerts"),
-    noState(anyone ? "bad" : exposed.length ? "warn" : "off", anyone ? `${plural(anyone, "way in", "ways in")} open to the whole internet` : exposed.length ? `${plural(exposed.length, "way in", "ways in")} from the internet` : readable ? "No way in from the internet found" : "Firewall rules not read")].join(" ")}</p>`;
+    noState(listed ? openGroups[0].rank >= 3 ? "bad" : "warn" : "off", listed ? plural(listed, "open alert") : active.length ? "No open alert in the latest read" : "No open alerts"),
+    active.length > listed && noState("off", `${(active.length - listed).toLocaleString()} open when last read`),
+    noState(anyone ? "bad" : exposed.length ? "warn" : "off", anyone ? `${plural(anyone, "way in", "ways in")} open to the whole internet` : exposed.length ? `${plural(exposed.length, "way in", "ways in")} from the internet` : readable ? "No way in from the internet found" : "Firewall rules not read")].filter(Boolean).join(" ")}</p>`;
   html += noPanel("Fix first", gaps.length ? noTable(["Device", "What to fix", "Urgency", "Since"], gapRows, "Fix first") : `<p>${terms.length ? "No missing protection matches your search." : "No missing protection was reported."}</p>`,
-    `Zabbix finds these. A device without a check isn't listed, which doesn't mean it is protected.${unknown.length ? " Known: someone silenced the warning in Zabbix, and the protection is still missing." : ""}`);
+    `Zabbix finds these. A device without a check isn't listed, which doesn't mean it is protected.${unknown.length ? " Known: someone silenced the warning in Zabbix, and the protection is still missing." : ""}${unbought ? ` ${plural(unbought, "FortiGuard add-on")} not licensed or pending ${unbought === 1 ? "isn't" : "aren't"} counted.` : ""}`);
   html += active.length ? noPanel("Open alerts", groupTable(openGroups, "Open alerts") + `<details data-keep="open-detections"${openDetections.size ? " open" : ""}><summary>Each open alert (${active.length})</summary><div class="atlas-threats">${active.slice(0, 60).map(card).join("")}</div>`
-    + (active.length > 60 ? `<p class="atlas-meta">${active.length - 60} more. Search to narrow the list.</p>` : "") + "</details>", "The same alert about the same device shares a line.")
+    + (active.length > 60 ? `<p class="atlas-meta">${active.length - 60} more. Search to narrow the list.</p>` : "") + "</details>", `The same alert about the same device shares a line.${active.length > listed ? " Was open: too old for the latest read, so it may be closed in UTMStack by now." : ""}`)
     : `<section class="atlas-panel quiet"><h3>${every.length && !found.length ? "No detection matches your search" : "No active security detections"}</h3></section>`;
   if (exposed.length || readable) html += noPanel("Open to the internet", exposed.length ? noTable(["Device", "What can be reached", "By whom", "Attacks seen", "Firewall rule"], exposed.map((item) => [
     (item.key ? device(item.key, item.name) : `<b>${noEsc(item.name)}</b>`) + (item.decoy ? `<br>${noMissing("A honeypot, going by the names used")}` : ""),
@@ -4110,9 +4117,9 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
     return [noEsc(label), !result ? noState("off", absent) : result.status === "success" ? noState("good", "Connected") : noState(result.status === "failed" ? "bad" : "warn", noSentence(result.status)),
       noEsc([...coverage, ...(result ? noAtlasCollectionMessage(name, result).split(" · ").slice(1) : [])].join(" · ")), result && result.last_success_at ? noEsc(noAge(result.last_success_at)) : noMissing("Never")];
   };
-  const outputs = noCaptureStates(index), covered = outputs.filter((r) => r.deliveries.some((row) => row.freshness === "current")).length;
+  const outputs = noCaptureStates(index), covered = outputs.filter((r) => noTapReceipt(r).kind === "good").length;
   html += `<details class="atlas-panel" data-keep="security-coverage"${terms.length || [...collections].some(([name, result]) => name === "utmstack_alerts" && result.status !== "success") || !collections.has("utmstack_alerts") ? " open" : ""}><summary>Where alerts come from</summary>` + noTable(["Source", "State", "Details", "Last read"], [source("utmstack_alerts", "UTMStack top-level alerts (24 h, up to 500)", "Not configured"), source("zabbix_problems", "Zabbix events tagged as detections", "Not configured")], "Detection sources") +
-    (outputs.length ? `<p class="atlas-meta">${noEsc(`Packets were verified recently on ${covered} of ${outputs.filter((r) => r.copies.length && r.cables.length).length} connected capture outputs. See TAP/Monitoring for the gaps.`)}</p>` : ""),
+    (outputs.length ? `<p class="atlas-meta">${noEsc(`${covered} of ${outputs.filter((r) => r.copies.length && r.cables.length).length} connected capture outputs receive traffic now. See TAP/Monitoring for the details.`)}</p>` : ""),
     "</details>";
   return html;
 }
