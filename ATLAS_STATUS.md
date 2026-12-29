@@ -32,6 +32,7 @@
   - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
+  - UTMStack API key rotation pending.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
