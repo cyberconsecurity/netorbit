@@ -4,12 +4,13 @@
 
 *Updated 2026-12-24. Historical sections below are unchanged records. Standing instructions: `AGENTS.md`, `CLAUDE.md`, then the private `local/ATLAS_INSTRUCTIONS.md`.*
 
-- **Production:** NetOrbit `2026.12.0rc33` on Home Assistant 2026.12.3, cut over on December 29 at about 16:55 UTC (stamp `20261229T165013Z`). Release `1aa1dad`, content `3d0e36c`. **Operationally accepted by the owner on December 29** (Security view checked); restore point verified full backup `dfe36c85`. The cutover kept all 167 entities, the config entry and all dashboards; three discovery cycles passed with no NetOrbit errors, and every FortiGate read, including the new port-forward reads, succeeded in each. Verified full backup `dfe36c85`.
-- **Previous:** RC32 ran from December 29 at about 14:45 UTC to the RC33 cutover and was operationally accepted by the owner on December 29 (TAP/Monitoring and Performance checked).
+- **Production:** NetOrbit `2026.12.0rc34` on Home Assistant 2026.12.3, cut over on December 29 at about 18:30 UTC (stamp `20261229T182253Z`). Release `e1126e0`, content `e6709de`. **Waiting for the owner's view check.** The cutover kept all 167 entities, the config entry and all dashboards; three discovery cycles passed with no NetOrbit errors, and all 14 FortiGate reads succeeded in each. Verified full backup `eef74c1e`.
+- **Previous:** RC33 ran from December 29 at about 16:55 UTC to the RC34 cutover and was operationally accepted by the owner on December 29 (Security view checked).
 - **Last accepted release:** `2026.12.0rc33`, release `1aa1dad`, restore point verified full backup `dfe36c85` (kept on HAOS). Before it `2026.12.0rc32`, release `1232116`, restore point `592ccc59` (kept on HAOS), then `2026.12.0rc31`, release `bb29bd7`, restore point `04e6bc5a` (kept on HAOS), then `2026.12.0rc30`, release `1eddf73`, restore point `00e3c3ff` (archived off HAOS), then `2026.12.0rc29`, release `4619d0b`, restore point `2fcb4305` (archived off HAOS), then `2026.12.0rc28`, release `78defb4`, restore point `0a404741` (archived off HAOS), then `2026.12.0rc26`, release `9258598`, restore point `4ae04106` (archived off HAOS), `2026.12.0rc25`, release `7e71278`, restore point `65fd7e79`, and `2026.12.0rc23`, release `08b5068`, restore point `93559088`.
 - **RC21 content:** the owner's sleeping-devices (`5812b0b`), physical-hosts (`6549e66`) and Overview fixes (`a954c4c`) patches.
 - **Rollback:**
   - Nine older rollback backups (`b90ee4b8`, `0246deca`, `881d288d`, `e61a4cd5`, `eede9cc5`, `6eb9a45a`, `c348db93`, `c01d15ed`, `98f9af7c`) were moved off the HAOS host on December 27 after their checksums matched. Before any rollback command below that names one of them, copy it back to `/backup/<slug>.tar` and run `ha backups reload`; the private archive manifest in `local/` lists each checksum.
+  - RC34 to RC33: full HA backup `5b18c04b`, plus the RC33 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc34-20261229T182253Z/`. Run `HAOS-CUTOVER.sh rollback 20261229T182253Z 5b18c04b <entry>`. RC34's own verified full backup is `eef74c1e`. RC33 is the accepted release; its restore point is `dfe36c85`. Receipts are in `local/validation/rc34-cutover-20261229T182253Z/`.
   - RC33 to RC32: full HA backup `a9d7660f`, plus the RC32 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc33-20261229T165013Z/`. Run `HAOS-CUTOVER.sh rollback 20261229T165013Z a9d7660f <entry>`. RC33's own verified full backup is `dfe36c85`. RC33 is the accepted release (restore point `dfe36c85`); RC32 before it (restore point `592ccc59`). Receipts are in `local/validation/rc33-cutover-20261229T165013Z/`.
   - RC32 to RC31: full HA backup `f577f61c`, plus the RC31 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc32-20261229T144003Z/`. Run `HAOS-CUTOVER.sh rollback 20261229T144003Z f577f61c <entry>`. On December 29 `f577f61c` and RC31's restore point `04e6bc5a` were moved off HAOS; copy the one you need back to `/backup/` and run `ha backups reload` before using this command. RC32's own verified full backup is `592ccc59`. RC31 is the accepted release; its restore point is `04e6bc5a`. Receipts are in `local/validation/rc32-cutover-20261229T144003Z/`.
   - RC31 to RC30: full HA backup `99c6e97e`, plus the RC30 application archive and pre-deploy Atlas checkpoint in `/backup/network-atlas/rc31-20261228T205444Z/`. Run `HAOS-CUTOVER.sh rollback 20261228T205444Z 99c6e97e <entry>`. RC31's own verified full backup is `04e6bc5a`. On December 29 `99c6e97e` and `00e3c3ff` were moved off HAOS after their checksums matched; copy the one you need back to `/backup/` and run `ha backups reload` before using this command. Receipts are in `local/validation/rc31-cutover-20261228T205444Z/`.
@@ -53,7 +54,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** The RC34 candidate (alerts kept open-first, "Was open" alerts, pending FortiGuard services no longer counted as missing protection, the Security capture line matching TAP/Monitoring) passed its checks and most of the live replay but stopped before packaging: Shield-2 still reads "Fix soon" for one unsilenced "Not Licensed" FortiGuard service, and the pending services now appear in Performance. RC33 stays in production. On December 29 `04e6bc5a` and `f577f61c` were moved off HAOS after their checksums matched (copy one back to `/backup/` and run `ha backups reload` before using it); HAOS has 4.6 GB free. The Corelight sensor's 4-hourly reboot job was removed with the owner's approval (private record and undo steps in `local/`). On the network side, the replacement of the broad internal firewall rule is applied and tested by the owner (private record in `local/`).
+- **Next step:** Owner view check of RC34: open alerts are kept first, alerts missing from the latest read show as "Was open", unbought FortiGuard add-ons are counted in a note instead of listed, and Security's capture line matches TAP/Monitoring. HAOS has 3.3 GB free after the RC34 backups, so older backups must be archived before the next deployment. The Corelight sensor's 4-hourly reboot job was removed on December 29 with the owner's approval; the sensor has stayed up and D2 has kept every sample since. A draft Codex handback record is at the end of this file; the handoff stays open.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -853,3 +854,62 @@ A private branch-site placement draft and its undo file are prepared and have no
 - Verified RC23 backup `93559088`.
 - The Atlas store is close to its 4 MiB limit (820 bytes free after cutover). It trims itself; watch it.
 
+## Codex handback record (draft, December 29; handoff stays open)
+
+*Draft for review. It does not close the handoff. Private details (addresses, account names, hosts and evidence) stay in `local/`; this record names only what the map shows.*
+
+### What each accepted map now answers
+
+| Map | Question it answers | Accepted in |
+|---|---|---|
+| Overview | Which devices are on the network, where each one sits from the gateway outward, and whether it is online, counting Zabbix, controller and firewall ARP sightings as well as ping. | RC20, RC22, RC23, RC25, RC26 |
+| Physical | What is cabled to which port, from recorded cables, controller uplinks and neighbor reports, with learned reachability and unresolved attachments drawn apart. Access points carry their Wi-Fi clients. | RC26 (finished) |
+| Logical | Which networks the firewall has, with addresses, VLANs and the devices on each; which networks its rules let start a connection to which; tunnel state; switched-off networks and networks Home Assistant doesn't scan. | RC28, RC29, RC30 |
+| Virtual | Which guests run on which Proxmox host, on which bridges and networks, and which switch port each one depends on (recorded, or likely). | RC30 |
+| Wireless | How each access point connects back, how many devices it has, its weakest signal, and which devices have a weak signal. | RC31 |
+| TAP/Monitoring | Which capture outputs are cabled and receive traffic now, and what each sensor processes. | RC32 |
+| Performance | One line per device and trouble: what is wrong, since when, whether it is getting worse than the same hour a week ago, and when a disk fills. | RC32 |
+| Security | What to fix first per device (silenced warnings shown as known), grouped repeated alerts, and what the internet can reach from the firewall's rules and port forwards. | RC33 |
+
+### Releases RC18 to RC34
+
+- **RC18** (`f2224c9`): Zabbix-bound devices resolve interfaces from Zabbix SNMP items; UTMStack 11 receiver probe. Accepted.
+- **RC19** (`dbcc776`): one port per MAC spelling, Wireless follows wired switch links, Physical mesh uplinks and Proxmox hosts. Not accepted; replaced by RC20.
+- **RC20** (`73bf732`): Zabbix reachability counts as online, remote sites drawn from their provider. Accepted (`e61a4cd5`).
+- **RC21** (`abc3474`): FortiGate ARP counts as online, offline devices keep their place, one "Location unknown" group. Not accepted; replaced by RC22.
+- **RC22** (`0d293ec`): Overview places hubs by cables, neighbors and controller uplinks. Accepted (`98f9af7c`).
+- **RC23** (`08b5068`): controller-named ports behind hubs, unsaved devices leave after 14 days unseen. Accepted (`93559088`).
+- **RC24** (`67556dd`): devices heard only on an uplink go behind the parent; hub interfaces fold into the hub. Superseded by RC25.
+- **RC25** (`7e71278`): UniFi clients at other sites, Wi-Fi clients grouped under their access point. Accepted (`65fd7e79`).
+- **RC26** (`9258598`): Overview keeps router-placed devices; access points count their clients. Accepted (`4ae04106`); Physical finished.
+- **RC27** (`0fb74b6`): Logical networks, rule reachability and tunnel state. Not accepted.
+- **RC28** (`78defb4`): dial-up tunnels, switched-off networks, FortiSwitch port VLANs. Accepted (`0a404741`).
+- **RC29** (`4619d0b`): Logical tables replace its diagram; daily SNMP retry. Accepted (`2fcb4305`).
+- **RC30** (`1eddf73`): Virtual guest list and likely switch ports; ARP-only networks in Logical. Accepted (`00e3c3ff`).
+- **RC31** (`bb29bd7`): Wireless access point and weak-signal lists, mesh links drawn apart. Accepted (`04e6bc5a`).
+- **RC32** (`1232116`): Performance trends and disk forecasts; TAP/Monitoring reads the sensor counter by name. Accepted (`592ccc59`).
+- **RC33** (`1aa1dad`): Security fix-first list, grouped alerts, exposure from rules and port forwards. Accepted (`dfe36c85`).
+- **RC34** (`e1126e0`): open alerts kept first, "Was open" alerts, unbought FortiGuard add-ons counted in a note, Security capture line matches TAP/Monitoring. Deployed December 29, `20261229T182253Z`; waiting for the owner's view check.
+
+### Current rollback point
+
+RC33 is the last accepted release; its restore point is verified full backup `dfe36c85`, kept on HAOS. RC34 returns to RC33 with `HAOS-CUTOVER.sh rollback 20261229T182253Z 5b18c04b <entry>`; RC34's own verified backup is `eef74c1e`. Older backups are archived off HAOS with checksums in the private manifest.
+
+### Open items
+
+- The owner's RC34 view check.
+- HQ firewall performance (operations item).
+- The private camera and remote-access plan, awaiting owner approval; the branch office camera can't be added until a source reports its MAC.
+- TAP output D1 is uncabled; the SPAN exclusion proof is synthetic.
+- The Corelight sensor's 4-hourly reboot job is removed; watch that it stays up and that D2 keeps every sample.
+- Optional: send the sensor's Suricata counters to Zabbix more often (prepared, not applied).
+
+### The owner's standing rules
+
+- Routine development, targeted read-only diagnostics, tests, documentation and local commits go ahead; production deployment, destructive operations, credential changes and material network changes need explicit approval.
+- Reuse the existing release, cutover and validation tooling; continue from the latest verified checkpoint; keep accepted releases, recovery material and rollback procedures. Delete no backup without approval, and only after a verified copy.
+- Connect only to hosts already used for the project; ask before any other host. Don't connect to the FortiAnalyzer. Don't extract or use Atlas's FortiGate token or log in to the firewalls for configuration reads; Atlas reads the firewall itself.
+- No firewall, Zabbix, UTMStack or sensor changes unless approved item by item; no packet captures on the TAP.
+- Never transmit or print credentials, keys or tokens. Never fabricate topology, forwarding or monitoring evidence, and mark inferences as inferred.
+- Keep private details (addresses, names, signal levels, outage times, client details) in `local/`; commit only documentation-range examples.
+- Keep work efficient: no redundant audits or repeated full-suite runs, and no unnecessary approval requests.
