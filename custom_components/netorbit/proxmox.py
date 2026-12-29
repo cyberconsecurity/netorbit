@@ -104,6 +104,9 @@ class ProxmoxGuest:
     uptime: int | None = None
     previous_host: str | None = None
     placement_changed_at: str | None = None
+    cpu_pct: float | None = None
+    memory_pct: float | None = None
+    disk_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -166,7 +169,8 @@ def parse_guests(data: Any, previous: dict[int, ProxmoxGuest], now: str) -> dict
             return None
         if not isinstance(host, str) or not valid_cluster_key(host):
             return None
-        guest = ProxmoxGuest(vmid, kind, host, _string(row.get("name")), _string(row.get("status")), row.get("template") == 1, uptime=_nonnegative_int(row.get("uptime")))
+        guest = ProxmoxGuest(vmid, kind, host, _string(row.get("name")), _string(row.get("status")), row.get("template") == 1, uptime=_nonnegative_int(row.get("uptime")),
+                             **(_guest_use(row) if row.get("status") == "running" else {}))
         old = previous.get(vmid)
         if old and old.kind == kind:
             if old.host != guest.host:
@@ -175,6 +179,17 @@ def parse_guests(data: Any, previous: dict[int, ProxmoxGuest], now: str) -> dict
                 guest = replace(guest, previous_host=old.previous_host, placement_changed_at=old.placement_changed_at)
         guests[vmid] = guest
     return guests
+
+
+def _guest_use(row: dict) -> dict[str, float | None]:
+    """Use as a percentage. Proxmox reports CPU as a share of the guest's own CPUs, and no disk use for a VM."""
+    def share(used: Any, total: Any) -> float | None:
+        if any(type(value) not in (int, float) for value in (used, total)) or not 0 <= used <= total or total <= 0:
+            return None
+        return round(100 * used / total, 1)
+
+    return {"cpu_pct": share(row.get("cpu"), 1), "memory_pct": share(row.get("mem"), row.get("maxmem")),
+            "disk_pct": share(row.get("disk"), row.get("maxdisk")) or None}
 
 
 def _nonnegative_int(value: Any) -> int | None:

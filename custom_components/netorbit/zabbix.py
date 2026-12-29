@@ -29,8 +29,16 @@ MAX_HOSTS = 512
 MAX_PROBLEMS = 256
 MAX_ITEMS = 2048
 _API_METHODS = frozenset({"host.get", "problem.get", "item.get", "trigger.get", "history.get", "event.get", "map.get"})
-_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "vfs.fs.size", "corelight.")
+_METRIC_PREFIXES = ("net.if.", "icmpping", "system.uptime", "system.cpu.util", "system.cpu.load", "vm.memory.", "system.swap.size", "kernel.openfiles", "vfs.dev.", "vfs.fs.dependent.size", "vfs.fs.size", "vfs.fs.pused",
+                    "fgate.cpu.util", "fgate.memory.util", "corelight.")
 _PRIORITY_ITEM_PREFIXES = ("corelight.", "net.if.", "icmpping")
+_USAGE = {
+    "cpu": re.compile(r"^(?:system\.cpu\.util(?:\[(?:(?:all)?,(?:util|system,user)?(?:,avg1)?|snmp)?\])?|fgate\.cpu\.util(?:\[.*\])?)$"),
+    "memory": re.compile(r"^(?:vm\.memory\.util(?:ization)?(?:\[.*\])?|vm\.memory\.size\[pused\]|fgate\.memory\.util(?:\[.*\])?)$"),
+    "disk": re.compile(r"^(?:vfs\.fs\.(?:dependent\.)?size\[.*,pused\]|vfs\.fs\.pused(?:\[.*\])?)$"),
+}
+BASELINE_BATCH = 20
+_BASELINE_WINDOW_S = 4200  # Long enough to hold a sample of an hourly item.
 _RATE_UNITS = {"bps", "b/s", "pps", "packets/s", "octets/s", "bytes/s"}
 _INTERFACE_MEASUREMENTS = {
     "net.if.adminstatus": "administrative_state",
@@ -151,6 +159,7 @@ class ZabbixSnapshot:
     trigger_position: int = 0
     history_position: int = 0
     master_cadences: dict[str, int] = field(default_factory=dict)
+    baselines: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _text(value: Any) -> str | None:
@@ -729,6 +738,7 @@ async def collect_zabbix(
         sorted(new_triggers - (previous.triggers.data or {}).keys(), key=int)
         + sorted(new_triggers & (previous.triggers.data or {}).keys(), key=int))
     history, history_position = await collect_history(read, previous, metrics, now)
+    baselines = await collect_baselines(read, previous, metrics, now)
     masters = sorted({row["master_item_id"] for row in metrics.data or () if row["key"].startswith("corelight.")
                       and row["master_item_id"] and not row["sampling_interval_s"]}, key=int)[:64]
     master_cadences = {item: previous.master_cadences[item] for item in masters if item in previous.master_cadences}
@@ -745,7 +755,46 @@ async def collect_zabbix(
         hosts, problems, metrics, triggers, events, maps, history,
         {name: sweep for name, sweep in (("hosts", host_sweep), ("items", item_sweep)) if sweep},
         problem_cursor, problem_rows, event_cursor, event_rows, trigger_order, trigger_position, history_position, master_cadences,
+        baselines,
     )
+
+
+def _usage(metric: dict) -> str | None:
+    """CPU, memory or disk use as a percentage of what the device has."""
+    return next((kind for kind, pattern in _USAGE.items() if pattern.match(metric["key"])), None) if metric["units"] == "%" else None
+
+
+async def collect_baselines(read, previous, metrics, now) -> dict[str, dict[str, Any]]:
+    """Average use over the last hour, the same hour yesterday and a week ago. A few items each poll, each item hourly."""
+    stamp = int(datetime.fromisoformat(now).timestamp())
+    items = {row["item_id"]: row for row in metrics.data or () if row["supported"] and row["value"] is not None and _usage(row)}
+    kept = {ident: value for ident, value in previous.baselines.items() if ident in items}
+    due = sorted((ident for ident in items if stamp - kept.get(ident, {}).get("checked", 0) >= 3600),
+                 key=lambda ident: (kept.get(ident, {}).get("checked", 0), int(ident)))
+    if not due:
+        return kept
+    # history.get reads one value type at a time.
+    batch = [ident for ident in due if items[ident]["value_type"] == items[due[0]]["value_type"]][:BASELINE_BATCH]
+    windows = {"average_1h": 0, "average_1d_ago": 86400, "average_7d_ago": 7 * 86400}
+    replies = await asyncio.gather(*(read("history.get", {
+        "history": items[batch[0]]["value_type"], "itemids": batch, "output": ["itemid", "clock", "value"],
+        "time_from": stamp - ago - _BASELINE_WINDOW_S, "time_till": stamp - ago, "sortfield": "clock", "sortorder": "DESC", "limit": 3000,
+    }) for ago in windows.values()))
+    fresh = {ident: {**kept.get(ident, {}), "checked": stamp} for ident in batch}
+    for name, (raw, _error) in zip(windows, replies, strict=True):
+        if raw is None:
+            continue
+        samples: dict[str, list[float]] = {}
+        for row in raw[:3000]:
+            try:
+                value = float(row["value"])
+                if row["itemid"] in fresh and math.isfinite(value):
+                    samples.setdefault(row["itemid"], []).append(value)
+            except (KeyError, ValueError, TypeError):
+                continue
+        for ident, entry in fresh.items():
+            entry[name] = round(sum(samples[ident]) / len(samples[ident]), 2) if ident in samples else None
+    return kept | fresh
 
 
 async def collect_history(read, previous, metrics, now):
@@ -1135,6 +1184,10 @@ def zabbix_evidence(
             context.update(_interface_measurement(metric))
         if points:
             context["history"] = points
+        if usage := _usage(metric):
+            context["usage"] = usage
+            context.update({name: value for name, value in snapshot.baselines.get(metric["item_id"], {}).items()
+                            if name != "checked" and value is not None})
         if (metric["metric"] in ("net.if.in", "net.if.out") and metric["units"] == "bps" and stamp and not stale
                 and metric["supported"] and collections["zabbix_items"]["status"] != "failed"):
             speed = speeds.get((ident, metric["if_index"] or metric["interface"]))

@@ -505,3 +505,36 @@ async def test_a_device_the_monitoring_server_watches_stays_on_the_map_while_it_
         for _ in range(3):
             await _advance(hass, freezer, 61)
         assert (MAC_B in coordinator.data.nodes) is watched
+
+
+async def test_use_is_compared_with_the_same_hour_yesterday_and_a_week_ago():
+    now = datetime(2026, 1, 10, tzinfo=UTC)
+    stamp, calls = int(now.timestamp()), []
+    keys = {"41": "system.cpu.util", "42": "vfs.fs.dependent.size[/,pused]", "43": "vm.memory.size[pavailable]", "44": "fgate.memory.util"}
+
+    async def get(method, params):
+        if method == "host.get":
+            return [{"hostid": "101", "name": "Example"}]
+        if method == "item.get" and params["filter"]["value_type"] == [0, 3]:
+            return [{"hostid": "101", "itemid": ident, "key_": key, "units": "%", "value_type": "0", "lastvalue": "50",
+                     "lastclock": str(stamp - 20), "state": "0"} for ident, key in keys.items()]
+        if method == "history.get" and len(params["output"]) == 3 and "itemid" in params["output"]:
+            calls.append(params)
+            days = (stamp - params["time_till"]) // 86400
+            if days == 7:
+                raise TimeoutError
+            return [{"itemid": ident, "clock": str(params["time_till"] - 60 * i), "value": str(50 - 10 * days + i)}
+                    for ident in params["itemids"] if ident != "44" for i in range(3)] + [{"itemid": "999", "value": "1"}, {"value": "x"}]
+        return []
+
+    snapshot = await collect_zabbix(get, ZabbixSnapshot(), now.isoformat())
+    assert [call["itemids"] for call in calls] == [["41", "42", "44"]] * 3, "free memory is not use"
+    assert all(call["time_till"] - call["time_from"] == 4200 for call in calls)
+    rows, _ = zabbix_evidence(zabbix_connection(URL, TOKEN, 60), snapshot, {}, now)
+    context = {row.context["item_id"]: row.context for row in rows[None] if row.relationship_type == "monitoring_metric"}
+    assert (context["41"]["usage"], context["41"]["average_1h"], context["41"]["average_1d_ago"]) == ("cpu", 51, 41)
+    assert "average_7d_ago" not in context["41"] and "average_1h" not in context["44"] and "usage" not in context["43"]
+    again = await collect_zabbix(get, snapshot, (now + timedelta(minutes=5)).isoformat())
+    assert len(calls) == 3 and again.baselines == snapshot.baselines, "each item is asked hourly"
+    await collect_zabbix(get, again, (now + timedelta(minutes=61)).isoformat())
+    assert len(calls) == 6

@@ -281,6 +281,7 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
     """Follow known virtual configuration from cabled capture NICs, with a shared work budget."""
     attachments = defaultdict(list)
     telemetry = defaultdict(list)
+    named = defaultdict(list)
     for row in evidence:
         kind, c = row["relationship_type"], row["context"]
         source = row["local_device"], row["local_interface"]
@@ -298,6 +299,10 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
             or c.get("key", "").startswith("corelight.source.") and c["key"].endswith(".inspection")
         ):
             telemetry[source].append(row)
+        elif (kind == "monitoring_metric" and c.get("reported_interface") and row["local_interface"] is None
+                and c.get("interface_resolution") == "unresolved"):
+            # The device has no interface inventory to match, but the item names the port the cable is recorded on.
+            named[row["local_device"], c["reported_interface"].casefold()].append(row)
     paths = []
     for cable in evidence:
         if (cable["relationship_type"] != "monitor_cabling" or cable["classification"] != "confirmed"
@@ -344,6 +349,8 @@ def capture_paths(evidence: list[dict], now: datetime, maximum: int = 256) -> tu
                     seen.add(target)
                     queue.append((target, depth + 1))
             samples = telemetry[endpoint]
+            if endpoint == start and isinstance(start[1], str):
+                samples = [*samples, *named[start[0], start[1].casefold()]]
             if endpoint[0] not in host_telemetry_seen:
                 host_telemetry_seen.add(endpoint[0])
                 if endpoint[1] is not None:

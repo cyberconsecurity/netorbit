@@ -323,3 +323,22 @@ async def test_capture_assurance_uses_native_zabbix_item_shapes() -> None:
     assert evidence["M1", "corelight.source.suricata.inspection"].context["observation"] == "incomplete"
     assert evidence["M1", "corelight.export.last_received[utmstack]"].context["verification_status"] == "receiver_unverified"
     assert not any(row.relationship_type == "capture_delivery" for row in paths)
+
+
+def test_a_sensor_without_an_interface_inventory_reports_the_cabled_port_by_name() -> None:
+    def row(kind, device, port, remote=None, remote_port=None, **context):
+        return {"local_device": device, "local_interface": port, "local_port": None, "relationship_type": kind, "source": "fixture",
+                "observed_at": STAMP, "freshness": "current", "classification": "confirmed", "remote_device": remote,
+                "remote_interface": remote_port, "context": context}
+
+    def counter(device, name, resolution="unresolved", port=None):
+        return row("monitoring_metric", device, port, key=f'net.if.get.in["{name}"]', metric="net.if.get.in", value=8000, units="bps",
+                   reported_interface=name, interface_resolution=resolution, item_id=name)
+
+    rows = [
+        row("monitor_cabling", "tap:lab", "D2", "hub:sensor", "eth0", remote_device_resolution="resolved", tool="corelight"),
+        counter("hub:sensor", "eth0"), counter("hub:sensor", "eth1"), counter("hub:other", "eth0"), counter("hub:sensor", "ETH0", "ambiguous"),
+    ]
+    paths, _ = capture_paths(rows, datetime.fromisoformat(STAMP))
+    assert [(path.local_device, path.local_interface, path.context["output"], path.context["stage"], path.context["observation"],
+             path.context["source_item_id"]) for path in paths] == [("hub:sensor", "eth0", "D2", "interface_ingress", "observed", "eth0")]

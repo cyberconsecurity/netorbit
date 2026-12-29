@@ -149,7 +149,11 @@
     metric(core, "2", 123, "vlan77 incoming traffic", "net.if.in[ifHCInOctets.77]", 1e6, "bps", null, { interface_resolution: "unresolved", reported_interface: "ifHCInOctets.77", interface_label: "vlan77" });
     metric(core, "2", 124, "Fan speed", "system.uptime[fan]", null, "", null, { supported: false, sample_state: "unavailable" });
     metric(access[1], "6", 130, "CPU utilization", "system.cpu.util", 44, "%", null, { sample_state: "stale" }, { freshness: "stale", observed_at: old(600) });
-    metric(guest(101), "5", 140, "Used memory", "vm.memory.utilization", 71, "%");
+    metric(guest(101), "5", 140, "Used memory", "vm.memory.utilization", 71, "%", null, { usage: "memory", average_1h: 71, average_7d_ago: 70 });
+    metric(guest(101), "5", 141, "FS [/data]: Space: Used, in %", "vfs.fs.dependent.size[/data,pused]", 93, "%", null, { usage: "disk", average_1h: 93, average_7d_ago: 88.8 });
+    metric(core, "2", 142, "Memory utilization", "vm.memory.util[snmp]", 94, "%", null, { usage: "memory", average_1h: 94, average_1d_ago: 93 });
+    problem(access[1], "6", 4, "ICMP Ping: Unavailable by ICMP ping", 4, "operational"); problem(access[1], "6", 5, "SNMP: No SNMP data collection", 2, "operational");
+    problem(fw, "1", 6, "Service [Antispam]: License status is Expired", 3, "operational");
     problem(core, "2", 1, "Port 4 runs above 90% of its speed", 3, "operational"); problem(core, "2", 2, "Port 4 has a high error rate", 2, "operational", { acknowledged: true }); problem(guest(101), "5", 3, "Free disk space is low", 4, "operational");
     monitored(null, "20", "Old backup server", { mapping_reason: "no_device_with_this_address" }, { classification: "unknown" });
     monitored(null, "21", "Core switch spare", { mapping_reason: "several_devices_match", candidate_nodes: [core, access[3]] }, { classification: "conflicting" });

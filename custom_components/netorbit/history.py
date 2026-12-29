@@ -122,7 +122,7 @@ def _ranked_evidence(nodes, *, normalize=False):
         if isinstance((row.get("context") or {}).get("source_item_id"), str)
         and row["context"].get("stage") != "interface_counters"
     }
-    groups = ("topology", "capture", "reachability", "other", "other")
+    groups = ("topology", "capture", "other", "reachability", "other", "other")
     ranked = [defaultdict(list) for _ in groups]
     for owner, node in nodes.items():
         for row in node.get("evidence") or ():
@@ -133,12 +133,15 @@ def _ranked_evidence(nodes, *, normalize=False):
             if kind in ("application_ingestion", "capture_telemetry") or (
                     kind == "monitoring_metric" and isinstance(item, str) and item in capture_items):
                 priority = 1
+            elif (kind == "monitoring_problem" and not (row.get("context") or {}).get("suppressed")
+                  or kind == "monitoring_metric" and (row.get("context") or {}).get("usage")):
+                priority = 2  # What is failing or full comes before a long list of counters and learned addresses.
             elif kind in _LEARNED_RECORDS:
-                priority = 2
-            elif kind in _MONITORING_RECORDS:
-                priority = 4
-            elif kind in ("monitoring_metric", "interface_counters", "security_detection"):
                 priority = 3
+            elif kind in _MONITORING_RECORDS:
+                priority = 5
+            elif kind in ("monitoring_metric", "interface_counters", "security_detection"):
+                priority = 4
             else:
                 priority = 0
             device = row.get("local_device")

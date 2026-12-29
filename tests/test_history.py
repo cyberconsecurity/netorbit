@@ -700,3 +700,16 @@ def test_disconnected_fortiswitch_retains_counter_totals_across_restart():
     row = recovered[HUB]["evidence"][0]
     assert row["context"]["counters"] == {"rx_packets": "18446744073709551614"}
     assert row["context"]["measurement_state"] == "retained"
+
+
+def test_open_problems_and_use_are_kept_before_learned_addresses():
+    from custom_components.netorbit.history import _ranked_evidence
+
+    row = lambda kind, **context: {"relationship_type": kind, "local_device": "hub:a", "freshness": "current", "context": context}  # noqa: E731
+    evidence = [row("security_detection", event_id="1"), row("mac_reachability", fdb_id=1), row("monitoring_problem", event_id="2", suppressed=True),
+                row("monitoring_metric", item_id="3"), row("monitoring_metric", item_id="4", usage="disk"), row("monitoring_problem", event_id="5"),
+                row("physical_cabling")]
+    order = [entry[2] for entry in _ranked_evidence({"hub:a": {"evidence": evidence}})]
+    assert order[0]["relationship_type"] == "physical_cabling"
+    assert {item["context"].get("event_id") or item["context"].get("item_id") for item in order[1:3]} == {"4", "5"}
+    assert order[3]["relationship_type"] == "mac_reachability" and order[-1]["context"]["suppressed"]

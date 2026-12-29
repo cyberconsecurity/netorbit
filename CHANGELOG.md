@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Performance shows one line per device and trouble: what is wrong, since when, and whether it is getting worse against the same hour a week ago. A device that doesn't answer explains its other warnings. Licenses, services and similar warnings fold into their own list.
+- Performance forecasts when a disk fills up from a week of history. Coverage and sensor tables fold to the bottom.
+- Zabbix CPU, memory and disk use is averaged for the last hour, yesterday and a week ago with `history.get`. FortiGate `fgate.cpu.util` and `fgate.memory.util` items are read too.
+- Open problems and use readings are stored before learned addresses, so a full store no longer drops them first.
+- Virtual shows each running guest's CPU and memory use, and a container's disk use.
+- Free memory reported as `vm.memory.size[pavailable]` is no longer read as memory in use.
+- TAP/Monitoring starts with one line per TAP output: what it watches, where it goes, whether the receiving end gets traffic now, and the date each direction was last proven by a packet check. A dated check no longer drops out after 15 minutes.
+- A sensor without an interface inventory reports the traffic of its cabled port, matched by the port name in the Zabbix item.
+- A second list shows the firewall's links the TAP does not watch and how many devices are behind each.
+- The FortiGate SPAN panel shows only when a SPAN is recorded.
+
 ## 2026.12.0rc31
 
 - Wireless starts with one line per access point: how it connects back, how many devices it has, its weakest signal and how many are weak. A second list names the devices with a weak signal. Weak is below -75 dBm, or `wireless_limits.minimum_signal_dbm`.

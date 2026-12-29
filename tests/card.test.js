@@ -1784,10 +1784,68 @@ test("Capture details separate missing ingress, application processing and recei
   ], topology_collections: { zabbix_items: { status: "failed", reasons: ["request_timeout"] } } }),
   atlasState(sensor, "Lab Sensor"), atlasState(unrelated, "Other Sensor")];
   const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null);
-  assert.match(html, /0 of 1 directions seen/);
+  assert.match(html, /No recent reading|No traffic counter/);
   assert.match(html, /RX unverified[\s\S]*No Zeek packets processed in this sample/);
   assert.match(html, /Collector availability[\s\S]*Zabbix items failed[\s\S]*Collection timed out/);
   assert.doesNotMatch(html, /No RX in this sample|Receiver receipt reported|Unrelated positive processing|Packet loss/);
+});
+
+test("Performance groups each device's trouble and says whether it is getting worse", () => {
+  const row = (kind, key, context, extra) => atlasRow(kind, key, null, null, null, { layer: "monitoring", ...context }, { source: "zabbix_items", ...extra });
+  const problem = (key, name, severity, started_at, context) => row("monitoring_problem", key, { name, severity, category: "operational", started_at, ...context }, { source: "zabbix_problems" });
+  const use = (key, usage, k, value, past, extra) => row("monitoring_metric", key, { usage, key: k, name: k, value, units: "%", supported: true, average_1h: value, ...past }, extra);
+  const nas = "00:00:5e:00:53:91", laptop = "00:00:5e:00:53:92", states = [
+    atlasState("hub:gateway", "Firewall", { topology_role: "gateway", relationship_evidence: [problem("hub:gateway", "Service [IPS]: License status is Expired (10)", 3, "2026-01-01T00:00:00+00:00")] }),
+    atlasState("hub:sw", "Switch", { topology_role: "switch", relationship_evidence: [
+      problem("hub:sw", "ICMP Ping: Unavailable by ICMP ping", 4, "2026-01-02T00:00:00+00:00"), problem("hub:sw", "Interface Port 4: Link down", 3, "2026-01-02T00:00:05+00:00"),
+      problem("hub:sw", "Memory is high <b>", 3, "2026-01-02T00:00:05+00:00", { suppressed: true })] }),
+    atlasState("hub:host", "Host", { topology_role: "switch", relationship_evidence: [use("hub:host", "cpu", "system.cpu.util", 96, { average_7d_ago: 95 }), use("hub:host", "memory", "vm.memory.util", 40, { average_7d_ago: 41 })] }),
+    atlasState(nas, "Store", { kind: "device", relationship_evidence: [use(nas, "disk", "vfs.fs.dependent.size[/data,pused]", 90, { average_7d_ago: 83 }), use(nas, "disk", "vfs.fs.size[/old,pused]", 99, { average_7d_ago: 50 }, { freshness: "stale" }),
+      problem(nas, "FS [/data]: Space is critically low", 3, "2026-01-03T00:00:00+00:00")] }),
+    atlasState(laptop, "Laptop", { kind: "device", sleepy: true, relationship_evidence: [problem(laptop, "Unavailable by ICMP ping", 4, "2026-01-04T00:00:00+00:00")] }),
+  ];
+  const html = NO.noPerformanceFindings(NO.netorbitAtlasIndex(states), {}), table = (name) => (html.split(`aria-label="${name}"`)[1] || "").split("</table>")[0].split("<tr>").slice(2)
+    .map((item) => item.split("</td>").slice(0, -1).map((cell) => cell.replace(/<details[\s\S]*<\/details>/, "").replace(/<[^>]+>/g, "").trim()));
+  assert.deepEqual(table("Performance findings").map((cells) => [cells[0], cells[1], cells[2], cells[4]]), [
+    ["Switch", "Unavailable by ICMP ping", "Not responding", "—"],
+    ["Host", "CPU 96% used", "CPU high", "Steady +1.0 points in 7 days"],
+    ["Store", "Disk /data 90% used", "Filling up", "Getting worse +7.0 points in 7 days"]]);
+  assert.deepEqual(table("Disks filling up").map((cells) => [cells[0], cells[1], cells[4]]), [["Store", "/data", "10 days"]]);
+  assert.deepEqual(table("Other open warnings").map((cells) => [cells[0], cells[2]]), [["Laptop", "Asleep or off"], ["Firewall", "Average"]]);
+  assert.ok(html.includes("Interface Port 4: Link down") && !html.includes("Memory is high"), "related warnings fold in, suppressed ones stay out");
+});
+
+test("Monitoring says whether each TAP output receives traffic, when a direction was proven, and what is not watched", () => {
+  const tap = "tap:fixture", fw = "hub:gateway", put = (kind, a, ai, b, bi, context, extra) => atlasRow(kind, a, ai, b, bi, { layer: "monitoring", ...context }, extra);
+  const at = (out) => ({ tap_id: tap, output: out }), copy = (from, to, out) => put("monitor_copy", tap, from, tap, out, { observed_direction: { from, to } });
+  const cable = (out, port) => put("monitor_cabling", tap, out, "hub:sensor", port, { remote_device_resolution: "resolved" });
+  const counter = (out, port, value, extra) => put("capture_telemetry", "hub:sensor", port, null, null, { ...at(out), key: `net.if.in[${port}]`, value, units: "bps", stage: "interface_ingress", observation: value ? "observed" : "no_ingress_in_sample" }, extra);
+  const proof = (out, from, to, observed_at) => put("capture_delivery", tap, out, tap, from, { ...at(out), observed_direction: { from, to } }, { observed_at, freshness: "stale" });
+  const states = [
+    atlasState(fw, "Firewall", { topology_role: "gateway", relationship_evidence: [
+      atlasRow("physical_cabling", fw, "wan1", tap, "B1"), atlasRow("physical_cabling", "hub:isp", null, tap, "A1"),
+      atlasRow("protocol_adjacency", fw, "wan1", "hub:isp", null), atlasRow("protocol_adjacency", fw, "lan1", "hub:core", "Port 1")] }),
+    atlasState("hub:isp", "Provider", { topology_role: "isp" }), atlasState("hub:core", "Core", { topology_role: "switch", link: fw }), atlasState("hub:sensor", "Sensor"),
+    atlasState("hub:ap", "Radio", { topology_role: "access_point", link: "hub:core" }), atlasState("00:00:5e:00:53:f1", "Phone", { kind: "device", link: "hub:ap" }),
+    atlasState(tap, "Lab TAP", { relationship_evidence: [
+      ...["C1", "C2", "C3", "C4", "C5", "D1"].flatMap((out) => [put("tap_port", tap, out, null, null, { port_role: "monitor_output" }), copy("A1", "B1", out), copy("B1", "A1", out)]),
+      cable("C1", "e1"), counter("C1", "e1", 18e6), counter("C1", "bridge0", 0, { observed_at: new Date().toISOString() }), proof("C1", "A1", "B1", "2026-01-05T12:00:00+00:00"), proof("C1", "B1", "A1", "2026-01-05T12:00:00+00:00"),
+      cable("C2", "e2"), counter("C2", "e2", 0), cable("C3", "e3"), counter("C3", "e3", 5e6, { freshness: "stale" }), cable("C4", "e4"),
+      cable("C5", "e5"), put("capture_telemetry", "hub:sensor", null, null, null, { ...at("C5"), key: "corelight.suricata_packets_s", value: 1383, units: "!pps", stage: "application_processing" }),
+      put("capture_telemetry", "hub:sensor", null, null, null, { ...at("C4"), key: "corelight.suricata_packets", value: 9000, units: "packets", stage: "application_processing" })] }),
+  ];
+  const html = NO.netorbitAtlasPanels(states, "monitoring", {}, () => null), table = (name) => (html.split(`aria-label="${name}"`)[1] || "").split("</table>")[0].split("<tr>").slice(2)
+    .map((row) => row.split("</td>").slice(0, -1).map((cell) => cell.replace(/<[^>]+>/g, "").trim()));
+  const rows = table("TAP outputs");
+  assert.equal(rows[0][1], "Provider ↔ Firewall wan1");
+  assert.equal(rows[0][2], "Sensor e1");
+  assert.match(rows[0][3], /^Receiving 18 Mb\/s$/);
+  assert.equal(rows[0][5], `2 of 2 · ${new Date("2026-01-05T12:00:00+00:00").toLocaleDateString()}`, "a dated check stays visible after it stops being current");
+  assert.deepEqual(rows.slice(1).map((row) => [row[0], row[3].replace(/ [\d.]+ .?b\/s$/, "")]), [["C2", "No traffic"], ["C3", "No recent reading"], ["C4", "No traffic counter"], ["C5", `Receiving ${(1383).toLocaleString()} pps`], ["D1", "Not connected"]],
+    "a packet total alone does not prove traffic now");
+  assert.deepEqual(table("Links the TAP does not watch"), [["Core", "lan1", "1"]]);
+  const sensor = NO.netorbitEvidenceGraph(states, "monitoring").nodes.find((node) => node.label === "Sensor" && node.lines.some((line) => line.startsWith("Receiving")));
+  assert.ok(sensor.lines.includes("Receiving · 18 Mb/s"));
 });
 
 test("Monitoring separates current omissions, prior carry-forward gaps and live collection", () => {

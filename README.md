@@ -256,6 +256,10 @@ The hub sensor's `relationship_evidence` includes the reporting device and inter
 
 Logical lists each network the FortiGate routes, with its addresses, VLAN and the devices on it, and a grid of which networks its rules let start a connection to which: Open (any address and service), Limited (only some addresses, services, times or users) or Blocked. The grid is read from the rules in order and does not test traffic. A FortiGate tunnel shows its live state, which needs read access to VPN in the API user's profile.
 
+Performance lists what is slow, overloaded or failing, one line per device and trouble, from open Zabbix problems and current readings. CPU, memory and disk use is compared with the same hour a week ago, or yesterday until there is a week of history. The Zabbix token needs `history.get`.
+
+TAP/Monitoring draws the path from each tapped link to its sensor, and lists for each TAP output whether the receiving end gets traffic now. Counters can't tell the two directions of a link apart, so each direction shows the date of its last packet check. Links of the firewall that the TAP doesn't watch are listed below.
+
 Wireless draws how each access point reaches the gateway, by cable or by mesh, and lists each one with its device count and weakest signal. Devices below -75 dBm are named separately. Set `wireless_limits: { minimum_signal_dbm: -70 }` on the card to use your own limit.
 
 Virtual draws each Proxmox host with its ports, bridges and the switch ports they lead to, and lists every guest below with its state, networks, addresses and the switch port it depends on. A switch port marked "likely" was worked out from the MAC addresses heard there, not recorded as a cable.

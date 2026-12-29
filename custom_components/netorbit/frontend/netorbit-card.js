@@ -886,7 +886,7 @@ function noDuration(seconds) {
 /** A metric value with a readable unit. Zabbix units keep their meaning. */
 function noMeasure(value, units) {
   if (value == null) return "";
-  const v = Number(value), unit = units || "";
+  const v = Number(value), unit = String(units || "").replace(/^!/, "");  // Zabbix: "!" means don't scale.
   if (!Number.isFinite(v)) return `${value} ${unit}`.trim();
   if (unit === "bps") return noBits(v);
   const magnitude = Math.abs(v);
@@ -1911,6 +1911,7 @@ function noCaptureStates(index) {
     record.processing = [...processors].flatMap((key) => zeek.get(key) || []);
     const same = (row, cable) => index.canon(row.local_device) === index.canon(cable.remote_device)
       && index.port(row.local_device, row.local_interface) === index.port(cable.remote_device, cable.remote_interface);
+    record.same = same;
     record.receiving = new Map(record.cables.map((cable) => {
       const c = cable.context, reported = c.capture_interface || {};
       const readings = record.counters.filter((row) => same(row, cable) && verified(row) && row.context.stage === "operational_link"
@@ -1931,6 +1932,26 @@ function noCaptureStates(index) {
     record.outputLink = values.size === 1 ? [...values][0] : values.size ? "conflicting" : "unknown";
   }
   return [...outputs.values()].sort((a, b) => noNatural(a.tap, b.tap) || noNatural(a.output, b.output));
+}
+
+/** Whether the receiving end of a TAP output gets traffic now, from its own counters. */
+function noTapReceipt(record) {
+  if (!record.copies.length) return { kind: "off", text: record.cables.length ? "Cabled, no copy configured" : record.outputLink === "up" ? "Link up, configuration unknown" : "Unused output", reading: "", at: null };
+  if (!record.cables.length) return { kind: "off", text: "Not connected", reading: "", at: null };
+  if (!record.cables.some((row) => row.classification === "confirmed" && row.freshness === "current")) return { kind: "warn", text: "Cabling unresolved", reading: "", at: null };
+  const rate = (c) => /(?:bps|pps|\/s)$/i.test(c.units || "") && c.value != null;
+  const samples = record.counters.filter((row) => { const c = row.context;
+    return c.stage === "interface_ingress" && (rate(c) || c.observation) && record.cables.some((cable) => record.same(row, cable)) || c.stage === "application_processing" && String(c.key).startsWith("corelight.suricata_packets") && rate(c); });
+  // Only the port the TAP cable is plugged into. A bridge behind it counts almost nothing of what it forwards.
+  const wire = samples.filter((row) => row.context.stage === "interface_ingress" && record.cables.some((cable) => record.same(row, cable)));
+  const order = (rows) => rows.slice().sort((a, b) => Number(b.freshness === "current") - Number(a.freshness === "current") || (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0));
+  const row = order(samples.some((item) => item.freshness === "current") ? samples.filter((item) => item.freshness === "current" && (wire.every((other) => other.freshness !== "current") || wire.includes(item))) : samples)[0];
+  const down = [...record.receiving.values()].some((item) => ["down", "lower_layer_down", "not_present"].includes(item.state));
+  if (down) return { kind: "bad", text: "Link down", reading: "", at: row ? row.observed_at : null };
+  if (!row) return { kind: "warn", text: "No traffic counter", reading: "", at: null };
+  const c = row.context, reading = rate(c) ? noMeasure(c.value, c.units) : "", at = row.observed_at;
+  if (row.freshness !== "current" || row.classification !== "confirmed") return { kind: "warn", text: "No recent reading", reading, at };
+  return c.observation === "observed" || c.value > 0 && rate(c) ? { kind: "good", text: "Receiving", reading, at } : { kind: "bad", text: "No traffic", reading, at };
 }
 
 /** Endpoints → inline pairs → outputs → capture interface → bridge → guest, or straight to a sensor. */
@@ -1992,6 +2013,8 @@ function noCaptureGraph(entities, filters, names) {
       const down = ["down", "lower_layer_down", "not_present"].includes(status.state);
       target.lines = [status.state === "up" ? `Link up${speed ? " · " + noSpeedText(speed) : ""}`
         : down ? "Link down" : ["stale", "conflicting"].includes(status.state) ? `Link state ${status.state}` : "Link state not reported"];
+      const receipt = noTapReceipt(record);
+      if (record.cables.length === 1 && !down) target.lines.push([receipt.text, receipt.kind === "good" && receipt.reading].filter(Boolean).join(" · "));
       link(node, target, noGraphPort(node, "Cable", { side: "right" }), noGraphPort(target, port == null ? "Port not reported" : port), "monitor_cabling", row, { down });
     }
   }
@@ -2160,7 +2183,8 @@ function noGuestPanels(index, filters) {
         path: ports.map((port) => { const link = cables.find((item) => item.key === port), name = JSON.parse(port)[1];
           return link ? { name, to: `${index.label(link.peer)} ${index.port(link.peer, link.peerPort) || ""}`.trim(), basis: basis(link) } : { name }; }) };
     });
-    const guest = { label: index.label(key), kind: `${c.kind === "lxc" ? "LXC" : "VM"} ${c.vmid == null ? "" : c.vmid}`.trim(), status: c.status, uptime: c.uptime, stale: row.freshness === "stale", links };
+    const guest = { label: index.label(key), kind: `${c.kind === "lxc" ? "LXC" : "VM"} ${c.vmid == null ? "" : c.vmid}`.trim(), status: c.status, uptime: c.uptime, stale: row.freshness === "stale", links,
+      use: [["CPU", c.cpu_pct], ["memory", c.memory_pct], ["disk", c.disk_pct]].filter(([, value]) => value != null).map(([name, value]) => `${name} ${Math.round(value)}%`) };
     const text = [guest.label, guest.kind, guest.status, lane.label, ...links.flatMap((link) => [link.network, ...link.ips, ...link.path.flatMap((path) => [path.name, path.to])])].join(" ").toLowerCase();
     guest.shown = terms.every((term) => text.includes(term)) && (!vlan || links.some((link) => String(link.vlan) === vlan)) && (!subnet || links.some((link) => link.ips.some((ip) => ip.includes(subnet))));
     lane.guests.push(guest);
@@ -2172,7 +2196,7 @@ function noGuestPanels(index, filters) {
     const running = lane.guests.filter((guest) => guest.status === "running").length;
     return noPanel([lane.label, lane.status && noSentence(lane.status), `${running} of ${lane.guests.length} running`].filter(Boolean).join(" · "), shown.length ? noTable(["Guest", "State", "Networks and addresses", "Depends on"], shown.map((guest) => [
       `<b>${noEsc(guest.label)}</b><br>${noMissing(guest.kind)}`,
-      `${noState(guest.status === "running" ? "good" : "off", noSentence(guest.status || "not reported"))}${guest.status === "running" && guest.uptime != null ? `<br>${noMissing(`Up ${noDuration(guest.uptime)}`)}` : ""}${guest.stale ? ` ${noMissing("stale")}` : ""}`,
+      `${noState(guest.status === "running" ? "good" : "off", noSentence(guest.status || "not reported"))}${guest.status === "running" && guest.uptime != null ? `<br>${noMissing(`Up ${noDuration(guest.uptime)}`)}` : ""}${guest.use.length ? `<br>${noMissing(guest.use.join(" · "))}` : ""}${guest.stale ? ` ${noMissing("stale")}` : ""}`,
       lines(guest, (link) => `${noEsc(link.network)} · ${link.off ? noMissing("disconnected") : link.ips.length ? noEsc(link.ips.join(", ")) : noMissing("no address seen")}`),
       lines(guest, (link) => link.path.length ? link.path.map((path) => path.to ? `${noEsc(`${path.name} → ${path.to}`)} ${noMissing(path.basis)}` : `${noEsc(path.name)} ${noMissing("switch port not known")}`).join("<br>") : noMissing("Stays inside the host")),
     ]), `Guests on ${lane.label}`) : `<p>${noMissing("No guests reported")}</p>`);
@@ -2935,8 +2959,8 @@ function noPerformance(index) {
       : d.partial ? "partial" : d.hosts.length ? all.length ? "healthy" : "empty" : d.switchInventory ? "fortiswitch" : unifi ? "controller" : "unmonitored";
     const find = (pattern) => d.metrics.filter((r) => r.freshness === "current" && pattern.test(r.context.key) && r.context.units === "%" && r.context.value != null)
       .sort((a, b) => String(b.observed_at).localeCompare(String(a.observed_at)) || noNatural(a.context.key, b.context.key))[0];
-    d.cpuReading = find(/^system\.cpu\.util(?:\[(?:(?:all)?,(?:util|system,user)?(?:,avg1)?)?\])?$/);
-    d.memoryReading = find(/^vm\.memory\.(util|utilization|size)/);
+    d.cpuReading = find(/^system\.cpu\.util(?:\[(?:(?:all)?,(?:util|system,user)?(?:,avg1)?|snmp)?\])?$|^fgate\.cpu\.util/);
+    d.memoryReading = find(/^(?:vm\.memory\.(?:util|utilization)\b|vm\.memory\.size\[pused\]|fgate\.memory\.util)/);
     const controller = d.controller && d.controller.freshness === "current" ? unifi : {};
     d.cpu = d.cpuReading ? d.cpuReading.context.value : controller.cpu_pct;
     d.memory = d.memoryReading ? d.memoryReading.context.value : controller.memory_pct;
@@ -3024,81 +3048,139 @@ const noState = (kind, text) => `<span class="atlas-pill ${kind}">${noEsc(text)}
 const noMissing = (text = "Not reported") => `<span class="atlas-none">${noEsc(text)}</span>`;
 const noPanel = (title, body, note) => `<section class="atlas-panel"><h3>${noEsc(title)}</h3>${note ? `<p class="atlas-meta">${noEsc(note)}</p>` : ""}${body}</section>`;
 
+/** What a monitor problem is about, from its own wording. Anything else is a configuration or housekeeping warning. */
+const NO_PROBLEM_TOPICS = [
+  ["services", /licen[cs]e status|startup type|windows updates|bitlocker|defender|ntpsec|telemetry is missing|dhcp is disabled|dns replies/i],
+  ["down", /unavailable by icmp|agent is not available|active checks are not available|nodata for|no snmp data|not responding|host is unreachable/i],
+  ["link", /link down|\b(?:port|interface)\b.*(?:error|discard|speed|utili|bandwidth|usage)|error rate/i],
+  ["slow", /latency|response time|ping loss|packet loss|\bslow|round.?trip/i],
+  ["memory", /memory|\bswap\b/i],
+  ["disk", /\bspace\b|\binodes?\b|disk (?:is|usage|utili)|\bfs \[/i],
+  ["cpu", /\bcpu\b|processor load|load average/i],
+  ["service", /stopped|is down|degraded|failed|unhealthy|last seen more than|has been restarted|ratio of non-2xx|uptime below/i],
+];
+const NO_TOPIC_STATE = { down: "Not responding", link: "Link trouble", slow: "Slow", disk: "Filling up", memory: "Memory high", cpu: "CPU high", service: "Failing", guest: "Overloaded" };
+const NO_USAGE_LIMITS = { cpu: 85, memory: 90, disk: 80 };
+
+/** Whether use is rising, against the same hour a week ago or, failing that, yesterday. */
+function noUsageTrend(c) {
+  const [then, days] = c.average_7d_ago != null ? [c.average_7d_ago, 7] : [c.average_1d_ago, 1];
+  if (then == null || c.average_1h == null) return null;
+  const change = c.average_1h - then, matters = c.usage === "disk" ? 1 : 10;
+  return { change, days, way: change >= matters ? "worse" : change <= -matters ? "better" : "steady" };
+}
+const noTrendText = (trend) => !trend ? noMissing("Not enough history")
+  : `${trend.way === "steady" ? noEsc("Steady") : noState(trend.way === "worse" ? "warn" : "good", trend.way === "worse" ? "Getting worse" : "Improving")} ${
+    noEsc(`${trend.change >= 0 ? "+" : "−"}${Math.abs(trend.change).toFixed(1)} points in ${trend.days === 1 ? "a day" : "7 days"}`)}`;
+const noUsageName = (c) => c.usage !== "disk" ? { cpu: "CPU", memory: "Memory" }[c.usage] : `Disk ${(/\[["']?([^"',\]]+)/.exec(/\bFS \[(.+?)\]:/.test(c.name || "") ? `[${/\bFS \[(.+?)\]:/.exec(c.name)[1]}` : c.key || "") || [])[1] || ""}`.trim();
+
+/** One line per device and trouble, worst first, with whether it is getting worse. */
 function noPerformanceFindings(index, filters, topologyOpen, wirelessLimits = {}) {
-  const { devices } = noPerformance(index), findings = [];
-  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
-  const deviceLink = (key, port) => `<button type="button" data-performance-device="${noEsc(key)}" data-performance-port="${noEsc(port)}">${noEsc(index.label(key))}</button>`;
-  const add = (key, port, metric, value, evidence, rank, basis) => {
-    if (!terms.every((term) => [key, index.label(key), index.address(key), port, metric].join(" ").toLowerCase().includes(term))) return;
-    findings.push({ key, port, metric, value, evidence, rank, basis });
+  const { devices } = noPerformance(index), groups = new Map(), readings = [], filling = [];
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean), application = filters.category === "application";
+  const link = (key, port) => `<button type="button" data-performance-device="${noEsc(key)}" data-performance-port="${noEsc(port)}">${noEsc(index.label(key))}</button>`;
+  const wide = terms.length || (filters.scope || "infrastructure") !== "infrastructure";
+  const infrastructure = (key) => ["Router", "Switch", "Firewall", "Gateway", "Access point", "Proxmox host", "ISP"].includes(index.role(key));
+  const asleep = (key) => { const state = index.states.get(key); return !!state && state.attributes.sleepy === true; };
+  const matches = (key, text) => terms.every((term) => [key, index.label(key), index.address(key), text].join(" ").toLowerCase().includes(term));
+  const group = (key, topic) => noMap(groups, JSON.stringify([key, topic]), () => ({ key, topic, members: [], rank: 0, since: null, port: null, trend: null, value: "" }));
+  const add = (key, topic, member) => {
+    const item = group(key, topic);
+    item.members.push(member);
+    if (member.port && !item.port) item.port = member.port;
+    if (member.rank > item.rank) item.rank = member.rank;
+    if (member.since && (!item.since || member.since < item.since)) item.since = member.since;
   };
+  const source = (row) => [noAtlasSource(row.source), noAge(row.observed || row.observed_at), row.freshness === "current" ? "" : noSentence(row.freshness)].filter(Boolean).join(" · ");
   for (const d of devices.values()) {
     for (const row of d.active) {
-      const c = row.context;
+      const c = row.context, topic = (NO_PROBLEM_TOPICS.find(([, pattern]) => pattern.test(c.name || "")) || [c.category === "performance" ? "guest" : "services"])[0];
       if (filters.category && c.category && c.category !== filters.category) continue;
-      add(d.key, row.local_interface, c.name, NO_ZABBIX_SEVERITY[c.severity] || "Unclassified", {
-        source: row.source, observed_at: c.started_at || row.observed_at, freshness: row.freshness,
-      }, 5 + (c.severity || 0), "Open monitor problem since");
+      add(d.key, topic, { text: String(c.name || "Unnamed problem").replace(/^[\w ]+: (?=Unavailable by)/, ""), rank: c.severity == null ? 1 : c.severity, since: c.started_at || row.observed_at, detail: `${NO_ZABBIX_SEVERITY[c.severity] || "Unclassified"} · ${noAtlasSource(row.source)}`, problem: true });
     }
-    if (filters.category === "application") continue;
-    if (!terms.length && (filters.scope || "infrastructure") === "infrastructure" &&
-        !["Router", "Switch", "Firewall", "Gateway", "Access point", "Proxmox host", "ISP"].includes(index.role(d.key))) continue;
-    for (const p of d.ports.values()) {
-      for (const [field, reading] of Object.entries(p.readings)) {
-        const counter = /_(errors|discards)$/.test(field);
-        const rate = counter && NO_RATE_UNITS.has(reading.units);
-        if (field !== "speed" && !counter && reading.utilization == null) continue;
-        if (counter && !reading.value) continue;
-        const rank = reading.freshness === "current" ? reading.utilization >= 80 ? 4 : rate ? 3 : 0 : 0;
-        add(d.key, p.name, field === "speed" ? "Reported link speed" : counter ? NO_PORT_READINGS[field] : `${NO_PORT_READINGS[field]} utilization`,
-          noReadingText(reading), reading, rank, rate ? "Sampled rate" : counter ? "Reported counter or sample" : "Snapshot");
-      }
-    }
-    for (const [label, value, row] of [
-      ["CPU utilization", d.cpu, d.cpuReading || d.controller], ["Memory utilization", d.memory, d.memoryReading || d.controller],
-    ]) if (Number.isFinite(value) && row) add(d.key, null, label, noMeasure(value, "%"), row, value >= 80 ? 4 : 0, "Snapshot");
+    if (application) continue;
     for (const row of d.metrics) {
       const c = row.context;
-      if (/^vfs\.fs\.(size|get)/.test(c.key || "") && Number.isFinite(c.value))
-        add(d.key, row.local_interface, c.name || c.key, noMeasure(c.value, c.units), row, c.units === "%" && c.value >= 80 && /pused/.test(c.key) ? 4 : 0, "Snapshot");
+      if (!c.usage || !Number.isFinite(c.value)) continue;
+      const trend = noUsageTrend(c), value = c.average_1h == null || c.usage === "disk" ? c.value : c.average_1h, name = noUsageName(c);
+      if (row.freshness === "current" && value >= NO_USAGE_LIMITS[c.usage] && (wide || infrastructure(d.key) || c.usage === "disk"))
+        add(d.key, c.usage, { text: `${name} ${noMeasure(value, "%")} used`, rank: value >= 95 ? 4 : value >= 90 ? 3 : 2, detail: source(row), usage: value, trend });
+      else readings.push([d.key, null, name, noMeasure(value, "%"), trend, row]);
+      if (c.usage === "disk" && row.freshness === "current" && trend && trend.days === 7 && trend.change >= 0.5 && value < 100) filling.push({ key: d.key, name, value, trend, days: (100 - value) / (trend.change / 7) });
+    }
+    const controller = d.controller && d.controller.freshness === "current" ? d.controller : null;
+    if (controller) for (const [topic, name, value, taken] of [["cpu", "CPU", controller.context.cpu_pct, d.cpuReading], ["memory", "Memory", controller.context.memory_pct, d.memoryReading]]) {
+      if (!Number.isFinite(value) || taken) continue;
+      if (value >= NO_USAGE_LIMITS[topic]) add(d.key, topic, { text: `${name} ${noMeasure(value, "%")} used`, rank: value >= 95 ? 4 : 3, detail: source(controller), usage: value });
+      else readings.push([d.key, null, name, noMeasure(value, "%"), null, controller]);
+    }
+    for (const p of d.ports.values()) for (const [field, reading] of Object.entries(p.readings)) {
+      const counter = /_(errors|discards)$/.test(field), rate = counter && NO_RATE_UNITS.has(reading.units);
+      if (field === "speed" || !counter && reading.utilization == null || counter && !reading.value) continue;
+      const current = reading.freshness === "current", name = counter ? NO_PORT_READINGS[field] : `${NO_PORT_READINGS[field]} utilization`;
+      if (current && (reading.utilization >= 80 || rate && reading.value >= 1) && (wide || infrastructure(d.key)))
+        add(d.key, "link", { text: `${p.name}: ${name} ${noReadingText(reading)}`, port: p.name, rank: reading.utilization >= 95 ? 4 : reading.utilization >= 80 ? 3 : 2, detail: source(reading) });
+      else if (wide || infrastructure(d.key)) readings.push([d.key, p.name, name, noReadingText(reading), null, reading]);
     }
   }
-  if (filters.category !== "application") for (const row of index.rows) {
-    if (row.relationship_type !== "wireless_association") continue;
-    const c = row.context, limit = wirelessLimits.maximum_retry_pct;
-    if (Number.isFinite(c.retry_pct) && c.retry_pct > 0)
-      add(row.remote_device, c.radio || c.band, `Wireless retries · ${index.label(row.local_device)}`, noMeasure(c.retry_pct, "%"), row,
-        row.freshness === "current" && Number.isFinite(limit) && c.retry_pct >= limit ? 3 : 0, "Snapshot");
+  if (!application) for (const row of index.rows) {
+    const c = row.context;
+    if (row.relationship_type === "guest_placement" && row.freshness === "current" && c.status === "running") {
+      const high = [["CPU", c.cpu_pct, 90], ["Memory", c.kind === "lxc" ? c.memory_pct : null, 90], ["Disk", c.disk_pct, 85]].filter(([, value, most]) => value >= most);
+      for (const [name, value] of high) add(index.canon(row.local_device), "guest", { text: `${name} ${noMeasure(value, "%")} used`, rank: value >= 95 ? 3 : 2, detail: source(row), usage: value });
+    }
+    if (row.relationship_type === "wireless_association" && Number.isFinite(c.retry_pct) && Number.isFinite(wirelessLimits.maximum_retry_pct) && row.freshness === "current" && c.retry_pct >= wirelessLimits.maximum_retry_pct)
+      add(index.canon(row.remote_device), "slow", { text: `Wireless retries ${noMeasure(c.retry_pct, "%")} · ${index.label(row.local_device)}`, port: c.radio || c.band, rank: 2, detail: source(row) });
   }
-  findings.sort((a, b) => b.rank - a.rank || noNatural(index.label(a.key), index.label(b.key)) || noNatural(a.port || "", b.port || "") || noNatural(a.metric, b.metric));
-  const table = (rows, label) => noTable(["Device", "Interface", "Metric", "Reading", "Severity", "Evidence", "History"], rows.map((f) => {
-    const { evidence: e } = f, time = e.observed || e.observed_at;
-    const d = devices.get(f.key), port = d && d.ports.get(f.port);
-    const history = (port ? port.metrics : d ? d.metrics : []).some((row) => row.context.item_id && row.context.supported !== false);
-    return [deviceLink(f.key, f.port), f.port ? noEsc(f.port) : "—", noEsc(f.metric), noEsc(f.value),
-      noState(f.rank >= 4 ? "bad" : f.rank >= 2 ? "warn" : "off", f.rank >= 5 ? "Monitor problem" : f.rank >= 4 ? "High" : f.rank >= 2 ? "Review" : "Information"),
-      noEsc([f.basis, time ? new Date(time).toLocaleString() : "time unavailable", noAtlasSource(e.source), noSentence(e.freshness)].filter(Boolean).join(" · ")),
-      history ? "In device details" : noMissing("Unavailable")];
-  }), label);
-  const actionable = findings.filter((f) => f.rank > 0), snapshots = findings.filter((f) => !f.rank);
-  const switches = [...devices.values()].filter((d) => d.switchInventory &&
+  // A device that doesn't answer explains its other warnings.
+  for (const down of [...groups.values()].filter((item) => item.topic === "down")) for (const [id, item] of [...groups]) {
+    if (item === down || item.key !== down.key || ["disk", "services"].includes(item.topic)) continue;
+    down.members.push(...item.members);
+    down.rank = Math.max(down.rank, item.rank);
+    groups.delete(id);
+  }
+  const all = [...groups.values()].filter((item) => matches(item.key, item.members.map((member) => member.text).join(" ")));
+  const quiet = all.filter((item) => item.topic === "services" || item.topic === "down" && asleep(item.key)), urgent = all.filter((item) => !quiet.includes(item));
+  const order = (a, b) => b.rank - a.rank || String(b.since || "").localeCompare(String(a.since || "")) || noNatural(index.label(a.key), index.label(b.key));
+  const rows = (items) => items.sort(order).map((item) => {
+    const members = item.members.sort((a, b) => b.rank - a.rank || (b.usage || 0) - (a.usage || 0)), top = item.topic === "down" ? members.find((member) => /icmp/i.test(member.text)) || members[0] : members[0];
+    const trend = (members.filter((member) => member.usage != null).sort((a, b) => b.usage - a.usage)[0] || {}).trend;
+    const shown = members.map((member) => `<li>${noEsc(member.text)} ${noMissing([member.detail, member.since && `since ${new Date(member.since).toLocaleString()}`].filter(Boolean).join(" · "))}</li>`).join("");
+    const state = item.topic === "services" ? NO_ZABBIX_SEVERITY[item.rank] || "Warning" : item.topic === "down" && asleep(item.key) ? "Asleep or off" : NO_TOPIC_STATE[item.topic];
+    return [link(item.key, item.port), `${noEsc(top.text)}<details data-keep="${noEsc(`performance:${item.key}:${item.topic}`)}"><summary>${members.length > 1 ? `${members.length - 1} more` : "Details"}</summary><ul>${shown}</ul></details>`,
+      noState(quiet.includes(item) ? "off" : item.rank >= 3 ? "bad" : "warn", state), item.since ? noEsc(noAge(item.since)) : noMissing("Now"),
+      ["disk", "memory", "cpu"].includes(item.topic) ? noTrendText(trend) : noMissing("—")];
+  });
+  const table = (items, label) => noTable(["Device", "What's wrong", "State", "Since", "Trend"], rows(items), label);
+  readings.sort((a, b) => noNatural(index.label(a[0]), index.label(b[0])) || noNatural(a[1] || "", b[1] || "") || noNatural(a[2], b[2]));
+  const plain = readings.filter(([key, port, name]) => matches(key, [port, name].join(" ")));
+  const soon = filling.filter((item) => item.days <= 365 && matches(item.key, item.name)).sort((a, b) => a.days - b.days);
+  return noPanel("What needs attention", urgent.length ? table(urgent, "Performance findings") : "<p>Nothing is slow, overloaded or failing in the available readings.</p>",
+    "Related warnings share a line. Trend compares the last hour with the same hour a week ago, or yesterday.") +
+    (soon.length ? noPanel("Filling up", noTable(["Device", "Disk", "Used", "Growth", "Full in about"], soon.map((item) => [link(item.key, null), noEsc(item.name.replace(/^Disk /, "")), noEsc(noMeasure(item.value, "%")),
+      noEsc(`+${item.trend.change.toFixed(1)} points in 7 days`), noState(item.days <= 30 ? "bad" : item.days <= 90 ? "warn" : "off", noDuration(item.days * 86400))]), "Disks filling up"),
+      "A straight line through one week. A cleanup or a large copy changes it.") : "") +
+    (quiet.length ? `<details class="atlas-panel" data-keep="performance-quiet"><summary>Other open warnings (${quiet.reduce((sum, item) => sum + item.members.length, 0)})</summary>${table(quiet, "Other open warnings")}</details>` : "") +
+    `<details class="atlas-panel" data-keep="performance-snapshots"><summary>Other readings (${plain.length})</summary>${noTable(["Device", "Interface", "Reading", "Value", "Trend", "Source"], plain.map(([key, port, name, value, trend, row]) =>
+      [link(key, port), port ? noEsc(port) : "—", noEsc(name), noEsc(value), trend ? noTrendText(trend) : noMissing("—"), noEsc(source(row))]), "Performance readings")}</details>
+    <button type="button" data-performance-topology aria-expanded="${!!topologyOpen}">${topologyOpen ? "Hide" : "Show"} troubleshooting topology</button>`;
+}
+
+/** Which devices and collectors the readings come from. */
+function noPerformanceCoverage(index, filters) {
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const switches = [...noPerformance(index).devices.values()].filter((d) => d.switchInventory &&
     terms.every((term) => [index.label(d.key), index.address(d.key), index.site(d.key), ...d.ports.keys()].join(" ").toLowerCase().includes(term)))
     .sort((a, b) => noNatural(index.label(a.key), index.label(b.key)));
   const coverage = [...noCollectorCoverage([...index.states.values()])].filter(([source]) => /^(zabbix_|snmp|unifi_|fortiswitch_)/.test(source));
-  return noPanel("Performance findings", actionable.length ? table(actionable, "Performance findings") : "<p>No actionable conditions in the available readings.</p>",
-    "Snapshot thresholds flag a reading for review. Open monitor problems and sampled history provide separate evidence.") +
-    (switches.length && filters.category !== "application" ? noPanel("Managed FortiSwitches",
-      noTable(["Switch", "Controller state", "Interfaces", "Measurement coverage"], switches.map((d) => {
-        const c = d.switchInventory.context;
-        return [deviceLink(d.key, null), c.switch_connected == null ? noMissing() : noState(c.switch_connected ? "good" : "warn", c.switch_connected ? "Connected" : "Disconnected"),
-          String(d.ports.size), noEsc(`${c.measurement_state === "available" ? "FortiSwitch counters available" : "FortiSwitch measurements unavailable"} · ${d.hosts.length ? d.partial ? "Partial Zabbix or interface coverage" : "Zabbix mapped" : "No mapped Zabbix host"}`)];
-      }), "Managed FortiSwitches")) : "") +
-    `<details class="atlas-panel" data-keep="performance-snapshots"><summary>Other readings (${snapshots.length})</summary>${table(snapshots, "Performance readings")}</details>
-    <details class="atlas-panel" data-keep="performance-coverage"><summary>Collector coverage</summary>${coverage.length
-      ? noTable(["Collector and operation", "Last successful read"], coverage.map(([source, result]) => [noEsc(noAtlasCollectionMessage(source, result)),
-        noEsc(result.last_success_at ? new Date(result.last_success_at).toLocaleString() : "Unavailable")]), "Performance collector coverage")
-      : "<p>No collector coverage was reported.</p>"}</details>
-    <button type="button" data-performance-topology aria-expanded="${!!topologyOpen}">${topologyOpen ? "Hide" : "Show"} troubleshooting topology</button>`;
+  return (switches.length ? noPanel("Managed FortiSwitches", noTable(["Switch", "Controller state", "Interfaces", "Measurement coverage"], switches.map((d) => {
+    const c = d.switchInventory.context;
+    return [`<button type="button" data-performance-device="${noEsc(d.key)}">${noEsc(index.label(d.key))}</button>`, c.switch_connected == null ? noMissing() : noState(c.switch_connected ? "good" : "warn", c.switch_connected ? "Connected" : "Disconnected"),
+      String(d.ports.size), noEsc(`${c.measurement_state === "available" ? "FortiSwitch counters available" : "FortiSwitch measurements unavailable"} · ${d.hosts.length ? d.partial ? "Partial Zabbix or interface coverage" : "Zabbix mapped" : "No mapped Zabbix host"}`)];
+  }), "Managed FortiSwitches")) : "") + noPanel("Collector coverage", coverage.length
+    ? noTable(["Collector and operation", "Last successful read"], coverage.map(([source, result]) => [noEsc(noAtlasCollectionMessage(source, result)),
+      noEsc(result.last_success_at ? new Date(result.last_success_at).toLocaleString() : "Unavailable")]), "Performance collector coverage")
+    : "<p>No collector coverage was reported.</p>");
 }
 
 function noIdentityPanel(index) {
@@ -3298,7 +3380,7 @@ function noCapturePanel(index, collections) {
     }
   }
   const operator = index.rows.filter((row) => row.relationship_type === "span_observation" && row.source === "manual_span");
-  const span = noPanel("FortiGate SPAN", (operator.length ? operator.map((row) => {
+  const span = !operator.length ? "" : noPanel("FortiGate SPAN", (operator.length ? operator.map((row) => {
     const from = index.endpoint(row, "local"), to = index.endpoint(row, "remote");
     const site = index.site(row.local_device), device = index.label(row.local_device);
     const forwarding = cabled.has(JSON.stringify(from));
@@ -3315,18 +3397,15 @@ function noCapturePanel(index, collections) {
   const outputs = records.map((record) => {
     const { copies, cables, deliveries, counters, processing } = record;
     const flows = [...new Set(copies.map(direction))];
-    const hasCable = cables.some(observed);
     const newest = (rows) => rows.slice().sort((a, b) => (Date.parse(b.observed_at) || 0) - (Date.parse(a.observed_at) || 0))[0];
     const latestDirections = flows.map((flow) => newest(deliveries.filter((row) => direction(row) === flow))).filter(Boolean);
-    const currentDirections = hasCable ? latestDirections.filter(observed).length : 0;
     const processingStages = counters.filter((row) => row.context.stage === "application_processing");
     const ingress = counters.filter((row) => ["interface_ingress", "guest_ingress"].includes(row.context.stage));
     const stage = (type) => counters.filter((row) => row.context.stage === type).map((row) =>
       describe(row, noSentence(row.context.observation), row.context.measurement_at));
-    const outputState = !flows.length ? cables.length ? "Cabled, no copy configured" : record.outputLink === "up" ? "Link up, configuration unknown" : "Unused output"
-      : !hasCable ? cables.length ? "Copy configured, cabling unresolved" : "Copy configured, no cable" : `${currentDirections} of ${flows.length} directions seen`;
+    const receipt = noTapReceipt(record);
     return `<details class="atlas-evidence-group" data-keep="${noEsc(JSON.stringify(["capture", record.tap, record.output]))}">
-      <summary><b>${noEsc(`${index.label(record.tap)} · ${record.output}`)}</b> ${noState(hasCable && currentDirections > 0 && currentDirections === flows.length ? "good" : "off", outputState)}</summary>
+      <summary><b>${noEsc(`${index.label(record.tap)} · ${record.output}`)}</b> ${noState(receipt.kind, receipt.text)}</summary>
       <dl>
       ${details("Configured replication", copies.length ? copies.map((row) => noEsc([direction(row), ...sourceTime(row), row.context.reference].filter(Boolean).join(" · "))) : [noMissing("No copy configured")])}
       ${details("Cable verification", cables.length ? cables.map((row) => noEsc([...index.endpoint(row, "remote").map((item, i) => i ? item : index.label(item)),
@@ -3359,7 +3438,52 @@ function noCapturePanel(index, collections) {
       report.last_success_at && `Last successful read ${noEvidenceTime(report.last_success_at)}`].filter(Boolean).join(" · "))}</li>`).join("")}</ul></details>` : "";
   const gaps = index.rows.filter((row) => row.relationship_type === "visibility_gap");
   const notes = new Set(gaps.map((row) => `${index.label(row.local_device)} · ${row.context.observed_direction ? direction(row) + " · " : ""}${row.context.detail}`));
-  return (outputs.length ? noPanel("Capture status", outputs.join(""), "A copied direction requires its own packet observation. Receiver receipt appears under each Corelight sensor.") : "") +
+  // What each output watches, by the devices on either side of the inline pair.
+  const beside = new Map(), watched = new Set();
+  for (const row of index.rows) {
+    if (row.relationship_type !== "physical_cabling") continue;
+    for (const [side, other] of [["local", "remote"], ["remote", "local"]]) {
+      if (!String(row[`${side}_device`]).startsWith("tap:") || !row[`${other}_device`]) continue;
+      const [peer, port] = index.endpoint(row, other);
+      beside.set(JSON.stringify([row[`${side}_device`], row[`${side}_interface`]]), [index.label(peer), port].filter(Boolean).join(" "));
+      watched.add(JSON.stringify([peer, port]));
+    }
+  }
+  const summary = records.map((record) => {
+    const flows = [...new Set(record.copies.map(direction))], receipt = noTapReceipt(record);
+    const pairs = [...new Set(record.copies.map((row) => [row.context.observed_direction.from, row.context.observed_direction.to].sort(noNatural)
+      .map((port) => beside.get(JSON.stringify([record.tap, port])) || port).join(" ↔ ")))];
+    const guests = record.paths.filter((row) => String(row.remote_device).includes(":guest:")).map((row) => index.label(row.remote_device));
+    const targets = record.cables.map((row) => { const [peer, port] = index.endpoint(row, "remote"); return [index.label(peer), port].filter(Boolean).join(" "); });
+    // A packet check proves a direction on its date. It doesn't expire, but it says nothing about now.
+    const proofs = flows.map((flow) => record.deliveries.filter((row) => direction(row) === flow).map((row) => Date.parse(row.observed_at)).filter(Number.isFinite).sort((a, b) => b - a)[0]).filter(Boolean);
+    return [`<b>${noEsc(record.output)}</b>`, pairs.length ? pairs.map(noEsc).join("<br>") : noMissing("Nothing"),
+      targets.length ? noEsc([...new Set(targets), ...new Set(guests)].join(" → ")) : noMissing("No cable"),
+      `${noState(receipt.kind, receipt.text)}${receipt.reading ? ` ${noEsc(receipt.reading)}` : ""}`, receipt.at ? noEsc(noAge(receipt.at)) : noMissing("—"),
+      !flows.length || !targets.length ? noMissing("—") : proofs.length ? noEsc(`${proofs.length} of ${flows.length} · ${new Date(Math.min(...proofs)).toLocaleDateString()}`) : noMissing("Not checked")];
+  });
+  const unwatched = new Map(), home = "hub:gateway";
+  if (watched.size) for (const row of index.rows) {
+    if (!["physical_cabling", "protocol_adjacency", "controller_uplink"].includes(row.relationship_type) || (row.context.layer || "physical") !== "physical" || row.classification === "conflicting" || !row.remote_device) continue;
+    for (const [side, other] of [["local", "remote"], ["remote", "local"]]) {
+      const [key, port] = index.endpoint(row, side), [peer] = index.endpoint(row, other);
+      if (key !== home || peer === home || port == null || String(peer).startsWith("tap:") || !index.known(row[`${other}_device`]) || /^fortilink$/i.test(port) || watched.has(JSON.stringify([key, port]))) continue;
+      noMap(unwatched, peer, () => new Set()).add(port);
+    }
+  }
+  const behind = (top) => { let count = 0; const seen = new Set([top]), queue = [top];
+    while (queue.length) { const at = queue.shift(); for (const [key, state] of index.states) if (state.attributes.link && !seen.has(key) && index.canon(state.attributes.link) === at) {
+      seen.add(key); queue.push(key); if (state.attributes.kind === "device") count++; } }
+    return count; };
+  const remote = [...index.states.keys()].filter((key) => index.role(key) === "Remote gateway");
+  const blind = [...unwatched].filter(([peer]) => !remote.includes(peer)).map(([peer, ports]) => { const count = behind(peer);
+    return [`<b>${noEsc(index.label(peer))}</b>`, noEsc([...ports].sort(noNatural).join(", ")), count ? noEsc(count) : noMissing("—")]; }).sort((a, b) => noNatural(a[0], b[0]));
+  return (outputs.length ? noPanel("What each TAP output delivers", noTable(["Output", "Watches", "Goes to", "Traffic now", "Read", "Directions checked"], summary, "TAP outputs") +
+      `<details data-keep="capture-evidence"><summary>Evidence for each output</summary>${outputs.join("")}</details>`,
+      "Traffic now comes from the counters at the receiving end. They can't tell the two directions apart, so each direction needs a packet check, shown with its date.") : "") +
+    (watched.size ? noPanel("Not watched by the TAP", (blind.length ? noTable([`Connected to ${index.label(home)}`, "Port", "Devices behind it"], blind, "Links the TAP does not watch") : "<p>Every known link of the firewall is watched.</p>") +
+      (remote.length ? `<p class="atlas-meta">${noEsc(remote.map((key) => index.label(key)).join(", "))}: a remote site's own traffic never crosses the TAP. Its VPN tunnel does, encrypted.</p>` : ""),
+      "Traffic on these links reaches a sensor only when it also crosses a watched link. Traffic between devices on the same switch, access point or host never does.") : "") +
     span + collectors + (notes.size ? `<details class="atlas-panel" data-keep="capture-gaps"><summary>Coverage gaps (${notes.size})</summary>
     <ul>${[...notes].slice(0, 30).map((line) => `<li>${noEsc(line)}</li>`).join("")}</ul></details>` : "");
 }
@@ -3936,7 +4060,11 @@ function netorbitAtlasPanels(entities, view, filters, names, ui = {}) {
       ${previous ? `<p>Evidence omitted by the prior snapshot was unavailable to carry forward after restart. Later reads can restore it.</p><ul>${previous}</ul>` : ""}</details>` : "";
     return noCapturePanel(index, noCollectorCoverage(entities)) + retention + noCorelightPanel(index, true);
   }
-  if (view === "performance") return (filters.category === "application" ? noCorelightPanel(index) : noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index));
+  if (view === "performance") {
+    if (filters.category === "application") return noCorelightPanel(index);
+    const rest = noPerformanceCoverage(index, filters) + noUnmappedPanel(index, ui.form || {}) + noCorelightPanel(index, true);
+    return `<details class="atlas-panel" data-keep="performance-coverage"><summary>Monitoring coverage and sensors</summary>${rest}</details>`;
+  }
   const collections = noCollectorCoverage(entities);
   if (view === "logical") {
     const incomplete = [...collections].filter(([source, reading]) => /^forti.*(?::|routes)/.test(source) && reading.status !== "success");
@@ -7602,5 +7730,5 @@ if (!window.customCards.find((c) => c.type === "netorbit-card")) {
     documentationURL: "https://github.com/cyberconsecurity/netorbit",
   });
 }
-if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields, netorbitAtlasIndex, netorbitAtlasRows, netorbitAtlasPanels, noAtlasCollectionMessage, noAtlasDetail, noAtlasLinks, noGraphInspector, noGraphReach, noHealthInspector, noMeasure, noPerformanceGraph, noTraceResult, noNetworks, noNetworkPanels, netorbitEvidenceGraph, netorbitEvidenceLayout, netorbitEvidenceSvg, netorbitVirtualGraph };
+if (typeof module !== "undefined") module.exports = { NetOrbitCard, noLayoutKey, noPortTitle, netorbitLayout, netorbitBalloonLayout, netorbitTreeLayout, netorbitSeparate, netorbitLiveStatus, netorbitPortView, netorbitHasPorts, noSpeed, noSpeedText, noMinutes, netorbitFocus, noGroupFor, noHeight, netorbitZoomView, netorbitScanMode, netorbitScanText, shareModel, netorbitShareSvg, netorbitDraw, netorbitRevealNode, netorbitRevealGlobal, noPartialPath, noShareType, noFramePump, noPrivateMac, noLink, noParseFields, netorbitAtlasIndex, netorbitAtlasRows, netorbitAtlasPanels, noAtlasCollectionMessage, noAtlasDetail, noAtlasLinks, noGraphInspector, noGraphReach, noHealthInspector, noMeasure, noPerformanceGraph, noTraceResult, noNetworks, noNetworkPanels, noPerformanceFindings, netorbitEvidenceGraph, netorbitEvidenceLayout, netorbitEvidenceSvg, netorbitVirtualGraph };
 console.info("%c NETORBIT %c " + NETORBIT_VERSION, "color:#0b1220;background:#34d399;font-weight:700", "color:#34d399");

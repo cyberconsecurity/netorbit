@@ -134,9 +134,10 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await view("monitoring");
   await geometry("monitoring"); await shot("monitoring");
   for (const text of ["Copy configured, no cable", "Unused output", "Corelight sensor, direct"]) assert.ok((await graph.innerText()).includes(text), text);
-  assert.match(await panels.innerText(), /1 of 3 directions seen/);
+  assert.match(await panels.innerText(), /Receiving 24 kb\/s[\s\S]*Not connected[\s\S]*1 of 3 ·[\s\S]*Not watched by the TAP/);
+  await panels.locator('details[data-keep="capture-evidence"] > summary').click();
   assert.match(await device("node-a · enp1s0").getAttribute("aria-label"), /Link up/);
-  const capture = panels.locator("details").filter({ has: page.locator("summary", { hasText: "lab-tap · M1" }) });
+  const capture = panels.locator("details.atlas-evidence-group").filter({ has: page.locator("summary", { hasText: "lab-tap · M1" }) });
   assert.strictEqual(await capture.locator("dl").isVisible(), false);
   await capture.locator("summary").click();
   const captureText = await capture.innerText();
@@ -164,11 +165,14 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await graph.isVisible(), false);
   const findings = card.getByRole("table", { name: "Performance findings", exact: true });
   assert.ok(await findings.isVisible());
-  assert.match(await findings.innerText(), /Port 4.*Receive errors/s);
+  assert.match(await findings.innerText(), /Log store[\s\S]*Filling up[\s\S]*Getting worse \+4.2 points[\s\S]*Workshop switch[\s\S]*Not responding/);
+  await findings.locator("details", { hasText: "Receive errors" }).first().locator("summary").click();
+  assert.match(await findings.innerText(), /Port 4: Receive errors 12.4 pps/);
+  assert.match(await card.getByRole("table", { name: "Disks filling up" }).innerText(), /Log store[\s\S]*\/data[\s\S]*12 days/);
   await shot("performance-findings");
   await card.getByRole("button", { name: "Show troubleshooting topology" }).click();
   await geometry("performance"); await shot("performance");
-  assert.strictEqual(await graph.locator(".atlas-box.overlay-problem").count(), 1, "default Performance is infrastructure");
+  assert.strictEqual(await graph.locator(".atlas-box.overlay-problem").count(), 3, "default Performance is infrastructure");
   assert.strictEqual(await graph.locator(".atlas-wire.load-high").count(), 1);
   await card.getByRole("combobox", { name: "Performance scope" }).selectOption("device");
   await query.fill("Log store");
@@ -200,6 +204,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await combined.count(), 0);
   await inspect.getByRole("button", { name: "RX errors history" }).first().click();
   await inspect.locator(".atlas-history").filter({ hasText: "Port 4 incoming errors" }).locator(".atlas-series").waitFor({ state: "attached" });
+  await panels.locator('details[data-keep="performance-coverage"] > summary').click();
   await panels.locator("[data-map-host]").nth(1).selectOption("hub:core");
   await panels.locator("[data-map-save]").nth(1).click();
   const saved = await page.evaluate(() => window.calls[window.calls.length - 1]);
@@ -327,7 +332,8 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
       assert.deepStrictEqual(peer, [["unifi:remote-switch", "controller_uplink", "Port 6"]]);
     }
     if (name === "monitoring") {
-      const output = panels.locator("details").filter({ has: page.locator("summary", { hasText: "lab-tap · M4" }) });
+      if (!await panels.locator('details[data-keep="capture-evidence"]').evaluate((node) => node.open)) await panels.locator('details[data-keep="capture-evidence"] > summary').click();
+      const output = panels.locator("details.atlas-evidence-group").filter({ has: page.locator("summary", { hasText: "lab-tap · M4" }) });
       await output.locator("summary").click();
       assert.match(await output.innerText(), /Archive publication[\s\S]*On schedule[\s\S]*Source inspection[\s\S]*Incomplete/);
       assert.doesNotMatch(await output.innerText(), /Receiver ingestion|Receipt reported/);
@@ -335,11 +341,13 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
       const receiver = panels.getByRole("table", { name: "Corelight receivers" });
       assert.match(await receiver.innerText(), /UTMStack[\s\S]*Fresh/);
       await panels.locator("summary", { hasText: "Corelight sensor: Second sensor" }).click();
-      assert.match(await panels.innerText(), /FortiGate SPAN[\s\S]*Second sensor[\s\S]*Receiver probe[\s\S]*Receiver ingestion is unverified/);
+      assert.match(await panels.innerText(), /Not watched by the TAP[\s\S]*Second sensor[\s\S]*Receiver probe[\s\S]*Receiver ingestion is unverified/);
     }
   }
   await view("performance");
   assert.strictEqual(await graph.isVisible(), false);
+  const rest = panels.locator('details[data-keep="performance-coverage"]');
+  if (!await rest.evaluate((node) => node.open)) await rest.locator(":scope > summary").click();
   assert.match(await card.getByRole("table", { name: "Managed FortiSwitches" }).innerText(), /Office switch[\s\S]*FortiSwitch measurements unavailable/);
   await card.getByRole("table", { name: "Performance findings", exact: true }).getByRole("button", { name: "Core switch" }).first().click();
   const total = inspect.locator('details[data-keep="Port 4:zabbix-counters"]');
@@ -366,7 +374,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await view("security");
   assert.match(await panels.innerText(), /No active security detections[\s\S]*Not configured/);
   await view("performance");
-  assert.match(await panels.innerText(), /sensor restarted/);
+  assert.match(await panels.locator('details[data-keep="performance-coverage"]').textContent(), /sensor restarted/);
   // A phone: the page itself never scrolls sideways.
   await page.setViewportSize({ width: 400, height: 860 });
   for (const name of ["physical", "logical", "virtual", "wireless", "monitoring", "performance", "security"]) {

@@ -508,3 +508,13 @@ async def test_host_is_the_device_that_uses_its_bridge_address(hass: HomeAssista
     targets = [(row["remote_device"], row["classification"]) for row in rows
                if row["relationship_type"] == "identity_match" and row["local_device"] == nas]
     assert targets == ([("proxmox:lab:node:pve1", "inferred")] if matched else [])
+
+
+def test_guest_use_is_a_share_of_what_the_guest_has():
+    from custom_components.netorbit.proxmox import parse_guests
+
+    base = {"node": "host1", "status": "running", "cpu": 0.253, "mem": 3, "maxmem": 4, "maxdisk": 100}
+    guests = parse_guests([{**base, "vmid": 1, "type": "qemu", "disk": 0}, {**base, "vmid": 2, "type": "lxc", "disk": 40},
+                           {**base, "vmid": 3, "type": "lxc", "status": "stopped", "disk": 0}, {**base, "vmid": 4, "type": "lxc", "cpu": "x", "mem": 9}], {}, "now")
+    use = {vmid: (guest.cpu_pct, guest.memory_pct, guest.disk_pct) for vmid, guest in guests.items()}
+    assert use == {1: (25.3, 75.0, None), 2: (25.3, 75.0, 40.0), 3: (None, None, None), 4: (None, None, None)}
