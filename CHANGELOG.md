@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc33
+
 - Security starts with what to fix first: one line per device with its missing protections, why they matter and how urgent they are. A warning silenced in Zabbix stays listed as known.
 - Repeated alerts about the same device share a line with their addresses, ports and count. The single alerts and their path traces are folded below.
 - Security lists what the internet can reach, from the firewall's rules and port forwards, with the alerts seen against it. It also shows when the firewall's own management answers on an internet interface.
