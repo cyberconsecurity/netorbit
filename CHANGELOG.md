@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc34
+
 - When there are more alerts than Atlas keeps, open ones stay before closed ones, then the more severe, then the newer. The newest low-severity alerts were dropped first before.
 - An open alert that is too old for the latest UTMStack read shows as "Was open" and is counted apart. Banners say when alert counts are a minimum.
 - FortiGuard add-ons that are pending or not licensed are counted in a note instead of listed as missing protection. The services a firewall needs, such as IPS, still are.
