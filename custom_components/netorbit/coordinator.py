@@ -147,6 +147,7 @@ from .fortinet import (
     fortiswitch_mac_rows,
     logical_read_path,
     parse_fortigate_logical,
+    policy_forwards,
     tunnel_state,
     parse_fortigate_ports,
     parse_fortiswitches,
@@ -2504,9 +2505,17 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                                 vdom=owners[0]["vdom"] if len(owners) == 1 else None,
                                 vrf=owners[0]["vrf"] if len(owners) == 1 else None,
                             )
+                    elif source in ("fortigate_virtual_ips", "fortigate_virtual_ip_groups"):
+                        continue  # Told with the rules that use them.
                     elif source == "fortigate_policies":
+                        vips, groups = (
+                            read.data if read and read.status.status == "success" else None
+                            for read in (self._forti_logical_reads.get((name, vdom))
+                                         for name in ("fortigate_virtual_ips", "fortigate_virtual_ip_groups")))
+                        facts = {key: value for key, value in row.items() if key != "destination_objects"}
                         record(scope, "policy_relationship", None, None, classification="confirmed",
-                               local_device=fortigate_key, layer="logical", policy_evaluation="unverified", **row)
+                               local_device=fortigate_key, layer="logical", policy_evaluation="unverified",
+                               forwards=policy_forwards(row["destination_objects"], vips, groups), **facts)
                     elif source == "fortigate_zones":
                         for member in row["members"]:
                             record(

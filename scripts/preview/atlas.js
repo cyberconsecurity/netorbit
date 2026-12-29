@@ -209,6 +209,11 @@
     // Logical evidence, enough for the list.
     [10, 20, 30].forEach((vlan) => put("interface_configuration", "fortigate_interface_config", fw, "vlan" + vlan, null, null, { layer: "logical", vlan_id: vlan, parent_interface: "lan1", address: `198.51.100.${vlan}/28`, zone: "inside", configured: true }));
     put("route", "fortigate_routes", fw, "wan1", "isp:provider", null, { layer: "logical", subnet: "0.0.0.0/0", gateway: "198.51.100.1" });
+    if (!options.quiet) {
+      put("interface_configuration", "fortigate_interface_config", fw, "wan1", null, null, { layer: "logical", role: "wan", admin_status: "up", address: "198.51.100.20/24", admin_access: ["https"] });
+      put("policy_relationship", "fortigate_policies", fw, null, null, null, { layer: "logical", policy_id: 40, policy_order: 90, name: "Web in", source_interfaces: ["wan1"], destination_interfaces: ["vlan20"], policy_action: "accept", policy_status: "enable",
+        policy_limits: ["destination"], policy_services: [], forwards: [{ interface: "wan1", addresses: ["198.51.100.21"], protocol: "tcp", external_port: "443", port: "8443" }] });
+    }
     if (options.dense) for (let i = 0; i < 310; i++) put("route", "fortigate_routes", fw, "wan1", null, null, {
       layer: "logical", subnet: `198.18.${Math.floor(i / 64)}.${i % 64 * 4}/30`, gateway: "198.51.100.1",
     });

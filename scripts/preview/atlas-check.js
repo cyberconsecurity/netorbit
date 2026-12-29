@@ -228,6 +228,9 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
         classification: "confirmed", freshness: "current", vlan_ids: [] }));
     window.replies.trace_path = () => ({ status: "candidate", paths: [{ hops, unknowns: ["forwarding_policy_unverified"] }] });
   });
+  assert.match(await panels.getByRole("table", { name: "Fix first", exact: true }).innerText(), /Update the attack signatures[\s\S]*Fix soon/);
+  assert.match(await panels.getByRole("table", { name: "Open to the internet", exact: true }).innerText(), /Management by HTTPS[\s\S]*TCP 443 to port 8443[\s\S]*Anyone/);
+  await panels.locator('[data-keep="open-detections"] > summary').click();
   await panels.locator(".atlas-threat:not(.closed) > summary").first().click();
 
   await panels.locator(".atlas-paths").waitFor();
@@ -248,7 +251,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   await view("logical");
   assert.strictEqual(await card.locator("svg.map").isVisible(), false);
   assert.strictEqual(await graph.isVisible(), false);
-  assert.strictEqual(await card.locator(".atlas-results details").count(), 4);
+  assert.strictEqual(await card.locator(".atlas-results details").count(), 6);
   await shot("logical");
   await view("overview");
   assert.ok(await card.locator('.lay button[data-l="tree"]').evaluate((b) => b.classList.contains("on")), "the saved layout is kept");
@@ -366,6 +369,7 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await graph.isVisible(), false);
   assert.strictEqual(await panels.locator(".atlas-threat[open]").count(), 0);
   const unattributed = panels.locator(".atlas-threat").filter({ hasText: "Unattributed connection" });
+  await panels.locator('[data-keep="open-detections"]').evaluate((element) => { element.open = true; });
   await unattributed.locator(":scope > summary").click();
   assert.match(await unattributed.innerText(), /NAT attribution is unresolved/);
   assert.doesNotMatch(await unattributed.innerText(), /Unrelated gateway peer|203\.0\.113\.241|Other detections at these endpoints/);

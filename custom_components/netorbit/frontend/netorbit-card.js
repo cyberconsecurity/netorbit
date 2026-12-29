@@ -791,7 +791,7 @@ function netorbitPortView(sw, all, hubs) {
 
 const NO_TOPOLOGY_SOURCE = {
   snmp_fdb: "SNMP FDB", snmp_interfaces: "SNMP interfaces", snmp_lldp: "SNMP LLDP",
-  fortigate_policies: "FortiGate policy interfaces", fortigate_interfaces: "FortiGate interfaces", fortigate_lldp: "FortiGate LLDP",
+  fortigate_policies: "FortiGate policy interfaces", fortigate_virtual_ips: "FortiGate port forwards", fortigate_virtual_ip_groups: "FortiGate port forward groups", fortigate_interfaces: "FortiGate interfaces", fortigate_lldp: "FortiGate LLDP",
   fortigate_arp: "FortiGate ARP", fortiswitch_status: "FortiSwitch status",
   fortiswitch_detected_device: "FortiSwitch detected devices", manual_cabling: "Manual verification",
   atlas_identity: "Identity matching", utmstack_alerts: "UTMStack alerts", security_detections: "Security detections",
@@ -3896,6 +3896,109 @@ function noSecurityGraph(index, filters) {
   return { view: "security", nodes: [...nodes.values()], edges: [...edges.values()], truncated: rows.length > 30 };
 }
 
+/** A missing protection, what to do about it, why it matters and how urgent it is (3 now, 2 soon, 1 later). */
+const NO_PROTECTIONS = [
+  ["antivirus", /defender|real-time protection|antivirus.*(?:off|disabled|not running)/i, 3, "Turn on Defender real-time protection", "Nothing stops malware as it arrives"],
+  ["updates", /security kb|security updates?|windows updates/i, 3, "Install the Windows security updates", "Known holes stay open"],
+  ["firewall", /firewall \[/i, 3, "Turn Windows Firewall back on", "Other devices on the network can reach it freely"],
+  ["license", /licen[cs]e status|subscription/i, 2, "Renew the FortiGuard services", "Attack signatures and web filtering stop updating"],
+  ["signatures", /signature/i, 2, "Update the attack signatures", "New attacks aren't recognized"],
+  ["firmware", /firmware/i, 2, "Install the newer firmware", "Fixed holes stay open"],
+  ["dns", /dns replies/i, 2, "Find out why its DNS replies aren't recognized", "Pi-hole couldn't tell what the answer was"],
+  ["encryption", /bitlocker/i, 1, "Turn on BitLocker", "Anyone holding the disk can read it"],
+  ["boot", /secureboot|secure boot/i, 1, "Turn on Secure Boot", "Malware can start before Windows"],
+  ["dnssec", /dnssec/i, 1, "Turn on DNSSEC", "Forged DNS answers aren't noticed"],
+  ["tpm", /\btpm\b/i, 1, "Add or turn on a TPM", "BitLocker and Secure Boot work best with one"],
+];
+const NO_URGENCY = { 3: ["bad", "Fix now"], 2: ["warn", "Fix soon"], 1: ["off", "When you can"], 0: ["off", "Known"] };
+
+/** One entry per device with everything missing on it, the most urgent first. */
+function noProtectionGaps(index, matches) {
+  const devices = new Map();
+  for (const row of index.rows) {
+    const c = row.context;
+    if (row.relationship_type !== "monitoring_problem" || c.category !== "security_control") continue;
+    const key = index.canon(row.local_device), known = NO_PROTECTIONS.find(([, pattern]) => pattern.test(c.name || ""));
+    const [topic, , rank, action, why] = known || [`other:${c.name}`, null, 1, c.name || "Unnamed warning", ""];
+    // Someone silenced it in Zabbix, so it is known, but it is still missing.
+    const silenced = !!c.suppressed, item = noMap(noMap(devices, key, () => ({ key, gaps: new Map() })).gaps, `${topic}:${silenced}`, () => ({ topic, action, why, silenced, rank: silenced ? 0 : rank, names: [], since: null }));
+    if (!item.names.includes(c.name)) item.names.push(c.name);
+    if (c.started_at && (!item.since || c.started_at < item.since)) item.since = c.started_at;
+  }
+  return [...devices.values()].map((device) => {
+    const gaps = [...device.gaps.values()].sort((a, b) => b.rank - a.rank);
+    return { ...device, gaps, rank: gaps[0].rank, since: gaps.map((gap) => gap.since).filter(Boolean).sort()[0] };
+  }).filter((device) => matches(device.key, device.gaps.flatMap((gap) => [gap.action, ...gap.names]).join(" ")))
+    .sort((a, b) => b.rank - a.rank || b.gaps.filter((gap) => gap.rank === b.rank).length - a.gaps.filter((gap) => gap.rank === a.rank).length
+      || b.gaps.length - a.gaps.length || noNatural(index.label(a.key), index.label(b.key)));
+}
+
+/** What the firewall lets the internet start a connection to, from its rules and port forwards. */
+function noInternetExposure(index) {
+  const open = [];
+  for (const firewall of noNetworks(index)) {
+    const covers = (names, network) => (names || []).some((name) => name === "any" || name === network.iface || network.zone && name === network.zone);
+    const place = new Map(firewall.networks.flatMap((network) => network.devices.map((device) => [device.ip, device])));
+    const inside = firewall.networks.filter((network) => network.kind !== "internet");
+    for (const wan of firewall.networks.filter((network) => network.kind === "internet")) {
+      const config = index.rows.find((row) => row.relationship_type === "interface_configuration" && String(row.source).startsWith("fortigate_") && row.local_interface === wan.iface
+        && index.canon(row.local_device) === firewall.device && (row.context.vdom || "") === firewall.vdom);
+      const address = config && (noCidr(config.context.address) ? String(config.context.address).split("/")[0] : null);
+      const admin = config && config.context.admin_access || [];
+      if (admin.length) open.push({ key: firewall.device, address, name: `${index.label(firewall.device)} itself`, what: `Management by ${admin.map((item) => item.toUpperCase()).join(", ")}`, ports: null, who: ["warn", "Trusted hosts not read"], rule: `Interface ${wan.iface}`, own: true });
+      const denied = [];
+      for (const rule of firewall.rules) {
+        if (!covers(rule.source_interfaces, wan)) continue;
+        if (rule.policy_action === "deny") { denied.push(rule); continue; }
+        const limits = rule.policy_limits, services = rule.policy_services || [];
+        const who = limits == null ? ["warn", "Limits not read"] : limits.includes("source") ? ["warn", "Listed addresses only"] : limits.includes("users") ? ["warn", "Signed-in users"] : ["bad", "Anyone"];
+        const targets = inside.filter((network) => covers(rule.destination_interfaces, network)).map((network) => network.name);
+        const first = denied.filter((item) => (item.destination_interfaces || []).some((name) => name === "any" || (rule.destination_interfaces || []).includes(name)));
+        const base = { who, address, rule: rule.name || `Rule ${rule.policy_id}`, blocked: first.map((item) => (item.policy_services || []).join(", ") || item.name || `rule ${item.policy_id}`) };
+        if (rule.forwards == null) { open.push({ ...base, key: null, name: `Something in ${targets.join(", ") || "an unknown network"}`, what: "The port forwards weren't read", ports: null, unread: true }); continue; }
+        for (const forward of rule.forwards) for (const range of forward.addresses.length ? forward.addresses : [null]) {
+          if (forward.interface && forward.interface !== "any" && forward.interface !== wan.iface) continue;
+          const ip = String(range || "").split("-")[0], device = place.get(ip);
+          const port = forward.external_port && [String(forward.protocol || "").toUpperCase(), forward.external_port].filter(Boolean).join(" ");
+          open.push({ ...base, key: device && device.key, ip, name: device ? device.label : ip || "Unknown device", decoy: /honey|t-?pot|decoy/i.test([rule.name, device && device.label, ...first.map((item) => item.name)].join(" ")),
+            what: port ? `${port}${forward.port && forward.port !== forward.external_port ? ` to port ${forward.port}` : ""}` : services.length ? services.join(", ") : "Every port",
+            ports: forward.external_port ? forward.external_port.split(/[\s,]+/).map((part) => part.split("-").map(Number)) : null, whole: !port && !services.length });
+        }
+      }
+    }
+  }
+  return open;
+}
+
+/** Alerts that say the same thing about the same device, as one entry. */
+function noDetectionGroups(index, rows) {
+  const groups = new Map(), home = new Map();
+  for (const firewall of noNetworks(index)) for (const network of firewall.networks) for (const device of network.devices) home.set(device.ip, device);
+  const ours = (c, side) => !!c[`${side}_node`] || c[`${side}_scope`] === "internal" || !!noUnattributedNat(c, side) || !!c[`${side}_address_owner`];
+  const party = (c, side) => {
+    const ip = c[`${side}_ip`], nat = noUnattributedNat(c, side) && (c[`${side}_nat_boundary`] || c[`${side}_address_owner`]), device = !nat && home.get(ip);
+    return c[`${side}_node`] ? { key: index.canon(c[`${side}_node`]), name: index.label(c[`${side}_node`]) } : nat ? { key: `nat:${nat}`, name: `Internet address of ${index.label(nat)}` }
+      : device ? { key: device.key, name: device.label } : { key: ip || c[`${side}_host`] || "unknown", name: c[`${side}_host`] || ip || "Unreported endpoint" };
+  };
+  for (const row of rows) {
+    const c = row.context, from = ours(c, "source"), to = ours(c, "destination"), inbound = to && !from;
+    const self = party(c, inbound || !from && !c.source_ip ? "destination" : "source"), other = inbound ? "source" : "destination";
+    const group = noMap(groups, JSON.stringify([self.key, c.name, inbound, !!c.active]), () => ({ self, name: c.name, inbound, active: !!c.active, rank: 0, severity: "", rows: 0, recent: 0, denied: 0, peers: new Map(), ports: new Map(), signatures: new Set(), first: null, last: null }));
+    const at = c.last_seen || c.event_at || c.started_at || row.observed_at, peer = c[`${other}_ip`] || c[`${other}_host`];
+    group.rows += 1;
+    if (at && Date.now() - Date.parse(at) < 864e5) group.recent += 1;
+    if (c.action_result === "denied") group.denied += 1;
+    // Some alert rules put the matched signature in the action.
+    if (c.signature || /\S \S/.test(c.action || "")) group.signatures.add(c.signature || c.action);
+    if (peer) group.peers.set(peer, c[`${other}_node`] ? index.label(c[`${other}_node`]) : (home.get(peer) || {}).label || c[`${other}_host`] || peer);
+    if (c.destination_port) group.ports.set(c.destination_port, (group.ports.get(c.destination_port) || 0) + 1);
+    if ((c.severity_rank || 0) >= group.rank) { group.rank = c.severity_rank || 0; group.severity = c.severity_label; }
+    if (at && (!group.first || at < group.first)) group.first = at;
+    if (at && (!group.last || at > group.last)) group.last = at;
+  }
+  return [...groups.values()].sort((a, b) => b.rank - a.rank || b.rows - a.rows || String(b.last || "").localeCompare(String(a.last || "")));
+}
+
 function noSecurityPanels(index, filters, traces, collections, pathSelection = {}, openDetections = new Set()) {
   const every = index.rows.filter((row) => row.relationship_type === "security_detection"), found = every.filter((row) => noDetectionMatches(index, filters, row.context));
   const administrative = found.filter((row) => row.context.event_role === "administrative_change");
@@ -3943,7 +4046,7 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
       <div class="atlas-flow">${person(c, "source")}${c.direction === "host_local" ? '<span>Host-local execution</span>'
         : `<div class="atlas-arrow"><span>${noEsc([c.protocol || "Protocol unknown", c.direction || "Direction unknown"].join(" · "))}</span><i></i><span class="atlas-none">Observed by the detection source</span></div>${person(c, "destination")}`}</div>
       <dl>${noDetectionFacts(c).slice(4).map(([k, v]) => `<div><dt>${noEsc(k)}</dt><dd>${noEsc(v)}</dd></div>`).join("")}</dl>
-      ${row.freshness === "stale" ? `<p>${noState("warn", "Last known. The source did not answer the latest read")}</p>` : ""}
+      ${row.freshness === "stale" ? `<p>${noState("warn", "Last known. It wasn't in the latest read")}</p>` : ""}
       ${related.size ? `<details data-keep="${noEsc(id)}:related"><summary>Other detections at these endpoints (${related.size})</summary>
       ${noTable(["Peer", "Direction", "Most recent", "Protocol", "Service", "Detections", "Source"], [...related.values()].slice(0, 12).map(({ name, ref, times, reports, providers }) => {
         const last = times.filter(Boolean).sort().pop();
@@ -3957,12 +4060,48 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
         ? "NAT attribution is unresolved for this event." : "Endpoint attribution or flow evidence is incomplete."}</p>` : ""}
       ${noTraceResult(index, traces[id], id, pathSelection[id])}</details>`;
   };
-  let html = active.length ? `<div class="atlas-threats">${active.slice(0, 60).map(card).join("")}</div>`
-    + (active.length > 60 ? `<p class="atlas-meta">${active.length - 60} more. Search to narrow the list.</p>` : "")
+  const terms = (filters.query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (key, text) => terms.every((term) => [key, key && index.label(key), key && index.address(key), text].join(" ").toLowerCase().includes(term));
+  const gaps = noProtectionGaps(index, matches), unknown = gaps.filter((device) => device.rank === 0), needed = gaps.filter((device) => device.rank > 0);
+  const exposed = noInternetExposure(index).filter((item) => matches(item.key, [item.name, item.ip, item.what, item.rule].join(" ")));
+  const device = (key, name) => index.states.has(key) ? `<button type="button" data-atlas-node="${noEsc(key)}">${noEsc(name || index.label(key))}</button>` : `<b>${noEsc(name || index.label(key))}</b>`;
+  const plural = (count, one, many) => `${count.toLocaleString()} ${count === 1 ? one : many || `${one}s`}`;
+  const gapRows = gaps.map((item) => {
+    const [first, ...rest] = item.gaps, count = first.names.length > 1 ? ` (${first.names.length} warnings)` : "";
+    return [device(item.key), `${noEsc(first.action + count)}${first.why ? `<br>${noMissing(first.why)}` : ""}<details data-keep="${noEsc(`security:${item.key}`)}"><summary>${rest.length ? `${rest.length} more` : "Details"}</summary><ul>${
+      item.gaps.map((gap) => `<li>${noEsc(gap.action)}${gap.silenced ? ` ${noMissing("silenced in Zabbix")}` : ""}<ul>${gap.names.map((name) => `<li>${noMissing(String(name || "Unnamed warning").replace(/^FortiGate: Service \[(.+?)\]: License status is (\w+).*/, "$1: $2"))}</li>`).join("")}</ul></li>`).join("")}</ul></details>`,
+      noState(...NO_URGENCY[item.rank]), item.since ? noEsc(noAge(item.since)) : noMissing()];
+  });
+  const groupTable = (groups, name) => noTable(["Device", "What happened", "State", "Last 24 h", "Last seen"], groups.slice(0, 40).map((group) => {
+    const peers = [...group.peers.values()], ports = [...group.ports].sort((a, b) => b[1] - a[1]).map(([port]) => port);
+    const facts = [group.signatures.size && [...group.signatures].slice(0, 2).join("; "), peers.length && `${group.inbound ? "From" : "To"} ${peers.length > 2 ? plural(peers.length, "address", "addresses") : peers.join(", ")}`,
+      ports.length && `${ports.length > 5 ? "mostly ports" : ports.length > 1 ? "ports" : "port"} ${ports.slice(0, 5).join(", ")}`, group.rows > 1 && plural(group.rows, "alert"), group.denied && (group.denied === group.rows ? "blocked" : `${group.denied} blocked`)].filter(Boolean);
+    return [device(group.self.key, group.self.name), `${noEsc(group.name)}<br>${noMissing(facts.join(" · "))}`,
+      group.active ? noState(group.rank >= 3 ? "bad" : group.rank === 2 ? "warn" : "off", `Open · ${noSentence(group.severity || "unrated")}`) : noState("off", "Closed"),
+      String(group.recent), group.last ? noEsc(noAge(group.last)) : noMissing()];
+  }), name);
+  const openGroups = noDetectionGroups(index, active), closedGroups = noDetectionGroups(index, closed);
+  const attacks = (item) => {
+    const seen = found.filter(({ context: c }) => (item.address && c.destination_ip === item.address || item.ip && c.destination_ip === item.ip) && c.event_role !== "administrative_change"
+      && (!item.ports || item.ports.some(([low, high]) => Number(c.destination_port) >= low && Number(c.destination_port) <= (high || low))));
+    return seen.length ? noEsc(`${plural(seen.length, "alert")} from ${plural(new Set(seen.map((row) => row.context.source_ip)).size, "address", "addresses")}`) : noMissing("None seen");
+  };
+  const readable = noNetworks(index).some((firewall) => firewall.readable);
+  const now = needed.filter((item) => item.rank === 3).length, anyone = exposed.filter((item) => item.who[0] === "bad" && !item.decoy).length;
+  let html = `<p class="atlas-meta atlas-verdict">${[noState(now ? "bad" : needed.length ? "warn" : "off", now ? `${plural(now, "device")} to fix now` : needed.length ? "Nothing urgent to fix" : "No missing protection reported"),
+    noState(active.length ? openGroups[0].rank >= 3 ? "bad" : "warn" : "good", active.length ? plural(active.length, "open alert") : "No open alerts"),
+    noState(anyone ? "bad" : exposed.length ? "warn" : "off", anyone ? `${plural(anyone, "way in", "ways in")} open to the whole internet` : exposed.length ? `${plural(exposed.length, "way in", "ways in")} from the internet` : readable ? "No way in from the internet found" : "Firewall rules not read")].join(" ")}</p>`;
+  html += noPanel("Fix first", gaps.length ? noTable(["Device", "What to fix", "Urgency", "Since"], gapRows, "Fix first") : `<p>${terms.length ? "No missing protection matches your search." : "No missing protection was reported."}</p>`,
+    `Zabbix finds these. A device without a check isn't listed, which doesn't mean it is protected.${unknown.length ? " Known: someone silenced the warning in Zabbix, and the protection is still missing." : ""}`);
+  html += active.length ? noPanel("Open alerts", groupTable(openGroups, "Open alerts") + `<details data-keep="open-detections"${openDetections.size ? " open" : ""}><summary>Each open alert (${active.length})</summary><div class="atlas-threats">${active.slice(0, 60).map(card).join("")}</div>`
+    + (active.length > 60 ? `<p class="atlas-meta">${active.length - 60} more. Search to narrow the list.</p>` : "") + "</details>", "The same alert about the same device shares a line.")
     : `<section class="atlas-panel quiet"><h3>${every.length && !found.length ? "No detection matches your search" : "No active security detections"}</h3></section>`;
-  if (closed.length) html += `<details class="atlas-panel" data-keep="closed"><summary>Historical and closed detections (${closed.length})</summary>${closed.slice(0, 120).map(card).join("")}</details>`;
+  if (exposed.length || readable) html += noPanel("Open to the internet", exposed.length ? noTable(["Device", "What can be reached", "By whom", "Attacks seen", "Firewall rule"], exposed.map((item) => [
+    (item.key ? device(item.key, item.name) : `<b>${noEsc(item.name)}</b>`) + (item.decoy ? `<br>${noMissing("A honeypot, going by the names used")}` : ""),
+    noEsc(item.what) + (item.blocked && item.blocked.length ? `<br>${noMissing(`A rule above it blocks ${item.blocked.join("; ")}`)}` : ""), noState(item.decoy && item.who[0] === "bad" ? "warn" : item.who[0], item.who[1]), item.own ? "—" : attacks(item), noEsc(item.rule)]), "Open to the internet")
+    : "<p>No firewall rule lets the internet start a connection to a device.</p>", "Read from the firewall's rules and port forwards. Nothing was tested from outside, and VPN sign-in isn't listed.");
+  if (closed.length) html += `<details class="atlas-panel" data-keep="closed"><summary>Historical and closed detections (${closed.length})</summary>${groupTable(closedGroups, "Closed alerts")}<details data-keep="closed-detections"><summary>Each closed alert${closed.length > 120 ? " (latest 120)" : ""}</summary>${closed.slice(0, 120).map(card).join("")}</details></details>`;
   if (administrative.length) html += `<details class="atlas-panel" data-keep="administrative"><summary>Administrative configuration changes (${administrative.length})</summary>${administrative.slice(0, 60).map(card).join("")}</details>`;
-  const controls = index.rows.filter((row) => row.relationship_type === "monitoring_problem" && row.context.category === "security_control" && !row.context.suppressed);
   const source = (name, label, absent) => {
     const result = collections.get(name);
     const coverage = result && result.adapter ? [result.adapter, `${result.unique_alerts} unique alerts in ${result.pages} pages`,
@@ -3972,10 +4111,9 @@ function noSecurityPanels(index, filters, traces, collections, pathSelection = {
       noEsc([...coverage, ...(result ? noAtlasCollectionMessage(name, result).split(" · ").slice(1) : [])].join(" · ")), result && result.last_success_at ? noEsc(noAge(result.last_success_at)) : noMissing("Never")];
   };
   const outputs = noCaptureStates(index), covered = outputs.filter((r) => r.deliveries.some((row) => row.freshness === "current")).length;
-  html += noPanel("Control health and coverage", noTable(["Source", "State", "Details", "Last read"], [source("utmstack_alerts", "UTMStack top-level alerts (24 h, up to 500)", "Not configured"), source("zabbix_problems", "Zabbix events tagged as detections", "Not configured")], "Detection sources") +
-    (controls.length ? noTable(["Severity", "Control", "Device", "Since"], controls.slice(0, 30).map((row) => [noEsc(NO_ZABBIX_SEVERITY[row.context.severity] || "Unclassified"), noEsc(row.context.name), noEsc(index.label(row.local_device)), noEsc(noAge(row.context.started_at))]), "Control health") : "") +
+  html += `<details class="atlas-panel" data-keep="security-coverage"${terms.length || [...collections].some(([name, result]) => name === "utmstack_alerts" && result.status !== "success") || !collections.has("utmstack_alerts") ? " open" : ""}><summary>Where alerts come from</summary>` + noTable(["Source", "State", "Details", "Last read"], [source("utmstack_alerts", "UTMStack top-level alerts (24 h, up to 500)", "Not configured"), source("zabbix_problems", "Zabbix events tagged as detections", "Not configured")], "Detection sources") +
     (outputs.length ? `<p class="atlas-meta">${noEsc(`Packets were verified recently on ${covered} of ${outputs.filter((r) => r.copies.length && r.cables.length).length} connected capture outputs. See TAP/Monitoring for the gaps.`)}</p>` : ""),
-    "These show whether security tools are working. They are not detections. General device problems are in Performance.");
+    "</details>";
   return html;
 }
 
@@ -6326,7 +6464,7 @@ class NetOrbitCard extends HTMLElement {
       (view === "wireless" ? source.startsWith("unifi_wireless:") :
         view === "virtual" ? source.startsWith("proxmox:") :
           view === "monitoring" ? source.startsWith("tap:") || source === "capture_paths" :
-            view === "security" ? ["utmstack_alerts", "security_detections"].includes(source) :
+            view === "security" ? ["utmstack_alerts", "security_detections"].includes(source) || /^fortigate_(?:policies|virtual_ips|virtual_ip_groups)/.test(source) :
               view === "performance" ? source.startsWith("zabbix_") || source.startsWith("unifi_ports:") :
                 view === "logical" ? /^fortigate_(interface_config|hardware_switches|ipsec_config|zones|policies|.*routes)/.test(source) || source.startsWith("fortiswitch_port_config") :
                   !!NO_TOPOLOGY_SOURCE[source] && source !== "utmstack_alerts" || source.startsWith("unifi_ports:")));

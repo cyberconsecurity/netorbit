@@ -26,6 +26,7 @@ from custom_components.netorbit.fortinet import (
     SwitchCounterSample,
     parse_fortigate_arp,
     parse_fortigate_logical,
+    policy_forwards,
     tunnel_state,
     parse_fortigate_ports,
     parse_fortiswitches,
@@ -579,7 +580,7 @@ def test_policy_metadata_retains_direction_and_filters_scope_without_policy_eval
     ]}, "lab")
     assert result == [{"vdom": "lab", "policy_id": 7, "name": "Example policy", "source_interfaces": ["tenant"],
                        "destination_interfaces": ["wan1", "vpn"], "policy_action": "accept", "policy_status": "enable",
-                       "policy_order": 0, "policy_limits": None, "policy_services": []}]
+                       "policy_order": 0, "policy_limits": None, "policy_services": [], "destination_objects": None}]
     assert parse_fortigate_logical("fortigate_policies", {"vdom": "other", "results": []}, "lab") is None
 
 
@@ -734,3 +735,28 @@ async def test_a_ping_reply_from_the_new_owner_of_an_address_does_not_keep_the_o
 def test_a_dial_up_tunnel_is_up_through_its_connected_peers(kind, live, state):
     rows = [{"name": name, "parent": parent, "selectors_up": up, "selectors": total} for name, parent, up, total in live]
     assert tunnel_state({"name": "hub", "gateway_type": kind}, rows, {"hub", "hub_1"}) == state
+
+
+def test_port_forwards_are_joined_to_the_rules_that_use_them():
+    forwards = parse_fortigate_logical("fortigate_virtual_ips", {"vdom": "lab", "results": [
+        {"name": "web", "extip": "203.0.113.2", "extintf": "wan1", "mappedip": [{"range": "192.0.2.9"}],
+         "portforward": "enable", "protocol": "tcp", "extport": "443", "mappedport": "8443", "comment": "omit-me"},
+        {"name": "all", "extintf": "any", "mappedip": [{"range": "192.0.2.10"}], "portforward": "disable", "extport": "0-65535"},
+        {"name": "off", "status": "disable", "extintf": "wan1", "mappedip": [{"range": "192.0.2.11"}]},
+    ]}, "lab")
+    groups = parse_fortigate_logical("fortigate_virtual_ip_groups", {"vdom": "lab", "results": [
+        {"name": "public", "member": [{"name": "all"}, {"name": "off"}]}]}, "lab")
+    assert "omit-me" not in str(forwards)
+    web = {"interface": "wan1", "addresses": ["192.0.2.9"], "protocol": "tcp", "external_port": "443", "port": "8443"}
+    whole = {"interface": "any", "addresses": ["192.0.2.10"], "protocol": None, "external_port": None, "port": None}
+    assert policy_forwards(["web"], forwards, groups) == [web]
+    assert policy_forwards(["public"], forwards, groups) == [whole]
+    assert policy_forwards(["web", "public"], forwards, groups) == [web, whole]
+    assert policy_forwards(["all-addresses"], forwards, groups) == []
+    assert policy_forwards(["web"], None, groups) is None and policy_forwards(None, forwards, groups) is None
+
+
+def test_only_ways_to_manage_the_firewall_count_as_admin_access():
+    rows = parse_fortigate_logical("fortigate_interface_config", {"vdom": "lab", "results": [
+        {"name": "wan1", "allowaccess": "ping https ssh fabric"}, {"name": "wan2"}]}, "lab")
+    assert [row["admin_access"] for row in rows] == [["https", "ssh"], []]

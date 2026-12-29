@@ -133,7 +133,8 @@ def _ranked_evidence(nodes, *, normalize=False):
             if kind in ("application_ingestion", "capture_telemetry") or (
                     kind == "monitoring_metric" and isinstance(item, str) and item in capture_items):
                 priority = 1
-            elif (kind == "monitoring_problem" and not (row.get("context") or {}).get("suppressed")
+            elif (kind == "monitoring_problem" and (not (row.get("context") or {}).get("suppressed")
+                                                     or (row.get("context") or {}).get("category") == "security_control")
                   or kind == "monitoring_metric" and (row.get("context") or {}).get("usage")):
                 priority = 2  # What is failing or full comes before a long list of counters and learned addresses.
             elif kind in _LEARNED_RECORDS:

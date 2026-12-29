@@ -32,7 +32,7 @@ MAX_LOGICAL_ROWS = 512
 # contain unrelated settings for dial-up WAN authentication.
 LOGICAL_READS = {
     "fortigate_interface_config": ("/api/v2/cmdb/system/interface", {
-        "format": "name|vdom|alias|type|status|mode|ip|secondary-IP|secondaryip|ipv6|interface|vlanid|member|fortilink|role|vrf|snmp-index",
+        "format": "name|vdom|alias|type|status|mode|ip|secondary-IP|secondaryip|ipv6|interface|vlanid|member|fortilink|role|vrf|snmp-index|allowaccess",
     }),
     "fortigate_hardware_switches": ("/api/v2/cmdb/system/virtual-switch", {"format": "name|physical-switch|port"}),
     "fortigate_zones": ("/api/v2/cmdb/system/zone", {"format": "name|interface"}),
@@ -40,6 +40,10 @@ LOGICAL_READS = {
         "format": "policyid|name|srcintf|dstintf|action|status|srcaddr|dstaddr|service|schedule|groups|users|fsso-groups"
                   "|internet-service|internet-service-src|srcaddr-negate|dstaddr-negate|service-negate",
     }),
+    "fortigate_virtual_ips": ("/api/v2/cmdb/firewall/vip", {
+        "format": "name|status|type|extip|extintf|mappedip|portforward|protocol|extport|mappedport",
+    }),
+    "fortigate_virtual_ip_groups": ("/api/v2/cmdb/firewall/vipgrp", {"format": "name|member"}),
     "fortigate_static_routes": ("/api/v2/cmdb/router/static", {
         "format": "seq-num|status|dst|dstaddr|gateway|device|distance|priority|blackhole|vrf",
     }),
@@ -51,6 +55,9 @@ LOGICAL_READS = {
     "fortigate_ipsec_status": ("/api/v2/monitor/vpn/ipsec", {}),
     "fortiswitch_port_config": ("/api/v2/cmdb/switch-controller/managed-switch", {"format": "switch-id|ports"}),
 }
+
+# The ways to manage the firewall itself. Ping and the switch and access point protocols are left out.
+ADMIN_ACCESS = {"https", "http", "ssh", "telnet", "snmp"}
 
 _PORT_RE = re.compile(r"^port(\d+)$", re.IGNORECASE)
 
@@ -243,6 +250,7 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 "members": _names(row.get("member")), "fortilink": row.get("fortilink") == "enable",
                 "role": _text(row.get("role")), "vrf": _nonnegative(row.get("vrf")),
                 "addresses": _interface_addresses(row), "if_index": _nonnegative(row.get("snmp-index")) or None,
+                "admin_access": sorted(set((_text(row.get("allowaccess")) or "").casefold().split()) & ADMIN_ACCESS),
             }
         elif source == "fortigate_hardware_switches":
             members = row.get("port")
@@ -263,7 +271,23 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 return None
             item = {"policy_id": ident, "name": name, "source_interfaces": origins, "destination_interfaces": destinations,
                     "policy_action": _text(row.get("action")), "policy_status": _text(row.get("status")),
-                    "policy_order": len(out), **_policy_scope(row)}
+                    "policy_order": len(out), **_policy_scope(row),
+                    "destination_objects": _names(row["dstaddr"]) if isinstance(row.get("dstaddr"), list) else None}
+        elif source == "fortigate_virtual_ips":
+            mapped = row.get("mappedip")
+            if not name or not isinstance(mapped, list):
+                return None
+            forwarded = row.get("portforward") == "enable"
+            item = {
+                "name": name, "enabled": row.get("status") != "disable", "interface": _text(row.get("extintf")),
+                "addresses": _names(mapped, "range")[:8], "protocol": _text(row.get("protocol")) if forwarded else None,
+                "external_port": _text(row.get("extport")) if forwarded else None,
+                "port": _text(row.get("mappedport")) if forwarded else None,
+            }
+        elif source == "fortigate_virtual_ip_groups":
+            if not name:
+                return None
+            item = {"name": name, "members": _names(row.get("member"))}
         elif source == "fortigate_zones":
             if not name:
                 return None
@@ -303,6 +327,18 @@ def parse_fortigate_logical(source: str, payload: Any, vdom: str | None) -> list
                 return None
         out.append({"vdom": row_vdom, **item})
     return out
+
+
+def policy_forwards(
+    objects: list[str] | None, forwards: list[dict[str, Any]] | None, groups: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """The port forwards a rule's destination names, directly or through a group. None when they weren't all read."""
+    if objects is None or forwards is None or groups is None:
+        return None
+    members = {row["name"]: row["members"] for row in groups}
+    names = {name for item in objects for name in members.get(item, (item,))}
+    return [{key: row[key] for key in ("interface", "addresses", "protocol", "external_port", "port")}
+            for row in forwards if row["enabled"] and row["name"] in names][:16]
 
 
 def _policy_scope(row: dict[str, Any]) -> dict[str, Any]:

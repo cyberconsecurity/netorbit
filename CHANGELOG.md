@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Security starts with what to fix first: one line per device with its missing protections, why they matter and how urgent they are. A warning silenced in Zabbix stays listed as known.
+- Repeated alerts about the same device share a line with their addresses, ports and count. The single alerts and their path traces are folded below.
+- Security lists what the internet can reach, from the firewall's rules and port forwards, with the alerts seen against it. It also shows when the firewall's own management answers on an internet interface.
+- FortiGate port forwards (`firewall/vip` and `firewall/vipgrp`) and interface management access are read. Nothing is written.
+- FortiGate license and firmware warnings from Zabbix count as security, not operations, and are kept when silenced.
+
 ## 2026.12.0rc32
 
 - Performance shows one line per device and trouble: what is wrong, since when, and whether it is getting worse against the same hour a week ago. A device that doesn't answer explains its other warnings. Licenses, services and similar warnings fold into their own list.

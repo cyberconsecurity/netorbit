@@ -237,7 +237,7 @@ def _category(raw: dict) -> str:
         re.search(r"\b(?:fortiguard|security|antivirus|ips)\b", name)
         and (re.search(r"\bsubscription\b.*\bexpired\b|\bexpired\b.*\bsubscription\b", name)
              or re.search(r"\bsignature(?:s| database)?\b.*\b(?:stale|out.of.date)\b", name))
-    ):
+    ) or re.search(r"^fortigate: (?:service \[.*\]: licen[cs]e status|new available firmware)", name):
         return "security_control"
     if values & {"performance", "interface_performance"}:
         return "performance"

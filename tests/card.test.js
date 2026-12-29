@@ -1645,7 +1645,7 @@ test("Security is quiet without detections and keeps control health apart", () =
     atlasRow("protocol_adjacency", "hub:gateway", "lan1", "x", null, {}, { classification: "conflicting" }),
   ], topology_collections: { utmstack_alerts: { status: "failed", reasons: ["missing_loganalyzer_read"] } } })];
   const quiet = NO.netorbitAtlasPanels(entities, "security", {}, () => null);
-  assert.match(quiet, /No active security detections.*loganalyzer\.read.*Old signatures/s);
+  assert.match(quiet, /Fix first.*Old signatures.*No active security detections.*loganalyzer\.read/s);
   assert.doesNotMatch(quiet, /High CPU|atlas-threat /);
   entities[0].attributes.relationship_evidence.push(atlasRow("security_detection", "hub:gateway", null, null, null, {
     layer: "security", provider: "utmstack", record_id: "1", name: "<b>Scan</b>", severity_label: "medium", severity_rank: 2, active: true, source_ip: "203.0.113.5", destination_ip: "192.0.2.1", destination_node: "hub:gateway", destination_match: "current IP address", providers: ["utmstack"], report_count: 1, reports: [],
@@ -1655,6 +1655,45 @@ test("Security is quiet without detections and keeps control health apart", () =
   assert.match(loud, /data-from="203\.0\.113\.5" data-to="hub:gateway" aria-expanded="false"/);
   assert.match(NO.noTraceResult(NO.netorbitAtlasIndex(entities), { status: "unknown_path", paths: [] }, "detection:utmstack:1"),
     /Communication was reported/);
+});
+
+test("Security ranks missing protections and keeps silenced ones as known", () => {
+  const warn = (device, name, extra) => atlasRow("monitoring_problem", device, null, null, null, { layer: "monitoring", category: "security_control", name, severity: 3, started_at: "2026-01-01T00:00:00Z", ...extra });
+  const entities = [atlasState("hub:gateway", "Edge", { relationship_evidence: [
+    warn("hub:gateway", "FortiGate: Service [IPS]: License status is Expired (10)", { suppressed: true }),
+    warn("hub:gateway", "FortiGate: Service [Antivirus]: License status is Expired (10)", { suppressed: true }),
+    warn("pc-a", "Windows: BitLocker [C:] is not enabled on enforced volume"),
+    warn("pc-b", "Windows: BitLocker [C:] is not enabled on enforced volume"), warn("pc-b", "Windows: Defender real-time protection is off"),
+  ] }), atlasState("pc-a", "Laptop A"), atlasState("pc-b", "Laptop B")];
+  const table = NO.netorbitAtlasPanels(entities, "security", {}, () => null).split('aria-label="Fix first"')[1].split("</table>")[0].split("<tr>").slice(2);
+  assert.match(table[0], /Laptop B.*Turn on Defender.*Fix now/s);
+  assert.match(table[1], /Laptop A.*Turn on BitLocker.*When you can/s);
+  assert.match(table[2], /Edge.*Renew the FortiGuard services \(2 warnings\).*IPS: Expired.*Known/s);
+  assert.strictEqual(table.length, 3);
+  assert.doesNotMatch(NO.netorbitAtlasPanels(entities, "security", { query: "defender" }, () => null), /Laptop A/);
+});
+
+test("Security joins repeated alerts and shows what the internet can reach", () => {
+  const recent = new Date(Date.now() - 36e5).toISOString();
+  const logical = (type, iface, context, source) => atlasRow(type, "hub:gateway", iface, null, null, { layer: "logical", vdom: "root", ...context }, { source: source || "fortigate_interface_config:root" });
+  const alert = (id, context) => atlasRow("security_detection", "hub:gateway", null, null, null, { layer: "security", provider: "utmstack", record_id: id, name: "Known bad address", severity_label: "low", severity_rank: 1, active: false,
+    destination_ip: "203.0.113.2", destination_scope: "external", destination_match: "Unresolved attribution at the NAT boundary", destination_nat_boundary: "hub:gateway", source_scope: "external", last_seen: recent, ...context });
+  const policy = (forwards) => logical("policy_relationship", null, { policy_id: 9, policy_order: 2, name: "Web in", source_interfaces: ["wan1"], destination_interfaces: ["dmz"], policy_action: "accept", policy_status: "enable", policy_limits: ["destination"], policy_services: [], forwards }, "fortigate_policies:root");
+  const states = (rule) => [atlasState("hub:gateway", "Edge", { relationship_evidence: [
+    logical("interface_configuration", "wan1", { role: "wan", admin_status: "up", address: "203.0.113.2/24", admin_access: ["https"] }),
+    logical("interface_configuration", "dmz", { role: "dmz", admin_status: "up", address: "192.0.2.1/24", subnet: "192.0.2.0/24" }),
+    logical("route", "wan1", { subnet: "0.0.0.0/0", default_route: true, configured: false }, "fortigate_ipv4_routes:root"), rule,
+    alert("1", { source_ip: "198.51.100.1", destination_port: 443 }), alert("2", { source_ip: "198.51.100.2", destination_port: 443 }), alert("3", { source_ip: "198.51.100.2", destination_port: 22 }),
+    alert("4", { source_ip: "192.0.2.9", source_scope: "internal", source_node: "web", destination_ip: "198.51.100.7", destination_match: null, destination_nat_boundary: null, action_result: "denied", active: true }),
+  ] }), { ...atlasState("web", "Web server", { ip: "192.0.2.9" }), state: "online" }];
+  const cells = (html, name) => html.split(`aria-label="${name}"`)[1].split("</table>")[0];
+  const read = NO.netorbitAtlasPanels(states(policy([{ interface: "wan1", addresses: ["192.0.2.9"], protocol: "tcp", external_port: "443", port: "8443" }])), "security", {}, () => null);
+  assert.match(cells(read, "Open to the internet"), /Edge itself.*Management by HTTPS.*Web server.*TCP 443 to port 8443.*Anyone.*2 alerts from 2 addresses/s);
+  assert.match(cells(read, "Open alerts"), /Web server.*Known bad address.*To 198\.51\.100\.7.*blocked.*Open/s);
+  assert.match(cells(read, "Closed alerts"), /Internet address of Edge.*From 198\.51\.100\.1, 198\.51\.100\.2.*3 alerts/s);
+  assert.strictEqual(cells(read, "Closed alerts").split("<tr>").length, 3, "one line for three alerts");
+  assert.match(cells(NO.netorbitAtlasPanels(states(policy(null)), "security", {}, () => null), "Open to the internet"), /Something in dmz.*port forwards weren.*Anyone/s);
+  assert.doesNotMatch(cells(NO.netorbitAtlasPanels(states(policy([])), "security", {}, () => null), "Open to the internet"), /Web in/);
 });
 
 test("collapsed or superseded alert traces ignore delayed results independently", async () => {

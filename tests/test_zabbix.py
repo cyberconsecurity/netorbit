@@ -367,7 +367,8 @@ def test_maintenance_problem_classification_preserves_open_state():
     tag = lambda key, value: {"tag": key, "value": value}
     problem = {"eventid": "123", "objectid": "456", "severity": "4", "suppressed": "0",
                "tags": [tag("scope", "ips"), tag("disposition", "planned_replacement")]}
-    for title in ("FortiGuard security subscription expired", "IPS signature database is stale"):
+    for title in ("FortiGuard security subscription expired", "IPS signature database is stale",
+                  "FortiGate: Service [Antivirus]: License status is Expired (10)", "FortiGate: New available firmware found"):
         row = _problem({**problem, "name": title})
         assert row["category"] == "security_control" and "detection" not in row
         assert row["administrative_disposition"] == "planned_replacement"
