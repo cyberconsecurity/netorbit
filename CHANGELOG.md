@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026.12.0rc32
+
 - Performance shows one line per device and trouble: what is wrong, since when, and whether it is getting worse against the same hour a week ago. A device that doesn't answer explains its other warnings. Licenses, services and similar warnings fold into their own list.
 - Performance forecasts when a disk fills up from a week of history. Coverage and sensor tables fold to the bottom.
 - Zabbix CPU, memory and disk use is averaged for the last hour, yesterday and a week ago with `history.get`. FortiGate `fgate.cpu.util` and `fgate.memory.util` items are read too.
