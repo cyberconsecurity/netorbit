@@ -53,7 +53,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC33: Security starts with what to fix first, groups repeated alerts and shows what the internet can reach from the firewall's rules and port forwards. HAOS has 3.4 GB free after the RC33 backups, so older backups must be archived before the next deployment. On the network side, the replacement of the broad internal firewall rule is applied and tested by the owner (private record in `local/`).
+- **Next step:** Owner view check of RC33: Security starts with what to fix first, groups repeated alerts and shows what the internet can reach from the firewall's rules and port forwards. On December 29 `04e6bc5a` and `f577f61c` were moved off HAOS after their checksums matched (copy one back to `/backup/` and run `ha backups reload` before using it); HAOS has 4.6 GB free. The Corelight sensor's 4-hourly reboot job was removed with the owner's approval (private record and undo steps in `local/`). On the network side, the replacement of the broad internal firewall rule is applied and tested by the owner (private record in `local/`).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
