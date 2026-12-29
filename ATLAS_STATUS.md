@@ -52,7 +52,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** Owner view check of RC32: TAP outputs show Receiving from the cabled port, Performance has usage baselines and keeps open Zabbix problems, Virtual shows guest CPU, memory and disk use. Live checks after 30 minutes passed. The Security page is the next map (groundwork in `local/`). RC31 stays the accepted release until then. On the network side, the replacement of the broad internal firewall rule is applied and tested by the owner (private record in `local/`).
+- **Next step:** Owner view check of RC32: TAP outputs show Receiving from the cabled port, Performance has usage baselines and keeps open Zabbix problems, Virtual shows guest CPU, memory and disk use. Live checks after 30 minutes passed. The Security map candidate (RC33) passed its tests on December 29 but was stopped before packaging: whether Atlas's FortiGate access may read port forwards could not be confirmed yet (private record in `local/`). RC31 stays the accepted release until then. On the network side, the replacement of the broad internal firewall rule is applied and tested by the owner (private record in `local/`).
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
