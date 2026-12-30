@@ -911,7 +911,7 @@ RC34 is the last accepted release; its restore point is verified full backup `ee
 
 - The alert triage automation runs on the SIEM server, does not use the UTMStack API key that was exposed and rotated, and was polling on December 30 at 09:10 local.
 - Six older SHA256SUMS manifests in the private validation records have known mismatches from edits made on December 26–27 (README notes added and one cutover's files rewritten during a later attempt). The secret-holding files they cover still verify.
-- The receiver probe's UTMStack check fails about one run in seven, all the time and not only around key changes. Likely cause (inferred): its 3-second request timeout. A fix is proposed, not applied; details in `local/`.
+- The receiver probe's UTMStack check failed about one run in seven (about 15%), all the time and not only around key changes. The owner-approved timeout change (`d170560`, December 30 at 09:27 local) gives each try 8 seconds, so two tries and the pause stay inside the 18-second limit per receiver. Its first three runs (09:30, 09:36 and 09:41) each finished in 2–3 seconds, reported fresh and were delivered to Zabbix. Success measure: the failure rate over the 24 hours to December 31 at 09:30, compared with about 15% before. The slow-first-search cause stays inferred until then.
 
 ### The owner's standing rules
 
