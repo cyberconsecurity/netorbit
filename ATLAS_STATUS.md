@@ -907,6 +907,12 @@ RC34 is the last accepted release; its restore point is verified full backup `ee
 - TAP output D1 is uncabled; the SPAN exclusion proof is synthetic.
 - Optional: send the sensor's Suricata counters to Zabbix more often (prepared, not applied).
 
+### Notes
+
+- The alert triage automation runs on the SIEM server, does not use the UTMStack API key that was exposed and rotated, and was polling on December 30 at 09:10 local.
+- Six older SHA256SUMS manifests in the private validation records have known mismatches from edits made on December 26–27 (README notes added and one cutover's files rewritten during a later attempt). The secret-holding files they cover still verify.
+- The receiver probe's UTMStack check fails about one run in seven, all the time and not only around key changes. Likely cause (inferred): its 3-second request timeout. A fix is proposed, not applied; details in `local/`.
+
 ### The owner's standing rules
 
 - Routine development, targeted read-only diagnostics, tests, documentation and local commits go ahead; production deployment, destructive operations, credential changes and material network changes need explicit approval.
