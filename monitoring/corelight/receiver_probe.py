@@ -21,6 +21,10 @@ from urllib.request import (
 DESTINATIONS = ("utmstack", "humio")
 IDENT = re.compile(r"[A-Za-z0-9_:.@#-]{1,128}")
 FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,63}")
+# The first search of a large log index can take over 3 s. Both tries and the pause between them fit the limit.
+REQUEST_TIMEOUT_S = 8
+RETRY_PAUSE_S = 1
+RECEIVER_LIMIT_S = 18
 
 
 class ProbeError(Exception):
@@ -71,7 +75,7 @@ def request_json(opener, method, url, headers, body=None, expect=dict):
                       headers={"Accept": "application/json", "Content-Type": "application/json", **headers},
                       method=method)
     try:
-        with opener.open(request, timeout=3) as response:
+        with opener.open(request, timeout=REQUEST_TIMEOUT_S) as response:
             if method == "DELETE":
                 return None
             payload = response.read(32769)
@@ -272,7 +276,7 @@ def probe(name, config, now, request=None):
             # One retry absorbs a transient receiver error without hiding a persistent one.
             if str(error) != "api_failure":
                 raise
-            time.sleep(1)
+            time.sleep(RETRY_PAUSE_S)
             result = read(config, request, base, token, now)
         if result is None:
             return {"probe_state": "no_recent_events", "last_check": int(now)}
@@ -330,7 +334,7 @@ def main():
     results = {}
     for name, settings in receivers.items():
         now = time.time()
-        signal.alarm(18)
+        signal.alarm(RECEIVER_LIMIT_S)
         try:
             results[name] = probe(name, settings, now)
         except ProbeTimeout:

@@ -1,5 +1,6 @@
 """Focused regression for metadata-only spool scans, reboot and receiver freshness."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -204,6 +205,20 @@ class ReceiverTest(unittest.TestCase):
         for invalid in ({"ingestion_field": "deviceTime"}, {"source_field": "dataType"}, {"adapter": ["utmstack-v11"]}):
             self.assertEqual(receiver.probe("utmstack", {**settings, **invalid}, NOW, query)["probe_state"],
                              "unsupported_configuration")
+
+    def test_a_slow_first_search_and_its_retry_fit_the_limit(self):
+        self.assertLess(2 * receiver.REQUEST_TIMEOUT_S + receiver.RETRY_PAUSE_S, receiver.RECEIVER_LIMIT_S)
+        waits = []
+
+        class Opener:
+            def open(self, request, timeout):
+                waits.append(timeout)
+                if timeout <= 5:
+                    raise TimeoutError
+                return io.BytesIO(b"[]")
+
+        self.assertEqual(receiver.request_json(Opener(), "POST", "https://192.0.2.1", {}, [], list), [])
+        self.assertEqual(waits, [receiver.REQUEST_TIMEOUT_S])
 
     def test_one_retry_absorbs_a_transient_receiver_failure(self):
         settings = dict(self.settings, adapter="utmstack-v11", data_type="syslog",
