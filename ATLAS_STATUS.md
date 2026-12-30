@@ -33,10 +33,10 @@
   - Earlier rollback material is kept unchanged: RC18's backup `b90ee4b8`, RC17's backup `a9d580de`, and the RC16 archives.
 - **Phase 112:** closed with the known limits below.
 - **Open items:**
-  - UTMStack API key rotation pending.
   - The HQ firewall performance operations item.
   - The private camera and remote-access plan, awaiting owner approval.
 - **Closed operations items:**
+  - The UTMStack API key was rotated on December 30; Atlas and the receiver probe use the new key, and the old key is rejected.
   - The RC34 owner view check passed, and RC34 is accepted. All eight maps are accepted.
   - The Corelight sensor's 4-hourly reboot job was removed on December 29 with the owner's approval. The sensor skipped its next reboot slot, its clock stays in sync, and D2 kept every sample.
   - The systemd timer alert on December 29 came from an existing user timer restarted by the owner on the development host. No new persistence was created.
@@ -59,7 +59,7 @@
 - **Owner actions:**
   - The branch office camera gives no reply to Home Assistant and no source reports its MAC, so it can't be added as a device yet.
   - Review the camera and VPN plan.
-- **Next step:** The UTMStack API key rotation must be finished before it can be closed (see Open items). HAOS has 4.6 GB free after the RC32 verified and RC33 pre-cutover backups were archived. A Codex handback record is at the end of this file; the handoff stays open until the owner says Codex is back.
+- **Next step:** HAOS has 4.6 GB free after the RC32 verified and RC33 pre-cutover backups were archived. A Codex handback record is at the end of this file; the handoff stays open until the owner says Codex is back.
 - **Known limits:**
   - TAP output D1 is uncabled.
   - The branch sensor's cable to the SPAN destination was confirmed by the owner on December 24 and is now imported. It stays out of forwarding paths. LEV-001 stays closed.
@@ -902,7 +902,6 @@ RC34 is the last accepted release; its restore point is verified full backup `ee
 
 ### Open items
 
-- UTMStack API key rotation pending.
 - HQ firewall performance (operations item).
 - The private camera and remote-access plan, awaiting owner approval; the branch office camera can't be added until a source reports its MAC.
 - TAP output D1 is uncabled; the SPAN exclusion proof is synthetic.
