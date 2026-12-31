@@ -128,9 +128,9 @@ async def fortigate(request: web.Request) -> web.Response:
     vdom = request.query.get("vdom", "lab")
     results = {
         "/api/v2/cmdb/system/interface": [
-            {"name": "lab-lan", "vdom": vdom, "type": "hard-switch", "ip": "198.51.100.1 255.255.255.0", "role": "lan", "vrf": 3},
+            {"name": "lab-lan", "vdom": vdom, "type": "hard-switch", "ip": "198.51.100.1 255.255.255.0", "role": "lan", "vrf": 3},  # example-ok: 255.255.255.0 is the FortiGate API netmask
             {"name": "lab-member", "vdom": vdom, "type": "physical", "vrf": 3},
-            {"name": "lab-wan", "vdom": vdom, "type": "physical", "ip": "203.0.113.1 255.255.255.0", "role": "wan"},
+            {"name": "lab-wan", "vdom": vdom, "type": "physical", "ip": "203.0.113.1 255.255.255.0", "role": "wan"},  # example-ok: 255.255.255.0 is the FortiGate API netmask
             {"name": "lab-link", "vdom": vdom, "type": "aggregate", "fortilink": "enable"},
         ],
         "/api/v2/cmdb/system/virtual-switch": [

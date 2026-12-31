@@ -319,11 +319,11 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
   assert.strictEqual(await graph.locator(".atlas-node-label[aria-label^='Lab endpoint']").count(), 0);
   await shot("physical-dense");
   await view("logical");
-  await query.fill("198.18.4.212/30");
+  await query.fill("198.18.4.212/30"); // example-ok: RFC 2544 benchmarking range; 310 dense routes need more than the documentation /24s
   await card.locator(".atlas-drill > summary").click();
-  const route = card.locator(".atlas-results details", { hasText: "198.18.4.212/30" }).first();
+  const route = card.locator(".atlas-results details", { hasText: "198.18.4.212/30" }).first(); // example-ok: as above
   await route.locator("summary").click();
-  assert.match(await route.innerText(), /198.18.4.212\/30/);
+  assert.match(await route.innerText(), /198.18.4.212\/30/); // example-ok: as above
   await query.fill("");
   for (const name of ["virtual", "wireless", "monitoring"]) {
     await view(name);

@@ -33,12 +33,21 @@ MAC_RE = re.compile(r"(?<![0-9A-Fa-f:-])((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}
 BARE_MAC_RE = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{12})(?![0-9A-Fa-f])")
 SKIP_SUFFIXES = {".png", ".gif", ".jpg", ".ico", ".svg", ".zip"}
 SKIP_FILES = {"scripts/preview/mdi.js", "scripts/check_examples.py"}
+# Production lines whose addresses are functional, not examples. Matched on the whole line,
+# so any edit to the line brings it back under the check.
+ALLOWED_LINES = {
+    # paths.py classifies endpoints as internal by the RFC 1918, RFC 6598 and RFC 4193 ranges.
+    ("custom_components/netorbit/paths.py",
+     '    private_networks = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")))'),
+}
 
 
 def problems_in(path: str, text: str) -> list[str]:
     out = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if "example-ok" in line:  # a deliberately synthetic value, marked on purpose
+            continue
+        if (path, line) in ALLOWED_LINES:
             continue
         if any(a in line for a in ALLOWED_TEXT):
             line = line.replace("10.0.0.0/24", "")

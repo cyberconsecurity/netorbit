@@ -254,11 +254,11 @@ async def test_utmstack_coverage_deduplicates_repeated_pages():
 def test_alert_event_severity_direction_and_administrative_context_are_independent():
     parsed = parse_alert(_alert(name="Example cleartext SNMP", severity=3, status=2, lastEvent={
         "severity": "informational", "action": "login", "actionResult": "succeeded",
-        "origin": {"ip": "10.0.0.9"}, "target": {"ip": "10.0.0.11", "port": "161"},
+        "origin": {"ip": "192.0.2.9"}, "target": {"ip": "192.0.2.11", "port": "161"},
         "protocol": "udp", "event": {"signature": "Example cleartext protocol", "community": "synthetic-sensitive"},
     }), "11.4.11")
     records = utmstack_detections([parsed])
-    rows, _ = detection_evidence(records, {}, {"10.0.0.9": {"scanner"}, "10.0.0.11": {"target"}},
+    rows, _ = detection_evidence(records, {}, {"192.0.2.9": {"scanner"}, "192.0.2.11": {"target"}},
                                  {"scanner": {"Device role": "Authorized scanner", "Expected protocols": "SNMP"}})
     flow = rows[0].context
     assert (flow["severity_label"], flow["event_severity"], flow["workflow_status"]) == ("high", "informational", "Open")
@@ -567,11 +567,11 @@ def test_lldp_firewall_short_name_and_fqdn_follow_corroboration_not_port_numbers
 def test_host_local_execution_discards_alert_target_and_keeps_unknown_network_fields():
     parsed = parse_alert(_alert(id="host-event", name="Synthetic local launch", protocol=None,
                                 description="A detailed description " * 70, lastEvent={
-        "event": {"category": "process", "type": "start"}, "origin": {"ip": "10.20.0.8"},
+        "event": {"category": "process", "type": "start"}, "origin": {"ip": "192.0.2.8"},
         "severity": "notice",
     }))
     records = utmstack_detections([parsed, parsed])
-    rows, _ = detection_evidence(records, {}, {"10.20.0.8": {"guest"}})
+    rows, _ = detection_evidence(records, {}, {"192.0.2.8": {"guest"}})
     [row] = rows
     assert row.local_device == "guest" and row.remote_device is None
     assert row.context["direction"] == "host_local" and row.context["destination_ip"] is None
@@ -582,12 +582,12 @@ def test_host_local_execution_discards_alert_target_and_keeps_unknown_network_fi
 
 def test_fortilink_authentication_preserves_destination_only_match_and_unknown_protocol():
     parsed = parse_alert(_alert(name="Synthetic management login", severity=3, status=2, protocol=None, lastEvent={
-        "origin": {"ip": "10.113.0.1"}, "target": {"ip": "10.113.0.2", "port": 22},
+        "origin": {"ip": "198.51.100.1"}, "target": {"ip": "198.51.100.2", "port": 22},
         "category": "authentication", "service": "ssh", "actionResult": "success", "severity": "notice",
     }), "11.4.11")
-    rows, _ = detection_evidence(utmstack_detections([parsed]), {}, {"10.113.0.2": {"hub:managed"}})
+    rows, _ = detection_evidence(utmstack_detections([parsed]), {}, {"198.51.100.2": {"hub:managed"}})
     detail = rows[0].context
-    assert detail["source_node"] is None and detail["source_ip"] == "10.113.0.1"
+    assert detail["source_node"] is None and detail["source_ip"] == "198.51.100.1"
     assert detail["destination_node"] == "hub:managed" and detail["direction"] == "internal"
     assert (detail["service"], detail["protocol"], detail["authentication_result"], detail["disposition"]) == ("ssh", None, "success", None)
     assert detail["severity_label"] == "high"

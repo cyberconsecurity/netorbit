@@ -346,7 +346,7 @@ def test_case_variant_ap_claims_and_distinct_port_names_have_one_canonical_owner
 
 
 def test_wireless_tap_wan_and_inbound_direction():
-    nodes = {"client": {"ip": "10.0.0.9"}, "ap": {"role": "access_point"}, "sw": {"role": "switch"},
+    nodes = {"client": {"ip": "198.51.100.9"}, "ap": {"role": "access_point"}, "sw": {"role": "switch"},
              "fw": {"role": "firewall"}}
     rows = [
         _row("wireless_association", "client", "ap", None, "radio"),
@@ -371,24 +371,24 @@ def test_wireless_tap_wan_and_inbound_direction():
     inbound = trace_path(nodes, rows, "203.0.113.60", "client")
     assert inbound["paths"][0]["hops"][0]["source_device"] == "ip:203.0.113.60"
     assert "external_ingress_unverified" in inbound["paths"][0]["unknowns"]
-    missing = trace_path(nodes, rows, "client", "10.0.0.250")
+    missing = trace_path(nodes, rows, "client", "10.0.0.250")  # example-ok: an unmapped private (RFC 1918) address is internal
     assert missing["status"] == "unknown_path" and missing["destination_scope"] == "unresolved_internal"
 
 
 def test_guest_bridge_uplink_and_managed_firewall_endpoints():
     host, guest = "proxmox:lab:node:host", "proxmox:lab:guest:qemu:17"
-    nodes = {"fw": {"role": "firewall"}, "sw": {"kind": "hub"}, "printer": {"ip": "10.12.0.9"}}
+    nodes = {"fw": {"role": "firewall"}, "sw": {"kind": "hub"}, "printer": {"ip": "203.0.113.9"}}
     rows = [
-        _row("virtual_interface", guest, host, "net0", "vmbr0", bridge_resolution="resolved", addresses=["10.11.0.9/24"]),
+        _row("virtual_interface", guest, host, "net0", "vmbr0", bridge_resolution="resolved", addresses=["198.51.100.9/24"]),
         _row("virtual_bridge_membership", host, host, "eno1", "vmbr0", member_resolution="resolved"),
         _row("physical_cabling", host, "fw", "eno1", "lan"),
         _row("physical_cabling", "fw", "printer", "out", "eth0"),
-        _row("interface_configuration", "fw", None, "out", None, address="10.12.0.1/24", vdom="lab"),
+        _row("interface_configuration", "fw", None, "out", None, address="203.0.113.1/24", vdom="lab"),
         _row("interface_configuration", "fw", None, "mgmt", None, address="192.0.2.6/24", vdom="lab"),
         _row("protocol_adjacency", "fw", "sw", "fortilink", "port24", protocol="fortilink", vdom="lab"),
         _row("identity_match", "192.0.2.7", "sw", None, None),
     ]
-    result = trace_path(nodes, rows, "10.11.0.9", "10.12.0.9")
+    result = trace_path(nodes, rows, "198.51.100.9", "203.0.113.9")
     assert [hop["relationship"] for hop in result["paths"][0]["hops"]] == [
         "virtual_interface", "virtual_bridge_membership", "physical_cabling", "physical_cabling",
     ]
@@ -421,12 +421,12 @@ def test_switch_inventory_matches_reported_aliases_without_crossing_port_namespa
 
 
 def test_controller_remote_site_remains_distinct_and_admin_mapping_requires_consistency():
-    mac, key = "02:00:5e:00:53:32", "unifi:02:00:5e:00:53:32"
+    mac, key = "00:00:5e:00:53:32", "unifi:00:00:5e:00:53:32"
     rows = [_row("unifi_device", key, None, None, None, mac=mac, controller_name="Remote switch",
                  ip="192.0.2.32", device_role="switch")]
     local = {"names": ["Local switch"], "ip": "192.0.2.25"}
     assert not any(row.local_device == key for row in reconcile_identities({"local": local}, rows, {}))
-    overlapping = {**local, "ip": "192.0.2.32", "mac": "02:00:5e:00:53:25"}
+    overlapping = {**local, "ip": "192.0.2.32", "mac": "00:00:5e:00:53:25"}
     conflict = next(row for row in reconcile_identities({"local": overlapping}, rows, {}) if row.local_device == key)
     assert conflict.classification == "conflicting" and conflict.remote_device is None
     manual = {**local, "verified_names": [key]}
@@ -456,37 +456,37 @@ def test_wireless_outbound_uses_both_verified_inline_pairs_and_retains_controlle
     ]
     for tap in ("tap:lan", "tap:wan"):
         rows += [_row("tap_forwarding", tap, tap, "A", "B"), _row("tap_forwarding", tap, tap, "B", "A")]
-    result = trace_path(devices, rows, "phone", "8.8.4.4")
+    result = trace_path(devices, rows, "phone", "203.0.113.44")
     assert result["status"] == "candidate"
     hops = result["paths"][0]["hops"]
     assert [hop["source_device"] for hop in hops if hop["relationship"] == "tap_forwarding"] == ["tap:lan", "tap:wan"]
     assert hops[-1]["source_device"] == "Outside router" and hops[-1]["relationship"] == "external_route"
     assert any(obs["relationship"] == "controller_uplink" for hop in hops if hop["source_device"] == "tap:lan"
                for obs in hop["observations"])
-    reverse = trace_path(devices, rows, "8.8.4.4", "phone")
+    reverse = trace_path(devices, rows, "203.0.113.44", "phone")
     assert [hop["source_device"] for hop in reverse["paths"][0]["hops"] if hop["relationship"] == "tap_forwarding"] == ["tap:wan", "tap:lan"]
     assert "external_ingress_unverified" in reverse["paths"][0]["unknowns"]
     next(row for row in rows if row["remote_device"] == "Outside router")["remote_interface"] = None
-    result = trace_path(devices, rows, "phone", "8.8.4.4")
+    result = trace_path(devices, rows, "phone", "203.0.113.44")
     assert any(hop["source_device"] == "tap:wan" for hop in result["paths"][0]["hops"])
     assert "interface_evidence_incomplete" in result["paths"][0]["unknowns"]
 
 
 def test_unreachable_internal_endpoint_reports_internal_gap_and_preserves_direction():
-    result = trace_path({"fw": {"role": "firewall", "ip": "10.7.0.1"}}, [], "10.7.0.8", "10.7.0.1")
-    assert result["source"] == "ip:10.7.0.8" and result["destination"] == "fw"
+    result = trace_path({"fw": {"role": "firewall", "ip": "10.7.0.1"}}, [], "10.7.0.8", "10.7.0.1")  # example-ok: private (RFC 1918) addresses with no interface data are internal
+    assert result["source"] == "ip:10.7.0.8" and result["destination"] == "fw"  # example-ok: same private address as above
     assert result["gap"]["scope"] == "internal_topology"
 
 
 def test_virtual_scanner_reaches_remote_segment_through_forwarding_bridge_only():
     guest, host = "proxmox:example:guest:qemu:101", "proxmox:example:node:h1"
     devices = {
-        "sw": {"role": "switch"}, "fw": {"role": "firewall"}, "target": {"ip": "10.20.0.8", "role": "endpoint"},
-        "scanner": {"mac": "02:00:5e:00:53:ab", "ip": "10.10.0.5", "role": "endpoint"},
+        "sw": {"role": "switch"}, "fw": {"role": "firewall"}, "target": {"ip": "198.51.100.8", "role": "endpoint"},
+        "scanner": {"mac": "00:00:5e:00:53:ab", "ip": "192.0.2.5", "role": "endpoint"},
     }
     rows = [
         _row("identity_match", "scanner", guest, None, None),
-        _row("virtual_interface", guest, host, "net0", "vmbr0", addresses=["10.10.0.5/24"], mac="02:00:5E:00:53:AB"),
+        _row("virtual_interface", guest, host, "net0", "vmbr0", addresses=["192.0.2.5/24"], mac="00:00:5E:00:53:AB"),
         _row("virtual_interface", guest, host, "net1", "vmbr9"),
         _row("virtual_bridge_membership", host, host, "eno1", "vmbr0", member_resolution="resolved"),
         _row("virtual_bridge_membership", host, host, "eno9", "vmbr9", member_resolution="resolved"),
@@ -496,11 +496,11 @@ def test_virtual_scanner_reaches_remote_segment_through_forwarding_bridge_only()
         _row("physical_cabling", host, "sw", "eno1", "port3"),
         _row("protocol_adjacency", host, "fw", "eno9", "iot"),
         _row("protocol_adjacency", "sw", "fw", "port1", "inside"),
-        _row("interface_configuration", "fw", None, "inside", None, vdom="root", addresses=["10.10.0.1/24"]),
-        _row("interface_configuration", "fw", None, "iot", None, vdom="root", addresses=["10.20.0.1/24"]),
+        _row("interface_configuration", "fw", None, "inside", None, vdom="root", addresses=["192.0.2.1/24"]),
+        _row("interface_configuration", "fw", None, "iot", None, vdom="root", addresses=["198.51.100.1/24"]),
         _row("mac_reachability", "fw", "target", "iot", None),
     ]
-    paths = trace_path(devices, rows, "10.10.0.5", "10.20.0.8")["paths"]
+    paths = trace_path(devices, rows, "192.0.2.5", "198.51.100.8")["paths"]
     assert len(paths) == 1
     hops = paths[0]["hops"]
     assert [hop["source_interface"] for hop in hops] == ["net0", "vmbr0", "eno1", "port1", "iot"]
