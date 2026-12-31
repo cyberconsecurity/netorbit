@@ -906,12 +906,23 @@ RC34 is the last accepted release; its restore point is verified full backup `ee
 - The private camera and remote-access plan, awaiting owner approval; the branch office camera can't be added until a source reports its MAC.
 - TAP output D1 is uncabled; the SPAN exclusion proof is synthetic.
 - Optional: send the sensor's Suricata counters to Zabbix more often (prepared, not applied).
+- Replacement firewall rules: review the logged-deny export, then the owner decides when the old disabled rule is removed.
+- Never delete the two protected owner accounts on the firewall.
+- Reduce Atlas's firewall API and SSH access to read-only.
+- Change the Home Assistant backup password. Save the old one first, because the archived backups need it.
+- The unloaded UniFi "Default" entry causes a banner in Home Assistant; the owner decides what to do with it.
+- FortiGuard renewal, planned by the owner.
+- Security alerts: UTMStack alerts older than 24 hours aren't read again, and more than 500 alerts a day exceed the read limit.
+- Alerts without an address show "Unreported endpoint"; show the reporting host or agent instead.
+- Protection checks only cover devices that Zabbix monitors for them.
 
 ### Notes
 
 - The alert triage automation runs on the SIEM server, does not use the UTMStack API key that was exposed and rotated, and was polling on December 30 at 09:10 local.
 - Six older SHA256SUMS manifests in the private validation records have known mismatches from edits made on December 26–27 (README notes added and one cutover's files rewritten during a later attempt). The secret-holding files they cover still verify.
-- The receiver probe's UTMStack check failed about one run in seven (about 15%), all the time and not only around key changes. The owner-approved timeout change (`d170560`, December 30 at 09:27 local) gives each try 8 seconds, so two tries and the pause stay inside the 18-second limit per receiver. Its first three runs (09:30, 09:36 and 09:41) each finished in 2–3 seconds, reported fresh and were delivered to Zabbix. Success measure: the failure rate over the 24 hours to December 31 at 09:30, compared with about 15% before. The slow-first-search cause stays inferred until then.
+- The receiver probe's UTMStack check failed about one run in seven (about 15%), all the time and not only around key changes. The owner-approved timeout change (`d170560`, December 30 at 09:27 local) gives each try 8 seconds, so two tries and the pause stay inside the 18-second limit per receiver. Its first three runs (09:30, 09:36 and 09:41) each finished in 2–3 seconds, reported fresh and were delivered to Zabbix. Result: from December 30 at 09:30 to December 31 at 09:30 local, none of 271 UTMStack checks failed (0%, against about 15% before); two runs reported delayed ingestion, which is not an API failure, and one slot was missed while the development host restarted. The slow-first-search cause is supported, and this item is closed.
+- Two guests on the second Proxmox host are being decommissioned by the owner (details in `local/`). Their going offline is expected and is not a fault; they stay in Atlas until the owner says otherwise.
+- The UTMStack agent container was moved to the correct bridge by the owner on December 30. Atlas's latest scan shows it online, on that bridge, behind the main switch.
 
 ### The owner's standing rules
 
@@ -919,6 +930,7 @@ RC34 is the last accepted release; its restore point is verified full backup `ee
 - Reuse the existing release, cutover and validation tooling; continue from the latest verified checkpoint; keep accepted releases, recovery material and rollback procedures. Delete no backup without approval, and only after a verified copy.
 - Connect only to hosts already used for the project; ask before any other host. Don't connect to the FortiAnalyzer. Don't extract or use Atlas's FortiGate token or log in to the firewalls for configuration reads; Atlas reads the firewall itself.
 - No firewall, Zabbix, UTMStack or sensor changes unless approved item by item; no packet captures on the TAP.
+- Never delete the two protected owner accounts on the firewall.
 - Never transmit or print credentials, keys or tokens. Never fabricate topology, forwarding or monitoring evidence, and mark inferences as inferred.
 - Keep private details (addresses, names, signal levels, outage times, client details) in `local/`; commit only documentation-range examples.
 - Keep work efficient: no redundant audits or repeated full-suite runs, and no unnecessary approval requests.
