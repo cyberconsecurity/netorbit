@@ -13,5 +13,5 @@ def test_allowed_production_line_is_exact_and_file_bound():
     [(path, line)] = check_examples.ALLOWED_LINES
     assert check_examples.problems_in(path, line) == []
     assert check_examples.problems_in("tests/test_other.py", line)
-    assert check_examples.problems_in(path, line.replace("172.16.0.0/12", "172.16.0.0/16"))
-    assert check_examples.problems_in(path, line + "\n" + line.replace("10.0.0.0/8", "10.1.0.0/16"))
+    assert check_examples.problems_in(path, line.replace("172.16.0.0/12", "172.16.0.0/16"))  # example-ok: an edited copy of the allowed line must be flagged
+    assert check_examples.problems_in(path, line + "\n" + line.replace("10.0.0.0/8", "10.1.0.0/16"))  # example-ok: a second, edited line must still be flagged
